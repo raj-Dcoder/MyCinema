@@ -11,11 +11,19 @@ import {
   Download as DownloadIcon,
   Check,
   Search,
-  X
+  X,
+  FileArchive
 } from 'lucide-react'
 import { Video } from '../types'
 import { DownloadOptionsGuide, ConcurrentDownloadsGuide } from './FeatureGuides'
-import { parseTorrentTitle, parseSpeedToBytes, formatTransferSpeed } from '../utils/torrentTitleParser'
+import {
+  ArchiveFormat,
+  detectArchiveType,
+  isGenericMediaTitle,
+  parseTorrentTitle,
+  parseSpeedToBytes,
+  formatTransferSpeed
+} from '../utils/torrentTitleParser'
 
 export interface ActiveDownload {
   id: string
@@ -26,12 +34,22 @@ export interface ActiveDownload {
   progress: number
   downloadSpeed: string
   timeRemaining: string
-  status: 'downloading' | 'done' | 'error' | 'paused' | 'connecting' | 'pending' | 'queued'
+  status: 'downloading' | 'done' | 'error' | 'paused' | 'connecting' | 'pending' | 'queued' | 'extracting'
   size: string
   downloaded: string
   tmdbId?: number
+  mediaType?: 'movie' | 'series'
+  season?: number
+  episode?: number
   downloadPath?: string
-  errorMessage?: string
+  archiveType?: ArchiveFormat | null
+  hasPlayableVideo?: boolean
+  extractPhase?: 'checking' | 'extracting' | 'verifying'
+  extractionState?: 'insufficient_space' | 'failed' | null
+  extractionRequiredBytes?: number
+  extractionFreeBytes?: number
+  extractionShortfallBytes?: number
+  errorMessage?: string | null
   addedAt?: string
   queueOrder?: number | null
   fileExists?: boolean
@@ -55,6 +73,7 @@ interface DownloadQueueProps {
   onMaxConcurrentChange: (value: number) => void
   onPauseResume: (id: string) => void
   onRetry: (id: string) => void
+  onExtractArchive?: (id: string) => Promise<void> | void
   onPlay?: (video: Video) => void
   onShowDetail?: (video: Video) => void
   onRequestRemove: (id: string, rect?: { top: number; bottom: number; left: number; right: number }) => void
@@ -70,7 +89,7 @@ interface DownloadQueueProps {
 const CONCURRENT_OPTIONS = [1, 2, 3, 5, 0]
 
 const getDownloadStatusRank = (status: ActiveDownload['status'] | 'pending') => {
-  if (status === 'downloading' || status === 'connecting') return 0
+  if (status === 'downloading' || status === 'connecting' || status === 'extracting') return 0
   if (status === 'queued') return 1
   if (status === 'paused' || status === 'error') return 2
   return 3 // 'done'
@@ -99,10 +118,12 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
   onMaxConcurrentChange,
   onPauseResume,
   onRetry,
+  onExtractArchive,
   onPlay,
   onShowDetail,
   onRequestRemove,
   onOpenFolder,
+  refreshDownloadsStorage,
   pauseResumePendingRef,
   setDownloads,
   removedIdsRef
@@ -136,7 +157,10 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
   }, [downloads])
 
   // Status counts
-  const activeCount = useMemo(() => downloads.filter(d => d.status === 'downloading' || d.status === 'connecting').length, [downloads])
+  const activeCount = useMemo(
+    () => downloads.filter(d => d.status === 'downloading' || d.status === 'connecting' || d.status === 'extracting').length,
+    [downloads]
+  )
   const completedCount = useMemo(() => downloads.filter(d => d.status === 'done').length, [downloads])
   const pausedCount = useMemo(() => downloads.filter(d => d.status === 'paused').length, [downloads])
   const queuedCount = useMemo(() => downloads.filter(d => d.status === 'queued' || d.status === 'pending').length, [downloads])
@@ -156,7 +180,7 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
     return [...downloads]
       .filter(dl => {
         // Tab filtering
-        if (activeTab === 'downloading') return dl.status === 'downloading' || dl.status === 'connecting'
+        if (activeTab === 'downloading') return dl.status === 'downloading' || dl.status === 'connecting' || dl.status === 'extracting'
         if (activeTab === 'queued') return dl.status === 'queued' || dl.status === 'pending'
         if (activeTab === 'completed') return dl.status === 'done'
         if (activeTab === 'paused') return dl.status === 'paused' || dl.status === 'error'
@@ -166,8 +190,10 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
         // Search query filtering within queue
         if (!filterQuery.trim()) return true
         const query = filterQuery.toLowerCase()
-        const titleMatch = (dl.name || dl.title || '').toLowerCase().includes(query)
-        return titleMatch
+        const parsedTitle = parseTorrentTitle(dl.name || dl.title || '', dl.title).cleanTitle
+        return [dl.title, dl.name, parsedTitle]
+          .filter(Boolean)
+          .some(val => String(val).toLowerCase().includes(query))
       })
       .sort((a, b) => {
         const statusDiff = getDownloadStatusRank(a.status) - getDownloadStatusRank(b.status)
@@ -219,13 +245,38 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
   }
 
   const [loadingDetailId, setLoadingDetailId] = useState<string | null>(null)
+  const [playbackNotice, setPlaybackNotice] = useState<{
+    downloadId: string
+    title: string
+    message: string
+    downloadPath?: string
+  } | null>(null)
+
+  const handleExtractArchive = async (downloadId: string) => {
+    setPlaybackNotice(null)
+    if (onExtractArchive) {
+      await onExtractArchive(downloadId)
+    } else {
+      await window.api.extractDownloadArchive?.(downloadId)
+    }
+    refreshDownloadsStorage()
+  }
 
   // Direct video playback: starts movie or series (Episode 1)
-  const handleDirectPlay = async (dl: ActiveDownload, matchingVideo?: Video, parsedTitle?: { cleanTitle: string }) => {
+  const handleDirectPlay = async (dl: ActiveDownload, matchingVideo?: Video, parsedTitle?: { cleanTitle: string; archiveType?: ArchiveFormat }) => {
+    const archiveType = dl.archiveType || parsedTitle?.archiveType || detectArchiveType(dl.downloadPath || dl.name || dl.magnet)
+    const displayName = (parsedTitle?.cleanTitle && !isGenericMediaTitle(parsedTitle.cleanTitle) ? parsedTitle.cleanTitle : '') || dl.title || 'This download'
+
+    if (archiveType && dl.hasPlayableVideo === false) {
+      await handleExtractArchive(dl.id)
+      return
+    }
+
     // 1. Authoritative check via main process first (handles folders, library lookup, disk verification, ffprobe duration)
     try {
       const playable = await window.api.getPlayableVideoForDownload?.(dl.id)
       if (playable && playable.file_path) {
+        setPlaybackNotice(null)
         if (playable.type === 'series' || playable.series_name) {
           const seriesEpisodes = allVideos
             .filter(v => (v.tmdb_id && v.tmdb_id === playable.tmdb_id) || (v.series_name && v.series_name.toLowerCase() === playable.series_name?.toLowerCase()))
@@ -246,8 +297,9 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
       console.warn('[DownloadQueue] getPlayableVideoForDownload failed, falling back:', err)
     }
 
-    // 2. Fallback to matchingVideo if valid
-    if (matchingVideo && matchingVideo.file_path) {
+    // 2. Fallback to matchingVideo only if this download is not an unextracted archive
+    if (matchingVideo && matchingVideo.file_path && !(archiveType && dl.hasPlayableVideo === false)) {
+      setPlaybackNotice(null)
       // If this is a TV series, find all episodes and start Episode 1 (or earliest episode)
       if (matchingVideo.type === 'series' || matchingVideo.series_name) {
         const seriesEpisodes = allVideos
@@ -265,6 +317,16 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
       onPlay?.(matchingVideo)
       return
     }
+
+    // 3. Never fail silently — give clear context when archive needs extraction or file is missing
+    setPlaybackNotice({
+      downloadId: dl.id,
+      title: displayName,
+      message: archiveType
+        ? `"${displayName}" is a .${archiveType} archive. Extract the video files from its folder before playing.`
+        : `No playable video file was found for "${displayName}".`,
+      downloadPath: dl.downloadPath
+    })
   }
 
   // Handle clicking download title: ensures rich TMDB metadata is fetched before opening DetailScreen
@@ -290,13 +352,19 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
     }
 
     // 3. Fallback to basic skeleton Video
+    const safeTitle =
+      (parsed?.cleanTitle && !isGenericMediaTitle(parsed.cleanTitle) ? parsed.cleanTitle : '') ||
+      (!isGenericMediaTitle(dl.title) ? dl.title : '') ||
+      parsed?.cleanTitle ||
+      dl.title ||
+      'Untitled Download'
     const fallbackVideo: Video = matchingVideo || {
       id: dl.tmdbId ? -dl.tmdbId : -Date.now(),
-      title: parsed?.cleanTitle || dl.title || 'Movie',
+      title: safeTitle,
       file_path: dl.downloadPath || '',
       tmdb_id: dl.tmdbId,
-      type: 'movie',
-      category: 'Movies',
+      type: dl.mediaType || (parsed?.season != null ? 'series' : 'movie'),
+      category: (dl.mediaType === 'series' || parsed?.season != null) ? 'Series' : 'Movies',
       duration: 0,
       is_favorite: false,
       is_watchlist: false,
@@ -463,6 +531,39 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
         </div>
       </div>
 
+      {/* ─── Archive / Playback Context Banner ─────────────────────────────── */}
+      {playbackNotice && (
+        <div className="download-queue-archive-notice flex items-center justify-between gap-3 px-5 py-2.5 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-200">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <FileArchive size={15} className="text-amber-400 shrink-0" />
+            <span className="truncate font-medium">{playbackNotice.message}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => void handleExtractArchive(playbackNotice.downloadId)}
+              className="download-queue-archive-notice-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-[11px] font-bold text-amber-100 transition-colors"
+            >
+              <FileArchive size={12} />
+              <span>Extract Archive</span>
+            </button>
+            <button
+              onClick={() => onOpenFolder(playbackNotice.downloadPath)}
+              className="download-queue-archive-notice-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-[11px] font-bold text-amber-100 transition-colors"
+            >
+              <FolderOpen size={12} />
+              <span>Open Folder</span>
+            </button>
+            <button
+              onClick={() => setPlaybackNotice(null)}
+              className="p-1 rounded-md text-amber-200/70 hover:text-white hover:bg-white/10 transition-colors"
+              aria-label="Dismiss message"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* ─── Downloads List ──────────────────────────────────────────────────── */}
       {displayedDownloads.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
@@ -483,43 +584,41 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
         <div className="download-queue-list divide-y divide-white/[0.05]">
           {displayedDownloads.map((dl, idx) => {
             const parsed = parseTorrentTitle(dl.name || dl.title || '', dl.title)
+            const archiveType = dl.archiveType || parsed.archiveType || detectArchiveType(dl.name || dl.downloadPath || dl.magnet)
+            const displaySeason = dl.season ?? parsed.season
+            const displayEpisode = dl.episode ?? parsed.episode
+
             const matchingVideo = (() => {
               if (dl.tmdbId && videoMap.has(`tmdb-${dl.tmdbId}`)) {
                 return videoMap.get(`tmdb-${dl.tmdbId}`)
               }
               const cleanDlTitle = (parsed.cleanTitle || dl.title || '').toLowerCase().trim()
+              if (!cleanDlTitle || isGenericMediaTitle(cleanDlTitle)) return undefined
+
               if (videoMap.has(`title-${cleanDlTitle}`)) return videoMap.get(`title-${cleanDlTitle}`)
               if (videoMap.has(`series-${cleanDlTitle}`)) return videoMap.get(`series-${cleanDlTitle}`)
 
-              // Match by prefix or contains in library
+              // Match by prefix only for meaningful title lengths to avoid generic prefix collisions
               for (const v of allVideos) {
                 const vTitle = (v.title || '').toLowerCase().trim()
-                if (vTitle && (vTitle === cleanDlTitle || cleanDlTitle.startsWith(vTitle) || vTitle.startsWith(cleanDlTitle))) {
+                if (!vTitle) continue
+                if (vTitle === cleanDlTitle) return v
+                if (cleanDlTitle.length >= 4 && vTitle.length >= 4 && (cleanDlTitle.startsWith(vTitle) || vTitle.startsWith(cleanDlTitle))) {
                   return v
                 }
               }
               return undefined
             })()
 
-            const targetVideo: Video = matchingVideo || {
-              id: -Date.now(),
-              title: parsed.cleanTitle || dl.title || 'Movie',
-              file_path: dl.downloadPath || '',
-              tmdb_id: dl.tmdbId,
-              type: 'movie',
-              category: 'Movies',
-              duration: 0,
-              is_favorite: false,
-              is_watchlist: false,
-              updated_at: new Date().toISOString()
-            }
-
             const isDownloading = dl.status === 'downloading'
             const isConnecting = dl.status === 'connecting'
+            const isExtracting = dl.status === 'extracting'
             const isQueued = dl.status === 'queued'
             const isDone = dl.status === 'done'
             const isPaused = dl.status === 'paused'
             const isError = dl.status === 'error'
+            const isUnextractedArchive = Boolean(isDone && archiveType && dl.hasPlayableVideo === false)
+            const hasExtractionIssue = Boolean(isUnextractedArchive && (dl.extractionState === 'insufficient_space' || dl.extractionState === 'failed' || dl.errorMessage))
 
             return (
               <div
@@ -536,16 +635,36 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
                 className={`download-queue-row group px-5 py-3.5 transition-colors ${
                   isDownloading
                     ? 'is-downloading bg-primary/[0.015] hover:bg-primary/[0.03]'
-                    : isDone
-                      ? 'hover:bg-white/[0.02]'
-                      : 'hover:bg-white/[0.015]'
+                    : isExtracting
+                      ? 'bg-amber-500/[0.02] hover:bg-amber-500/[0.035]'
+                      : isDone
+                        ? 'hover:bg-white/[0.02]'
+                        : 'hover:bg-white/[0.015]'
                 }`}
               >
                 {/* Top line: Status Icon (Clean semantic indicator), Title, Badges, and Stats */}
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0 flex-1">
                     {/* Far Left: Status Icon (NO duplicate green play button!) */}
-                    {isDone ? (
+                    {isExtracting ? (
+                      <div
+                        className="flex-shrink-0 flex items-center justify-center h-8 w-8 rounded-xl bg-amber-500/15 text-amber-400 border border-amber-500/30"
+                        title={`Extracting ${archiveType?.toUpperCase() || 'archive'}...`}
+                      >
+                        <Loader2 size={14} className="animate-spin" />
+                      </div>
+                    ) : isDone && isUnextractedArchive ? (
+                      <div
+                        className={`flex-shrink-0 flex items-center justify-center h-8 w-8 rounded-xl border ${
+                          hasExtractionIssue
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                            : 'bg-amber-500/10 text-amber-400 border-amber-500/25'
+                        }`}
+                        title={dl.errorMessage || `${archiveType?.toUpperCase()} archive — click Extract to unpack`}
+                      >
+                        {dl.extractionState === 'insufficient_space' ? <AlertCircle size={15} /> : <FileArchive size={15} />}
+                      </div>
+                    ) : isDone ? (
                       <div
                         className="flex-shrink-0 flex items-center justify-center h-8 w-8 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
                         title="Download Complete • Ready to play"
@@ -606,6 +725,22 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
 
                         {/* Format & Quality Badges */}
                         <div className="flex items-center gap-1.5 flex-wrap">
+                          {archiveType && (
+                            <span
+                              className="download-badge download-badge-archive inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-extrabold uppercase tracking-wider text-amber-300"
+                              title={`${archiveType.toUpperCase()} archive file`}
+                            >
+                              <FileArchive size={10} className="shrink-0" />
+                              <span>{archiveType.toUpperCase()}</span>
+                            </span>
+                          )}
+                          {displaySeason != null && (
+                            <span className="download-badge download-badge-season px-1.5 py-0.2 rounded bg-indigo-500/15 border border-indigo-500/25 text-[10px] font-bold text-indigo-300">
+                              {displayEpisode != null
+                                ? `S${String(displaySeason).padStart(2, '0')}E${String(displayEpisode).padStart(2, '0')}`
+                                : `S${String(displaySeason).padStart(2, '0')}`}
+                            </span>
+                          )}
                           {parsed.quality && (
                             <span className="download-badge download-badge-quality px-1.5 py-0.2 rounded bg-sky-500/15 border border-sky-500/25 text-[10px] font-bold text-sky-300">
                               {parsed.quality}
@@ -630,11 +765,30 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
                       </div>
 
                       {/* Subtitle details: Status message & Raw release hint */}
-                      <div className="flex items-center gap-2 mt-0.5 text-[11px] text-white/40">
-                        {isDone ? (
-                          <span className="text-white/50 font-medium">
-                            {dl.size || 'Downloaded'} • Ready to watch
+                      <div className="flex items-center gap-2 mt-0.5 text-[11px] text-white/40 min-w-0">
+                        {isExtracting ? (
+                          <span className="download-queue-archive-text text-amber-300/90 font-medium truncate">
+                            {dl.extractPhase === 'checking'
+                              ? 'Checking disk storage space...'
+                              : dl.extractPhase === 'verifying'
+                                ? 'Verifying video files & cleaning up archive...'
+                                : `Extracting ${archiveType?.toUpperCase() || ''} archive${dl.downloadSpeed && dl.downloadSpeed !== '0 B/s' ? ` • ${dl.downloadSpeed}` : ''}`}
                           </span>
+                        ) : isDone ? (
+                          isUnextractedArchive ? (
+                            <span
+                              className="download-queue-archive-text text-amber-300/85 font-medium truncate"
+                              title={dl.errorMessage || undefined}
+                            >
+                              {hasExtractionIssue && dl.errorMessage
+                                ? dl.errorMessage
+                                : `${dl.size || 'Downloaded'} • ${archiveType?.toUpperCase()} archive ready to extract`}
+                            </span>
+                          ) : (
+                            <span className="text-white/50 font-medium">
+                              {dl.size || 'Downloaded'} • Ready to watch
+                            </span>
+                          )
                         ) : isDownloading ? (
                           <span className="text-white/60 font-medium">
                             {dl.downloaded || '0 B'} of {dl.size || '--'}
@@ -679,6 +833,20 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
                       </div>
                     )}
 
+                    {isExtracting && (
+                      <div className="flex flex-col items-end text-right">
+                        <span className="download-queue-archive-text text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                          <FileArchive size={13} />
+                          <span>{dl.extractPhase === 'checking' ? 'Checking Space...' : dl.extractPhase === 'verifying' ? 'Verifying...' : 'Extracting...'}</span>
+                        </span>
+                        {dl.timeRemaining && dl.timeRemaining !== '—' && (
+                          <span className="text-[10px] text-white/40 font-medium max-w-[160px] truncate">
+                            {dl.timeRemaining}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
                     {isConnecting && (
                       <span className="text-xs font-semibold text-amber-400">
                         Connecting...
@@ -692,28 +860,49 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
                     )}
 
                     {isDone && (
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
-                        <CheckCircle2 size={14} />
-                        <span>Complete</span>
-                      </div>
+                      isUnextractedArchive ? (
+                        <div className="download-queue-archive-text flex items-center gap-1.5 text-xs font-medium text-amber-300">
+                          <FileArchive size={14} />
+                          <span>{dl.extractionState === 'insufficient_space' ? 'Low Storage' : `${archiveType?.toUpperCase()} File`}</span>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
+                          <CheckCircle2 size={14} />
+                          <span>Complete</span>
+                        </div>
+                      )
                     )}
 
                     {/* Quick Inline Actions */}
                     <div className="flex items-center gap-1.5 pl-2">
                       {isDone && (
                         <>
-                          {/* Direct Play button: starts playback instantly! */}
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              handleDirectPlay(dl, matchingVideo, parsed)
-                            }}
-                            className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-primary hover:bg-primary/90 text-white text-xs font-bold transition-all shadow-sm shadow-primary/20 hover:scale-[1.02]"
-                            title={matchingVideo?.type === 'series' || matchingVideo?.series_name ? "Play Episode 1" : "Play Movie"}
-                          >
-                            <Play size={11} fill="currentColor" />
-                            <span>Play</span>
-                          </button>
+                          {isUnextractedArchive ? (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void handleExtractArchive(dl.id)
+                              }}
+                              className="download-queue-extract-btn flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-amber-200 text-xs font-bold transition-all hover:scale-[1.02]"
+                              title={hasExtractionIssue ? 'Re-check free space and extract archive' : `Extract .${archiveType} archive and clean up automatically`}
+                            >
+                              {hasExtractionIssue ? <RotateCcw size={11} /> : <FileArchive size={11} />}
+                              <span>{hasExtractionIssue ? 'Retry Extract' : 'Extract'}</span>
+                            </button>
+                          ) : (
+                            /* Direct Play button: starts playback instantly! */
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleDirectPlay(dl, matchingVideo, parsed)
+                              }}
+                              className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-primary hover:bg-primary/90 text-white text-xs font-bold transition-all shadow-sm shadow-primary/20 hover:scale-[1.02]"
+                              title={matchingVideo?.type === 'series' || matchingVideo?.series_name ? "Play Episode 1" : "Play Movie"}
+                            >
+                              <Play size={11} fill="currentColor" />
+                              <span>Play</span>
+                            </button>
+                          )}
 
                           {/* Open Folder shortcut (sole folder button - non-redundant!) */}
                           <button
@@ -776,20 +965,21 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
                   </div>
                 </div>
 
-                {/* Bottom line: Progress Bar (Only for active or non-completed downloads) */}
-                {(!isDone || isDownloading || isConnecting) && (
+                {/* Bottom line: Progress Bar (Active downloads + Extracting archives) */}
+                {(!isDone || isDownloading || isConnecting || isExtracting) && (
                   <div className="mt-2.5 flex items-center gap-3">
                     <div className="download-queue-progress-track flex-1 h-2 bg-white/10 rounded-full overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-[width] duration-300 ease-out ${
                           isDone ? 'bg-emerald-400' :
                           isError ? 'bg-red-400' :
+                          isExtracting ? 'bg-amber-400' :
                           isConnecting ? 'bg-amber-400' :
                           isQueued ? 'bg-sky-400/50' :
                           isPaused ? 'bg-amber-400/70' :
                           'bg-primary'
                         }`}
-                        style={{ width: `${Math.max(0, Math.min(100, dl.progress || 0))}%` }}
+                        style={{ width: `${Math.max(isExtracting && dl.extractPhase === 'checking' ? 8 : 0, Math.min(100, dl.progress || 0))}%` }}
                       />
                     </div>
                     <span className="download-queue-percent text-[11px] font-semibold text-white/50 w-9 text-right tabular-nums">

@@ -1,3 +1,31 @@
+# MyCinema v2.2.0
+
+Play HDCP-protected videos without toggling video decoding modes, powered by a dedicated movie playback engine alongside automatic archive extraction, smarter download matching, and player refinements.
+
+### Playback & Video Engine
+- **HDCP Playback Without Decoding Toggles**: Play HDCP-protected content right away without toggling hardware or software video decoding—Movies & Series now run on a dedicated GPU-accelerated MPV player engine while FocusTube stays buffer-free.
+- **Native 4K HEVC & Surround Audio Support**: Watch 10-bit HEVC (x265) movies and switch multi-channel audio tracks (AC3, EAC3, DTS, TrueHD) natively in the upgraded player, with a fallback toggle under Settings > Application.
+- **Picture-in-Picture & Minimized Dock Polish**: MPV Picture-in-Picture saves and restores compact 16:9 corner placement cleanly, with instant external file launch and a flicker-free background transition.
+- **In-Player Ambient Mode & Stream Media Info**: Toggle Ambient Mode directly from the player's Quick Settings menu, view Media Info with live TMDB details during torrent streams, and inspect decoder and codec details in Video Stats.
+- **Compact Subtitle Scaling**: Improved subtitle sizing, padding, and legibility when watching in minimized or Picture-in-Picture windows.
+
+### Downloads & Archive Extraction
+- **Automatic Archive Unpacking**: Downloaded `.zip`, `.rar`, `.7z`, and `.tar` packages are detected automatically and extracted into clean media folders with automatic library scanning and archive cleanup.
+- **Pre-Flight Disk Space Checks**: Before extracting an archive, MyCinema verifies available storage, displays exact shortfall details if space is low, and offers a one-click Extract / Retry Extract option in the Downloads tab.
+- **Smarter Title & Episode Resolution**: Popup downloads and HTTP transfers now carry media context and inspect server headers (`Content-Disposition`) so generic filenames resolve cleanly to movie/series titles, seasons, episodes, and TMDB metadata without filename collisions.
+
+### Discovery, FocusTube & UI Polish
+- **Hero Carousel Progress & Pause-on-Hover**: The active carousel dot now displays a smooth slide progress bar and pauses cleanly when hovering or focusing on the banner.
+- **Smart Series Play Target**: Clicking Play on a local series detail page automatically targets the next unwatched or in-progress episode.
+- **Faster FocusTube Thumbnails**: FocusTube caches working thumbnail fallbacks locally to skip repeated failed requests and eliminates redundant category refreshes during feed updates.
+- **Cross-Window Theme Sync**: Theme accent and ambient settings stay synchronized between the main window and the dedicated player overlay.
+
+### Security & Privacy
+- **Safe Archive Path Validation & Cleanup**: Archive extraction validates entry paths against directory traversal, skips unsupported encrypted entries safely, and cleans up incomplete staging folders on startup and exit.
+- **Authenticated Local Stream Bridge**: The local media bridge used for MPV playback validates paths against approved directories and secures stream access with a per-session token.
+
+***
+
 # MyCinema v2.1.1
 
 Player fullscreen persistence on exit, streamlined Escape key navigation, and download queue series metadata refinements.

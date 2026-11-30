@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { Play, ChevronLeft, ChevronRight, Loader2, Info, ExternalLink } from 'lucide-react'
 import { Video } from '../types'
 import { getOnlineResumeKey, safeUnfollowMovie, safeMarkFollowedMovieSeen } from '../utils/streamResume'
@@ -25,6 +25,8 @@ const getHeroLogoUrl = (path?: string | null) => {
   return path.startsWith('http') ? path : `media://file/${encodeURIComponent(path)}`
 }
 
+const HERO_AUTO_ADVANCE_MS = 5000
+
 const getHeroItemKey = (video: Video) => `${video.type}:${video.tmdb_id || video.id}`
 const hasOwnLogoResolution = (logoPaths: Record<string, string | null>, key: string) => (
   Object.prototype.hasOwnProperty.call(logoPaths, key)
@@ -33,17 +35,44 @@ const hasOwnLogoResolution = (logoPaths: Record<string, string | null>, key: str
 const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail, resumingKey, isActive = true }) => {
   const [currentIndex, setCurrentIndex] = useState(0)
   const [isAutoPlaying, setIsAutoPlaying] = useState(true)
+  const [isHovered, setIsHovered] = useState(false)
+  const [isFocusedWithin, setIsFocusedWithin] = useState(false)
+  const [progressCycle, setProgressCycle] = useState(0)
   const [resolvedLogoPaths, setResolvedLogoPaths] = useState<Record<string, string | null>>({})
   const [failedLogoKeys, setFailedLogoKeys] = useState<Set<string>>(() => new Set())
   const [slowLogoKeys, setSlowLogoKeys] = useState<Set<string>>(() => new Set())
+  const remainingMsRef = useRef<number>(HERO_AUTO_ADVANCE_MS)
+  const startedAtRef = useRef<number | null>(null)
+
+  const isAutoPaused = !isAutoPlaying || !isActive || items.length <= 1 || isHovered || isFocusedWithin
+
+  // Reset countdown cleanly when changing slide or leaving the Home view
+  useEffect(() => {
+    remainingMsRef.current = HERO_AUTO_ADVANCE_MS
+    startedAtRef.current = null
+    if (!isActive) {
+      setProgressCycle((prev) => prev + 1)
+    }
+  }, [currentIndex, items.length, isActive])
 
   useEffect(() => {
-    if (!isAutoPlaying || !isActive || items.length === 0) return
-    const interval = setInterval(() => {
+    if (isAutoPaused) return
+    const waitMs = Math.max(50, remainingMsRef.current)
+    startedAtRef.current = Date.now()
+    const timer = setTimeout(() => {
+      remainingMsRef.current = HERO_AUTO_ADVANCE_MS
+      startedAtRef.current = null
       setCurrentIndex((prev) => (prev + 1) % items.length)
-    }, 4000)
-    return () => clearInterval(interval)
-  }, [isAutoPlaying, isActive, items.length])
+    }, waitMs)
+    return () => {
+      clearTimeout(timer)
+      if (startedAtRef.current !== null) {
+        const elapsed = Date.now() - startedAtRef.current
+        remainingMsRef.current = Math.max(0, remainingMsRef.current - elapsed)
+        startedAtRef.current = null
+      }
+    }
+  }, [isAutoPaused, items.length, currentIndex])
 
   useEffect(() => {
     const candidateMap = new Map<string, Video>()
@@ -183,6 +212,17 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
   return (
     <div
       className="hero-carousel-canvas keep-dark dark relative w-full min-h-[500px] h-[64vh] max-h-[720px] overflow-hidden group cursor-pointer"
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseMove={() => {
+        if (!isHovered) setIsHovered(true)
+      }}
+      onMouseLeave={() => setIsHovered(false)}
+      onFocus={() => setIsFocusedWithin(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setIsFocusedWithin(false)
+        }
+      }}
       onClick={() => onShowDetail(current)}
       role="button"
       tabIndex={0}
@@ -377,21 +417,43 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
           <ChevronLeft size={24} />
         </button>
         <div className="flex gap-2 items-center">
-          {items.map((_, idx) => (
-            <button
-              key={idx}
-              type="button"
-              aria-label={`Go to slide ${idx + 1}`}
-              onClick={(e) => {
-                e.stopPropagation()
-                setIsAutoPlaying(false)
-                setCurrentIndex(idx)
-              }}
-              className={`h-1.5 rounded-full transition-all duration-500 cursor-pointer ${
-                idx === currentIndex ? 'w-8 bg-red-600' : 'hero-nav-dot w-1.5 bg-white/30 hover:bg-white/60 hover:scale-125'
-              }`}
-            />
-          ))}
+          {items.map((_, idx) => {
+            const isActiveDot = idx === currentIndex
+            const hasProgressFill = isActiveDot && isAutoPlaying && items.length > 1
+            return (
+              <button
+                key={idx}
+                type="button"
+                aria-label={`Go to slide ${idx + 1}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setIsAutoPlaying(false)
+                  setCurrentIndex(idx)
+                }}
+                className={`relative h-1.5 overflow-hidden rounded-full transition-[width,background-color,transform] duration-300 ease-out cursor-pointer ${
+                  isActiveDot
+                    ? hasProgressFill
+                      ? 'w-8 bg-white/20'
+                      : 'w-8 bg-red-600'
+                    : 'hero-nav-dot w-1.5 bg-white/30 hover:bg-white/60 hover:scale-125'
+                }`}
+              >
+                {hasProgressFill && (
+                  <span
+                    key={`hero-progress-${currentIndex}-${progressCycle}`}
+                    aria-hidden="true"
+                    className="absolute inset-y-0 left-0 w-full origin-left rounded-full bg-red-600 transition-opacity duration-200"
+                    style={{
+                      animation: `heroDotProgress ${HERO_AUTO_ADVANCE_MS}ms linear forwards`,
+                      animationPlayState: isAutoPaused ? 'paused' : 'running',
+                      opacity: isAutoPaused ? 0.85 : 1,
+                      willChange: 'transform'
+                    }}
+                  />
+                )}
+              </button>
+            )
+          })}
         </div>
         <button
           onClick={(e) => {
@@ -404,6 +466,12 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
         </button>
       </div>
 
+      <style>{`
+        @keyframes heroDotProgress {
+          from { transform: scaleX(0); }
+          to { transform: scaleX(1); }
+        }
+      `}</style>
     </div>
   )
 }

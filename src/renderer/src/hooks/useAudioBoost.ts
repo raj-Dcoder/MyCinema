@@ -117,9 +117,10 @@ interface UseAudioBoostProps {
   isPlaying: boolean
   selectedAudioId: string
   embeddedAudio: any[]
+  disabled?: boolean
 }
 
-export function useAudioBoost({ videoRef, audioRef, isPlaying, selectedAudioId, embeddedAudio }: UseAudioBoostProps) {
+export function useAudioBoost({ videoRef, audioRef, isPlaying, selectedAudioId, embeddedAudio, disabled = false }: UseAudioBoostProps) {
   const [audioBoostEnabled, setAudioBoostEnabled] = useState(() => {
     return localStorage.getItem('mycinema_audio_boost') === 'true'
   })
@@ -182,6 +183,7 @@ export function useAudioBoost({ videoRef, audioRef, isPlaying, selectedAudioId, 
   }
 
   useEffect(() => {
+    if (disabled) return
     const setParam = (param: AudioParam, value: number, time: number, ramp = 0.08) => {
       param.setTargetAtTime(value, time, ramp)
     }
@@ -350,7 +352,7 @@ export function useAudioBoost({ videoRef, audioRef, isPlaying, selectedAudioId, 
         audioCtxRef.current.suspend()
       }
     }
-  }, [audioBoostEnabled, audioBoostProfile, audioBoostIntensity, isPlaying, selectedAudioId, embeddedAudio, videoRef, audioRef])
+  }, [audioBoostEnabled, audioBoostProfile, audioBoostIntensity, isPlaying, selectedAudioId, embeddedAudio, videoRef, audioRef, disabled])
 
   useEffect(() => {
     return () => {

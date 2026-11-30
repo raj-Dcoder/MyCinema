@@ -11,7 +11,10 @@ export const VideoStatsOverlay: React.FC<VideoStatsOverlayProps> = ({ videoRef }
     droppedFrames: 0,
     totalFrames: 0,
     resolution: '0x0',
-    viewport: '0x0'
+    viewport: '0x0',
+    hwdec: '',
+    videoCodec: '',
+    audioCodec: ''
   })
   
   const frameCountRef = useRef(0)
@@ -32,9 +35,12 @@ export const VideoStatsOverlay: React.FC<VideoStatsOverlayProps> = ({ videoRef }
         let total = 0
         let res = '0x0'
         let view = '0x0'
+        let hwdec = ''
+        let videoCodec = ''
+        let audioCodec = ''
 
         if (videoRef.current) {
-          const video = videoRef.current
+          const video = videoRef.current as any
           const q = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null
           
           if (q) {
@@ -45,6 +51,15 @@ export const VideoStatsOverlay: React.FC<VideoStatsOverlayProps> = ({ videoRef }
             lastVideoFramesRef.current = currentVideoFrames
             dropped = q.droppedVideoFrames
             total = q.totalVideoFrames
+          }
+
+          if (video.mpvStats) {
+            hwdec = video.mpvStats.hwdec || 'software'
+            videoCodec = video.mpvStats.videoCodec || ''
+            audioCodec = video.mpvStats.audioCodec || ''
+            if (video.mpvStats.fps > 0) {
+              videoFps = Math.round(video.mpvStats.fps)
+            }
           }
           
           res = `${video.videoWidth}x${video.videoHeight}`
@@ -59,7 +74,10 @@ export const VideoStatsOverlay: React.FC<VideoStatsOverlayProps> = ({ videoRef }
           droppedFrames: dropped,
           totalFrames: total,
           resolution: res,
-          viewport: view
+          viewport: view,
+          hwdec,
+          videoCodec,
+          audioCodec
         })
       }
       animationFrameId = requestAnimationFrame(updateStats)
@@ -93,6 +111,20 @@ export const VideoStatsOverlay: React.FC<VideoStatsOverlayProps> = ({ videoRef }
           <span className="text-white/50 flex items-center gap-1.5"><Droplets size={12}/> Dropped Frames</span>
           <span className="font-semibold text-rose-400">{stats.droppedFrames} / {stats.totalFrames}</span>
         </div>
+        {stats.hwdec && (
+          <div className="flex justify-between items-center pt-1 border-t border-white/10">
+            <span className="text-white/50">MPV Decoder</span>
+            <span className="font-semibold text-cyan-300">{stats.hwdec}</span>
+          </div>
+        )}
+        {(stats.videoCodec || stats.audioCodec) && (
+          <div className="flex justify-between items-center">
+            <span className="text-white/50">Codecs</span>
+            <span className="font-semibold uppercase text-white/80">
+              {[stats.videoCodec, stats.audioCodec].filter(Boolean).join(' / ')}
+            </span>
+          </div>
+        )}
       </div>
     </div>
   )

@@ -356,16 +356,25 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
     return true
   }, [])
 
+  const activeCategoryIdRef = useRef<number | null>(activeCategoryId)
+  activeCategoryIdRef.current = activeCategoryId
+  const avatarRefreshAttemptedRef = useRef(false)
+
   const loadCategories = useCallback(async () => {
     const list = (await window.api.ftListCategories()) || []
     setCategories(list)
     try {
       const allChannels = await window.api.ftListChannels(null)
       setTotalChannels((allChannels || []).length)
-      if (allChannels?.some((c) => !c.avatarUrl) && typeof (window.api as any).ftRefreshChannelAvatars === 'function') {
+      if (
+        !avatarRefreshAttemptedRef.current &&
+        allChannels?.some((c) => !c.avatarUrl) &&
+        typeof (window.api as any).ftRefreshChannelAvatars === 'function'
+      ) {
+        avatarRefreshAttemptedRef.current = true
         void (window.api as any).ftRefreshChannelAvatars().then((done: any) => {
           if (done?.updated > 0) {
-            void loadFeed(activeCategoryId)
+            void loadFeed(activeCategoryIdRef.current)
           }
         }).catch(() => {})
       }
@@ -373,7 +382,7 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
       // Total is a nicety for badges; per-category counts already came with list.
     }
     return list
-  }, [activeCategoryId, loadFeed])
+  }, [loadFeed])
 
   // Initial load: default to the first category so the tab never opens empty
   // when the user already has rooms set up.
@@ -385,6 +394,7 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
         const list = await loadCategories()
         if (cancelled) return
         const initialId = list.length ? list[0].id : null
+        activeCategoryIdRef.current = initialId
         setActiveCategoryId(initialId)
         if (!cancelled) await loadFeed(initialId)
       } finally {
@@ -395,8 +405,11 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
     return () => { cancelled = true }
   }, [])
 
-  useEffect(() => window.api.onFeedUpdated(() => {
-    void loadCategories()
+  useEffect(() => window.api.onFeedUpdated((payload) => {
+    const hasNewEntries = (payload?.added ?? 0) > 0 || (payload?.channelIds?.length ?? 0) > 0
+    if (hasNewEntries) {
+      void loadCategories()
+    }
     void loadFeed(activeCategoryId)
   }), [activeCategoryId, loadCategories, loadFeed])
 

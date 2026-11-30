@@ -81,18 +81,75 @@ export function formatPublishedExact(value: string | null): string {
 }
 
 /**
- * YouTube has no 16:9 thumbnail guarantee at every size. maxresdefault is 16:9
- * but only exists for HD uploads, so the card walks the fallbacks on error.
+ * YouTube thumbnail fallbacks.
+ * maxresdefault.jpg gives crisp 1080p/720p HD.
+ * If a video upload lacks maxres, it falls back directly to hqdefault.jpg (skipping obsolete sddefault).
  */
 export const THUMBNAIL_FALLBACKS = [
   'maxresdefault.jpg',
-  'sddefault.jpg',
   'hqdefault.jpg',
-  'mqdefault.jpg',
+  'mqdefault.jpg'
 ]
 
+const THUMB_VARIANT_CACHE_KEY = 'mycinema_ft_thumb_variants_v1'
+const THUMB_VARIANT_CACHE_MAX = 600
+const thumbVariantCache = new Map<string, number>()
+let thumbVariantCacheLoaded = false
+
+function loadThumbVariantCache(): void {
+  if (thumbVariantCacheLoaded) return
+  thumbVariantCacheLoaded = true
+  try {
+    const raw = localStorage.getItem(THUMB_VARIANT_CACHE_KEY)
+    if (!raw) return
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed)) {
+      for (const entry of parsed) {
+        if (Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'number') {
+          thumbVariantCache.set(entry[0], entry[1])
+        }
+      }
+    }
+  } catch {
+    // Cache is best-effort only.
+  }
+}
+
+function persistThumbVariantCache(): void {
+  try {
+    while (thumbVariantCache.size > THUMB_VARIANT_CACHE_MAX) {
+      const oldestKey = thumbVariantCache.keys().next().value
+      if (oldestKey === undefined) break
+      thumbVariantCache.delete(oldestKey)
+    }
+    localStorage.setItem(THUMB_VARIANT_CACHE_KEY, JSON.stringify([...thumbVariantCache.entries()]))
+  } catch {
+    // Ignore storage quota / serialization errors.
+  }
+}
+
+export function getCachedThumbnailVariant(videoId: string): number {
+  loadThumbVariantCache()
+  const cached = thumbVariantCache.get(videoId)
+  if (cached === undefined) return 0
+  // Refresh LRU order on read
+  thumbVariantCache.delete(videoId)
+  thumbVariantCache.set(videoId, cached)
+  return cached
+}
+
+export function setCachedThumbnailVariant(videoId: string, variant: number): void {
+  if (!videoId) return
+  loadThumbVariantCache()
+  if (thumbVariantCache.get(videoId) === variant) return
+  thumbVariantCache.delete(videoId)
+  thumbVariantCache.set(videoId, variant)
+  persistThumbVariantCache()
+}
+
 export function thumbnailUrl(videoId: string, variant = 0): string {
-  const file = THUMBNAIL_FALLBACKS[Math.min(variant, THUMBNAIL_FALLBACKS.length - 1)]
+  const safeIdx = Math.max(0, Math.min(variant, THUMBNAIL_FALLBACKS.length - 1))
+  const file = THUMBNAIL_FALLBACKS[safeIdx]
   return `https://i.ytimg.com/vi/${videoId}/${file}`
 }
 

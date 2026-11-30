@@ -3015,6 +3015,44 @@
   color: #047857 !important;
   border-color: #a7f3d0 !important;
 }
+.light .download-badge-archive,
+.glass-light .download-badge-archive {
+  background-color: #fffbeb !important;
+  color: #b45309 !important;
+  border-color: #fcd34d !important;
+}
+.light .download-badge-season,
+.glass-light .download-badge-season {
+  background-color: #eef2ff !important;
+  color: #4338ca !important;
+  border-color: #c7d2fe !important;
+}
+.light .download-queue-archive-notice,
+.glass-light .download-queue-archive-notice {
+  background-color: #fffbeb !important;
+  border-color: #fde68a !important;
+  color: #92400e !important;
+}
+.light .download-queue-archive-notice-btn,
+.glass-light .download-queue-archive-notice-btn {
+  background-color: #fef3c7 !important;
+  border-color: #f59e0b !important;
+  color: #92400e !important;
+}
+.light .download-queue-archive-text,
+.glass-light .download-queue-archive-text {
+  color: #b45309 !important;
+}
+.light .download-queue-extract-btn,
+.glass-light .download-queue-extract-btn {
+  background-color: #fef3c7 !important;
+  border-color: #f59e0b !important;
+  color: #92400e !important;
+}
+.light .download-queue-extract-btn:hover,
+.glass-light .download-queue-extract-btn:hover {
+  background-color: #fde68a !important;
+}
 
 /* Status Icons on the left */
 .light .download-queue-resume-btn,

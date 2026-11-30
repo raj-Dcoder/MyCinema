@@ -109,28 +109,38 @@ const UPDATE_ICONS: Record<UpdateIconKey, { icon: React.ReactNode; tile: string 
 }
 
 export const LATEST_RELEASE: ReleaseNotes = {
-  version: '2.1.1',
-  title: 'Seamless fullscreen playback and navigation.',
-  highlight: 'fullscreen playback',
+  version: '2.2.0',
+  title: 'Watch protected movies without extra toggles.',
+  highlight: 'protected movies',
   description:
-    'Exiting the video player now preserves your full-screen experience with streamlined keyboard navigation.',
+    'Protected and high-resolution videos now play smoothly right away, alongside automatic archive unpacking and cleaner downloads.',
   tourId: null,
   video: null,
   updates: [
     {
-      icon: 'sparkles',
-      title: 'Persistent app fullscreen',
-      description: 'Exiting playback via the back button keeps your app in full screen.',
+      icon: 'play',
+      title: 'Play HDCP content right away',
+      description: 'Play HDCP content without toggling hardware or software video decoding.',
     },
     {
-      icon: 'fix',
-      title: 'Streamlined Escape key',
-      description: 'Pressing Escape closes playback cleanly without altering window dimensions.',
+      icon: 'audio',
+      title: 'Upgraded movie and audio playback',
+      description: 'Enjoy 10-bit movies and surround audio tracks, configurable under Settings.',
     },
     {
       icon: 'download',
-      title: 'Series download matching',
-      description: 'Improved episode detection and resolution for active series downloads.',
+      title: 'Automatic zipped download unpacking',
+      description: 'ZIP, RAR, and 7Z downloads unpack automatically in the Downloads tab.',
+    },
+    {
+      icon: 'sparkles',
+      title: 'Cleaner download titles and details',
+      description: 'Downloads match posters automatically, with Media Info now available for streams.',
+    },
+    {
+      icon: 'layers',
+      title: 'In-player Ambient Mode and smoother browsing',
+      description: 'Toggle Ambient Mode inside player settings and enjoy hover-paused carousel dots.',
     },
   ],
 }

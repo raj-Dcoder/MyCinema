@@ -1291,7 +1291,11 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
           currentPct === nextPct &&
           current.status === data.status &&
           current.downloadSpeed === data.downloadSpeed &&
-          current.timeRemaining === data.timeRemaining
+          current.timeRemaining === data.timeRemaining &&
+          current.title === data.title &&
+          current.name === data.name &&
+          (current as any).archiveType === (data as any).archiveType &&
+          (current as any).hasPlayableVideo === (data as any).hasPlayableVideo
         ) {
           return prev
         }
@@ -1652,7 +1656,12 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
         window.removeEventListener('focus', clearBlurOnFocus)
       }
       window.addEventListener('focus', clearBlurOnFocus)
-      await window.api.openWebPopup(resolved.searchUrl, `${searchTitle} — ${siteName}`, autoSearch)
+      await window.api.openWebPopup(resolved.searchUrl, `${searchTitle} — ${siteName}`, autoSearch, {
+        title: searchTitle,
+        tmdbId: video.tmdb_id,
+        mediaType: video.type === 'series' ? 'series' : 'movie',
+        year: video.release_year
+      })
     } catch (err: any) {
       console.error('[DetailScreen] Download site resolve failed:', err)
       setDownloadSiteError(cleanIpcError(err, 'Could not find a working link right now. Try again later.'))
@@ -2709,7 +2718,13 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
             <div className="flex flex-wrap items-stretch gap-3 pt-2">
               {isLocalMedia && (
                 <button 
-                  onClick={() => onPlay(pickPreferredVersion(localVersions, video) || video)}
+                  onClick={() => {
+                    const seriesTarget = (video.type === 'series' && episodes.length > 0)
+                      ? (episodes.find(ep => !ep.completed && (ep.last_watched_time || 0) > 0) || episodes[0])
+                      : null
+                    const candidate = seriesTarget || pickPreferredVersion(localVersions, video) || video
+                    onPlay(candidate)
+                  }}
                   className="flex min-h-16 items-center justify-center gap-3 bg-red-600 hover:bg-red-500 text-white px-8 rounded-xl font-black text-xs tracking-[0.12em] transition-all shadow-[0_12px_30px_rgba(220,38,38,0.35)] hover:-translate-y-0.5 active:scale-95 group uppercase"
                 >
                   <Play fill="white" size={20} className="group-hover:scale-110 transition-transform" />

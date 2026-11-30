@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState, useMemo } from 'react'
-import { Play, Pause, Rewind, FastForward, X, Maximize, Minimize, Maximize2, Volume2, VolumeX, Subtitles, Music, SkipForward as SkipNext, ArrowLeft, MessageSquareText, AlertTriangle, Check, Monitor, RectangleHorizontal, Crop, FolderOpen, Info, Film, HardDrive, ChevronDown, ChevronUp, ListVideo, Users, Search, Globe, Loader2, Download, RotateCcw, Zap, Sparkles, Wand2, PictureInPicture2, Mic, MicOff, Magnet } from 'lucide-react'
+import { Play, Pause, Rewind, FastForward, X, Maximize, Minimize, Maximize2, Volume2, VolumeX, Subtitles, Music, SkipForward as SkipNext, ArrowLeft, MessageSquareText, AlertTriangle, Check, Monitor, RectangleHorizontal, Crop, FolderOpen, Info, Film, HardDrive, ChevronDown, ChevronUp, ListVideo, Users, Search, Globe, Loader2, Download, RotateCcw, Zap, Sparkles, Wand2, PictureInPicture2, Mic, MicOff, Magnet, Star } from 'lucide-react'
 import { Video } from '../types'
 import { getMediaUnitIdentity, groupMediaVersions } from '../utils/mediaVersions'
 import { getTorrentSourceHealthScore, getTorrentSourceSpeedLabel, isHevcSource } from '../utils/torrentSources'
@@ -26,6 +26,7 @@ import {
   type SubCue
 } from '../utils/subtitleSync'
 import { useTheme } from '../theme/ThemeContext'
+import { MpvMediaAdapter } from '../utils/mpvMediaAdapter'
 
 const isTorrentStreamPath = (filePath?: string | null) => Boolean(filePath?.startsWith('torrent://'))
 const getVideoSourceUrl = (filePath: string) => (
@@ -169,7 +170,11 @@ function parseVTT(content: string): SubCue[] {
 }
 
 function getPreferenceSeriesKey(video: Video) {
-  return video.type === 'series' && video.series_name ? video.series_name : 'global'
+  if (video.type === 'series' && video.series_name) {
+    return `series_${video.series_name}`
+  }
+  // For standalone movies, scope strictly per-movie so movies never cross-contaminate subtitle preferences
+  return `movie_${video.id || video.title || 'single'}`
 }
 
 function getSeriesSubtitleAutoLoadStorageKey(seriesKey: string) {
@@ -181,13 +186,23 @@ interface VideoPlayerProps {
   onClose: () => void
   onControlsVisibilityChange?: (visible: boolean) => void
   onStreamChange?: (streamId: string | null) => void
+  engine?: 'chromium' | 'mpv'
 }
 
-const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVisibilityChange, onStreamChange }) => {
+const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVisibilityChange, onStreamChange, engine = 'chromium' }) => {
+  const isMpvMode = engine === 'mpv'
   const videoRef = useRef<HTMLVideoElement>(null)
-  const { atmosphericStudioEnabled, currentAccent, haloIntensity, haloDiffusion, playerAmbilightMode } = useTheme()
+  const mpvAdapterRef = useRef<MpvMediaAdapter | null>(null)
+  if (isMpvMode && !mpvAdapterRef.current) {
+    mpvAdapterRef.current = new MpvMediaAdapter()
+  }
+  if (isMpvMode && mpvAdapterRef.current) {
+    ;(videoRef as React.MutableRefObject<any>).current = mpvAdapterRef.current
+  }
+  const { currentAccent, haloDiffusion, haloBreathing, playerAmbilightMode, setPlayerAmbilightMode } = useTheme()
   
   const [isPlaying, setIsPlaying] = useState(false)
+  const [mpvSurfaceReady, setMpvSurfaceReady] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
   const [showControls, setShowControls] = useState(true)
@@ -376,6 +391,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   currentVideoRef.current = currentVideo
   const isTorrentStream = isTorrentStreamPath(currentVideo.file_path)
   const [isSeeking, setIsSeeking] = useState(false)
+  const isSeekingRef = useRef(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [isWindowFullscreen, setIsWindowFullscreen] = useState(false)
   const [isPiPActive, setIsPiPActive] = useState(false)
@@ -385,18 +401,14 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   // Unlike OS PiP (a separate window + app minimize), this never leaves the
   // app and never remounts the video element.
   const [isMinimized, setIsMinimized] = useState(false)
+  const isCompactOverlay = isMinimized || (isMpvMode && isPiPActive)
+  const isAmbientEnabled = playerAmbilightMode !== 'blackout'
   const isAmbilightActive = useMemo(() => {
-    if (!atmosphericStudioEnabled || haloIntensity === 'stealth' || isMinimized || playerAmbilightMode === 'blackout') {
+    if (isCompactOverlay || !isAmbientEnabled) {
       return false
     }
-    if (playerAmbilightMode === 'soft_halo') {
-      return true
-    }
-    if (playerAmbilightMode === 'pause_aura') {
-      return !isPlaying
-    }
-    return false
-  }, [atmosphericStudioEnabled, haloIntensity, isMinimized, playerAmbilightMode, isPlaying])
+    return true
+  }, [isCompactOverlay, isAmbientEnabled])
   // Tracks the "PiP + minimized app" flow: set when we minimize the app for
   // PiP, cleared when PiP closes (back-to-tab / close / toggle-off) so the
   // app is restored exactly once per PiP session.
@@ -422,12 +434,15 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     if (!pipMinimizedRef.current) return
     pipMinimizedRef.current = false
     stopPipWatchdog()
-    console.log(`[PiP] PiP ended (${reason}) — restoring app fullscreen`)
-    window.api.restoreWindow({ enterFullscreen: true }).catch(() => {})
+    console.log(`[PiP] PiP ended (${reason}) — restoring app`)
+    if (!isMpvMode) {
+      window.api.restoreWindow({ enterFullscreen: true }).catch(() => {})
+    }
     window.api.clearPipThumbar().catch(() => {})
   }
 
   const startPipWatchdog = () => {
+    if (isMpvMode) return
     stopPipWatchdog()
     // Safety net: if the overlay window is dismissed without firing
     // leavepictureinpicture, this still brings the app back promptly.
@@ -474,7 +489,19 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   const [torrentBuffering, setTorrentBuffering] = useState(false)
   const [torrentLoadProgress, setTorrentLoadProgress] = useState(0)
   const [torrentLoadingFading, setTorrentLoadingFading] = useState(false)
+  const torrentOverlayTimersRef = useRef<{ fade?: number; hide?: number }>({})
   const showTorrentOverlay = isTorrentLoading || torrentBuffering
+
+  const clearTorrentOverlayTimers = () => {
+    if (torrentOverlayTimersRef.current.fade !== undefined) {
+      window.clearTimeout(torrentOverlayTimersRef.current.fade)
+      torrentOverlayTimersRef.current.fade = undefined
+    }
+    if (torrentOverlayTimersRef.current.hide !== undefined) {
+      window.clearTimeout(torrentOverlayTimersRef.current.hide)
+      torrentOverlayTimersRef.current.hide = undefined
+    }
+  }
 
   useEffect(() => {
     if (showTorrentOverlay && isTorrentStream) {
@@ -619,7 +646,8 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     audioRef,
     isPlaying,
     selectedAudioId,
-    embeddedAudio
+    embeddedAudio,
+    disabled: isMpvMode
   })
   const canControlPlayback = isHost || roomId === null
   const performIntroDbSkipRef = useRef<(segment: IntroDbSegment) => void>(() => {})
@@ -672,8 +700,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   const [showEpisodesPanel, setShowEpisodesPanel] = useState(false)
   const [seriesEpisodes, setSeriesEpisodes] = useState<Video[]>([])
   const [mediaInfo, setMediaInfo] = useState<any>(null)
+  const [tmdbInfo, setTmdbInfo] = useState<any>(null)
   const [infoLoading, setInfoLoading] = useState(false)
+  const [tmdbInfoLoading, setTmdbInfoLoading] = useState(false)
   const [showAllAudioInfo, setShowAllAudioInfo] = useState(false)
+  const [showFullOverview, setShowFullOverview] = useState(false)
   const [showSubtitleSyncPanel, setShowSubtitleSyncPanel] = useState(false)
   const [subtitleSyncInput, setSubtitleSyncInput] = useState('')
   const [showSubtitleAppearancePanel, setShowSubtitleAppearancePanel] = useState(false)
@@ -808,6 +839,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   const suppressNextSeekSyncRef = useRef(false)
   const seekWasPlayingRef = useRef(false)
   const pendingControlledSeekTimeRef = useRef<number | null>(null)
+  const pendingControlledSeekSetAtRef = useRef(0)
   const pendingControlledSeekResumeRef = useRef(false)
   const playerSessionTokenRef = useRef(0)
   const subtitleLoadTokenRef = useRef(0)
@@ -1170,15 +1202,56 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   }
 
   const handleToggleInfoPanel = async () => {
-    if (isTorrentStream) return
     setShowEpisodesPanel(false)
-    if (!showInfoPanel && !mediaInfo) {
+    setShowMagnetsPanel(false)
+    const nextOpen = !showInfoPanel
+    setShowInfoPanel(nextOpen)
+    if (!nextOpen) return
+
+    const fileSnapshot = currentVideo.file_path
+    const tasks: Promise<void>[] = []
+
+    if (!isTorrentStream && !mediaInfo) {
       setInfoLoading(true)
-      const info = await window.api.getMediaInfo(currentVideo.file_path)
-      setMediaInfo(info)
-      setInfoLoading(false)
+      tasks.push(
+        window.api.getMediaInfo(fileSnapshot)
+          .then((info) => {
+            if (currentVideoRef.current.file_path === fileSnapshot) {
+              setMediaInfo(info)
+            }
+          })
+          .catch(() => {})
+          .finally(() => setInfoLoading(false))
+      )
     }
-    setShowInfoPanel(p => !p)
+
+    const canHaveTmdb = currentVideo.type === 'movie' || currentVideo.type === 'series' || Boolean(currentVideo.tmdb_id)
+    const missingTmdbFields = !currentVideo.overview || !currentVideo.genres || !currentVideo.vote_average || !currentVideo.release_year || !currentVideo.poster_path
+    if (canHaveTmdb && missingTmdbFields && !tmdbInfo) {
+      const lookupTitle = (currentVideo.type === 'series' && currentVideo.series_name) ? currentVideo.series_name : currentVideo.title
+      const lookupType: 'movie' | 'series' = currentVideo.type === 'series' ? 'series' : 'movie'
+      setTmdbInfoLoading(true)
+      tasks.push(
+        window.api.getTmdbMetadata({
+          videoId: currentVideo.id > 0 ? currentVideo.id : 0,
+          title: lookupTitle,
+          type: lookupType,
+          year: currentVideo.release_year ?? null,
+          tmdbId: currentVideo.tmdb_id ?? null
+        })
+          .then((res) => {
+            if (currentVideoRef.current.file_path === fileSnapshot && res) {
+              setTmdbInfo(res)
+            }
+          })
+          .catch(() => {})
+          .finally(() => setTmdbInfoLoading(false))
+      )
+    }
+
+    if (tasks.length > 0) {
+      await Promise.all(tasks)
+    }
   }
 
   const checkNextEpisode = async (video: Video) => {
@@ -1298,13 +1371,12 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
         embeddedAudio.forEach((t, i) => {
           if (t.embedded) {
             // Only treat track 0 as native if Chromium natively decodes its codec (e.g. AAC/MP3).
-            // Non-native codecs (EAC3, AC3, DTS, TrueHD) and secondary tracks MUST route through FFmpeg audio:// pipeline.
-            // NOTE: index is always the 0-based position among AUDIO streams (not the absolute
-            // ffprobe stream index) — the audio:// handler maps it with ffmpeg `0:a:<index>`.
-            const isNative = i === 0 && isChromiumNativeAudioCodec(t.codec)
+            // In mpv mode, mpv natively decodes all embedded codecs (AAC, AC3, EAC3, DTS, TrueHD) and switches aid directly.
+            const isNative = isMpvMode || (i === 0 && isChromiumNativeAudioCodec(t.codec))
             arr.push({
               id: isNative ? `nat-${t.index}` : `ext-emb-${t.index}`,
               index: i,
+              mpvAid: i + 1,
               native: isNative,
               embedded: true,
               label: formatTrackLabel(t, i + 1)
@@ -1317,8 +1389,8 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       }
       if (audioTracks.length > 0) {
         audioTracks.forEach((t, i) => {
-          const isNative = i === 0 && isChromiumNativeAudioCodec(t.codec || t.label)
-          arr.push({ id: isNative ? `nat-${i}` : `ext-emb-${i}`, index: i, native: isNative, embedded: true, label: formatTrackLabel(t, i + 1) })
+          const isNative = isMpvMode || (i === 0 && isChromiumNativeAudioCodec(t.codec || t.label))
+          arr.push({ id: isNative ? `nat-${i}` : `ext-emb-${i}`, index: i, mpvAid: i + 1, native: isNative, embedded: true, label: formatTrackLabel(t, i + 1) })
         })
       }
       return arr
@@ -1326,23 +1398,23 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
 
     if (audioTracks.length > 0 && audioTracks.length === embeddedAudio.length) {
       audioTracks.forEach((t, i) => {
-        const isNative = i === 0 && isChromiumNativeAudioCodec(embeddedAudio[i]?.codec || t.codec)
-        arr.push({ id: isNative ? `nat-${i}` : `ext-emb-${embeddedAudio[i]?.index ?? i}`, index: i, native: isNative, embedded: true, label: formatTrackLabel(embeddedAudio[i] || t, i + 1) })
+        const isNative = isMpvMode || (i === 0 && isChromiumNativeAudioCodec(embeddedAudio[i]?.codec || t.codec))
+        arr.push({ id: isNative ? `nat-${i}` : `ext-emb-${embeddedAudio[i]?.index ?? i}`, index: i, mpvAid: i + 1, native: isNative, embedded: true, label: formatTrackLabel(embeddedAudio[i] || t, i + 1) })
       })
     } else if (embeddedAudio.length > 0) {
       embeddedAudio.forEach((t, i) => {
-        const isNative = i === 0 && isChromiumNativeAudioCodec(t.codec)
+        const isNative = isMpvMode || (i === 0 && isChromiumNativeAudioCodec(t.codec))
         // Same audio-relative index convention as above (see torrent branch).
-        arr.push({ id: isNative ? `nat-${t.index}` : `ext-emb-${t.index}`, index: i, native: isNative, embedded: true, label: formatTrackLabel(t, i + 1) })
+        arr.push({ id: isNative ? `nat-${t.index}` : `ext-emb-${t.index}`, index: i, mpvAid: i + 1, native: isNative, embedded: true, label: formatTrackLabel(t, i + 1) })
       })
     } else if (audioTracks.length > 0) {
       audioTracks.forEach((t, i) => {
-        const isNative = i === 0 && isChromiumNativeAudioCodec(t.codec || t.label)
-        arr.push({ id: isNative ? `nat-${i}` : `ext-emb-${i}`, index: i, native: isNative, embedded: true, label: formatTrackLabel(t, i + 1) })
+        const isNative = isMpvMode || (i === 0 && isChromiumNativeAudioCodec(t.codec || t.label))
+        arr.push({ id: isNative ? `nat-${i}` : `ext-emb-${i}`, index: i, mpvAid: i + 1, native: isNative, embedded: true, label: formatTrackLabel(t, i + 1) })
       })
     }
     return arr
-  }, [embeddedAudio, audioTracks, hasVideoMetadata, currentVideo.file_path])
+  }, [embeddedAudio, audioTracks, hasVideoMetadata, currentVideo.file_path, isMpvMode])
 
   const primeNativeAudioTrack = () => {
     const videoEl = videoRef.current
@@ -1370,7 +1442,9 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       ? Math.min(rawTargetTime, Math.max(videoEl.duration - 0.001, 0))
       : rawTargetTime
 
-    videoEl.currentTime = boundedTargetTime
+    if (Math.abs((videoEl.currentTime || 0) - boundedTargetTime) > 1.2) {
+      videoEl.currentTime = boundedTargetTime
+    }
     setCurrentTime(boundedTargetTime)
     timeRef.current = boundedTargetTime
   }
@@ -1385,6 +1459,9 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
 
     try {
       await videoEl.play()
+      if (!videoEl.paused) {
+        setIsPlaying(true)
+      }
       if (audioCtxRef.current?.state === 'suspended') {
         await audioCtxRef.current.resume()
       }
@@ -1672,7 +1749,14 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
         
         setSelectedAudioId(target.id)
         
-        if (!target.native) {
+        if (isMpvMode) {
+          if (target.native) {
+            void window.api.mpvCommand('setAid', target.mpvAid ?? (target.index + 1))
+            if (videoRef.current) videoRef.current.muted = volume === 0
+          } else {
+            void window.api.mpvCommand('addExternalTorrentAudio', currentVideo.file_path, target.index)
+          }
+        } else if (!target.native) {
           if (videoRef.current) videoRef.current.muted = true
           if (!startupPlaybackPendingRef.current && audioRef.current && videoRef.current) {
             const time = videoRef.current.currentTime
@@ -1695,7 +1779,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   }, [availableAudio, selectedAudioId, currentVideo.file_path, currentVideo.series_name, volume, playbackRate])
 
   useEffect(() => {
-    if (!hasVideoMetadata || !audioProbeReady || !startupProgressReady || !startupPlaybackPendingRef.current || startupPlaybackLaunchingRef.current) return
+    if (!hasVideoMetadata || (!isMpvMode && !audioProbeReady) || !startupProgressReady || !startupPlaybackPendingRef.current || startupPlaybackLaunchingRef.current) return
 
     const token = startupPlaybackTokenRef.current
     const seriesKey = currentVideo.type === 'series' && currentVideo.series_name ? currentVideo.series_name : 'global'
@@ -1718,6 +1802,17 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       setSelectedAudioId(target.id)
     }
 
+    if (isMpvMode) {
+      if (target.native) {
+        void window.api.mpvCommand('setAid', target.mpvAid ?? (target.index + 1))
+        if (videoRef.current) videoRef.current.muted = volume === 0
+      } else {
+        void window.api.mpvCommand('addExternalTorrentAudio', currentVideo.file_path, target.index)
+      }
+      void releaseStartupVideoPlayback(token)
+      return
+    }
+
     if (target.native) {
       if (videoRef.current && (videoRef.current as any).audioTracks) {
         const tracks = (videoRef.current as any).audioTracks
@@ -1737,7 +1832,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       videoRef.current.muted = true
     }
     void startStartupExternalAudioPlayback(target.index, token, target.embedded)
-  }, [availableAudio, audioProbeReady, currentVideo.series_name, currentVideo.type, hasVideoMetadata, selectedAudioId, startupProgressReady, volume])
+  }, [availableAudio, audioProbeReady, currentVideo.series_name, currentVideo.type, hasVideoMetadata, isMpvMode, selectedAudioId, startupProgressReady, volume])
 
   useEffect(() => {
     if (seekPopup.show) {
@@ -1946,11 +2041,48 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     audioTrackSwitchRetryRef.current = null
     clearActiveSubtitleSelection(false)
     setConvertedSubPaths(new Map())
+    setMediaInfo(null)
+    setTmdbInfo(null)
+    setShowFullOverview(false)
+    setShowAllAudioInfo(false)
+
+    clearTorrentOverlayTimers()
+    setIsTorrentLoading(isTorrentStreamPath(currentVideo.file_path))
+    setTorrentBuffering(false)
+    setTorrentLoadingFading(false)
+    setTorrentLoadProgress(0)
 
     fetchProgress()
     checkNextEpisode(currentVideo)
     setIsPlaying(false)
-    if (startupVideoEl) {
+    if (isMpvMode) {
+      setMpvSurfaceReady(false)
+      const adapter = mpvAdapterRef.current
+      adapter?.resetForNewFile(currentVideo.file_path)
+      if (videoRef.current) {
+        videoRef.current.volume = volume
+        videoRef.current.muted = volume === 0
+      }
+      metadataTrackLoader = () => {
+        setHasVideoMetadata(true)
+        setStartupProgressReady(true)
+        applyStartupResumeTime()
+        void fetchMediaTracks()
+      }
+
+      if (adapter && (adapter.readyState >= 1 || adapter.duration > 0 || adapter.videoWidth > 0)) {
+        setHasVideoMetadata(true)
+        metadataTrackLoader()
+      } else {
+        adapter?.addEventListener('loadedmetadata', metadataTrackLoader, { once: true })
+      }
+
+      void window.api.mpvLoadFile(currentVideo.file_path, { paused: false }).then((res) => {
+        if (!res?.ok) {
+          console.error('[MPV] Failed to load file:', res?.error)
+        }
+      })
+    } else if (startupVideoEl) {
       startupVideoEl.volume = volume
       startupVideoEl.muted = false
       startupVideoEl.load()
@@ -1971,7 +2103,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     // Auto-enter fullscreen on first mount — only when the open came from a
     // user gesture. Programmatic opens (autoplay, prefetches) have no
     // transient activation and the request just throws a console error.
-    if (!document.fullscreenElement && playerShellRef.current) {
+    if (!isMpvMode && !document.fullscreenElement && playerShellRef.current) {
       const nav = navigator as Navigator & { userActivation?: { isActive?: boolean } }
       if (!('userActivation' in navigator) || nav.userActivation?.isActive) {
         playerShellRef.current.requestFullscreen().catch(() => {})
@@ -1985,12 +2117,31 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
 
     return () => {
       isCancelled = true
+      clearTorrentOverlayTimers()
       if (startupVideoEl && metadataTrackLoader) {
         startupVideoEl.removeEventListener('loadedmetadata', metadataTrackLoader)
       }
       document.removeEventListener('fullscreenchange', handleFullscreenChange)
     }
   }, [currentVideo.id, currentVideo.file_path])
+
+  // Safety watchdog for MPV playback: ensure MPV playback is never left stuck at 0:00
+  useEffect(() => {
+    if (!isMpvMode) return
+    const timer = setTimeout(() => {
+      if (startupPlaybackPendingRef.current) {
+        startupPlaybackPendingRef.current = false
+        startupPlaybackLaunchingRef.current = false
+        setHasVideoMetadata(true)
+        setStartupProgressReady(true)
+        if (videoRef.current) {
+          void videoRef.current.play()
+          setIsPlaying(true)
+        }
+      }
+    }, 450)
+    return () => clearTimeout(timer)
+  }, [isMpvMode, currentVideo.id, currentVideo.file_path])
 
   useEffect(() => {
     let isMounted = true
@@ -2009,6 +2160,33 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   }, [])
 
   useEffect(() => {
+    if (isMpvMode) {
+      setIsPiPSupported(true)
+      const adapter = mpvAdapterRef.current
+      if (!adapter) return
+
+      const onMpvPipChange = (e: Event) => {
+        const detail = (e as CustomEvent<{ active?: boolean; bounds?: { x: number; y: number; width: number; height: number } | null; roundedCorners?: boolean }>).detail
+        const active = Boolean(detail?.active)
+        if (active && detail?.bounds) {
+          pipBoundsRef.current = detail.bounds
+        } else if (!active) {
+          pipBoundsRef.current = null
+        }
+        setIsPiPActive(active)
+        if (!active) {
+          restoreFromPip('mpv-pip-exit')
+        }
+      }
+      adapter.addEventListener('mpvpipchange', onMpvPipChange)
+
+      return () => {
+        adapter.removeEventListener('mpvpipchange', onMpvPipChange)
+        restoreFromPip('cleanup')
+        void window.api.mpvSetPipMode?.(false)
+      }
+    }
+
     const videoEl = videoRef.current
     const doc = document as Document & {
       pictureInPictureEnabled?: boolean
@@ -2048,7 +2226,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
         doc.exitPictureInPicture().catch(() => {})
       }
     }
-  }, [currentVideo.id, currentVideo.file_path])
+  }, [currentVideo.id, currentVideo.file_path, isMpvMode])
 
 
 
@@ -2338,9 +2516,12 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
             if (videoRef.current) {
               seekWasPlayingRef.current = !videoRef.current.paused
               pendingControlledSeekTimeRef.current = nextT
+              pendingControlledSeekSetAtRef.current = Date.now()
               pendingControlledSeekResumeRef.current = seekWasPlayingRef.current
               videoRef.current.currentTime = nextT
               timeRef.current = nextT
+              lastTimeUpdateRef.current = Date.now()
+              setCurrentTime(nextT)
             }
             if (isHost) broadcastState({ type: 'SEEK', time: nextT });
             setSeekPopup({ show: true, text: `+${stepRight}s`, id: Date.now() })
@@ -2378,9 +2559,12 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
             if (videoRef.current) {
               seekWasPlayingRef.current = !videoRef.current.paused
               pendingControlledSeekTimeRef.current = nextT
+              pendingControlledSeekSetAtRef.current = Date.now()
               pendingControlledSeekResumeRef.current = seekWasPlayingRef.current
               videoRef.current.currentTime = nextT
               timeRef.current = nextT
+              lastTimeUpdateRef.current = Date.now()
+              setCurrentTime(nextT)
             }
             if (isHost) broadcastState({ type: 'SEEK', time: nextT });
             setSeekPopup({ show: true, text: `-${stepLeft}s`, id: Date.now() })
@@ -2534,9 +2718,12 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
           const finalT = seekPreviewRef.current
           if (videoRef.current) {
             pendingControlledSeekTimeRef.current = finalT
+            pendingControlledSeekSetAtRef.current = Date.now()
             pendingControlledSeekResumeRef.current = seekWasPlayingRef.current
             videoRef.current.currentTime = finalT
             timeRef.current = finalT
+            lastTimeUpdateRef.current = Date.now()
+            setCurrentTime(finalT)
             resumeNativeVideoAfterSeek(seekWasPlayingRef.current)
           }
           setSeekPreview(null)
@@ -4022,11 +4209,13 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
 
   const handleToggleEpisodesPanel = () => {
     setShowMagnetsPanel(false)
+    setShowInfoPanel(false)
     setShowEpisodesPanel(s => !s)
   }
 
   const handleToggleMagnetsPanel = () => {
     setShowEpisodesPanel(false)
+    setShowInfoPanel(false)
     setShowMagnetsPanel(s => {
       const next = !s
       if (next && magnetsSources.length === 0 && !magnetsSearching) {
@@ -4060,6 +4249,10 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
 
   const handleContainerClick = (e: React.MouseEvent) => {
     if (wasHoldingRef.current) return
+    if (pipDragSuppressClickRef.current) {
+      pipDragSuppressClickRef.current = false
+      return
+    }
 
     // Safely enforce visibility extension when a user actively clicks any UI control buttons
     if ((e.target as HTMLElement).closest('.video-controls')) {
@@ -4103,11 +4296,16 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     }
 
     if (clickTimeoutRef.current) {
-      // A double click/tap on the viewing surface toggles fullscreen. Keeping this
-      // separate from native dblclick makes it work the same for mouse, touch, and pen.
+      // A double click/tap on the viewing surface toggles fullscreen (or exits PiP/mini mode).
       clearTimeout(clickTimeoutRef.current)
       clickTimeoutRef.current = null
-      void toggleFullscreen()
+      if (isMpvMode && isPiPActive) {
+        void togglePictureInPicture()
+      } else if (isMinimized) {
+        void toggleMinimize()
+      } else {
+        void toggleFullscreen()
+      }
     } else {
       // Wait briefly so a potential second tap can take precedence over play/pause.
       clickTimeoutRef.current = setTimeout(() => {
@@ -4162,6 +4360,17 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     localStorage.setItem(`mycinema_audio_pref_${seriesKey}`, trackObj.label)
     setSelectedAudioId(trackId)
     setShowMediaMenu(false)
+
+    if (isMpvMode) {
+      setAudioTrackSwitching(false)
+      if (trackObj.native) {
+        void window.api.mpvCommand('setAid', trackObj.mpvAid ?? (trackObj.index + 1))
+        if (videoRef.current) videoRef.current.muted = volume === 0
+      } else {
+        void window.api.mpvCommand('addExternalTorrentAudio', currentVideo.file_path, trackObj.index)
+      }
+      return
+    }
 
     if (trackObj.native) {
       setAudioTrackSwitching(false)
@@ -4711,9 +4920,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
         : Math.max(0, time)
       seekWasPlayingRef.current = !videoRef.current.paused
       pendingControlledSeekTimeRef.current = boundedTime
+      pendingControlledSeekSetAtRef.current = Date.now()
       pendingControlledSeekResumeRef.current = seekWasPlayingRef.current
       videoRef.current.currentTime = boundedTime
       timeRef.current = boundedTime
+      lastTimeUpdateRef.current = Date.now()
       setCurrentTime(boundedTime)
       if (isHost) broadcastState({ type: 'SEEK', time: boundedTime });
     }
@@ -4775,7 +4986,10 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     const local = time - off
     setCurrentTime(local)
     timeRef.current = local
-    if (videoRef.current && !isSeeking) {
+    lastTimeUpdateRef.current = Date.now()
+    if (videoRef.current && !isSeekingRef.current) {
+      pendingControlledSeekTimeRef.current = local
+      pendingControlledSeekSetAtRef.current = Date.now()
       videoRef.current.currentTime = local
     }
   }
@@ -4783,6 +4997,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   const handleSeekMouseUp = (e: React.MouseEvent<HTMLInputElement> | React.TouchEvent<HTMLInputElement>) => {
     if (!isHost && roomId !== null) return;
     const time = parseFloat((e.target as HTMLInputElement).value)
+    isSeekingRef.current = false
     // Binge: the slider runs on the virtual timeline — map back onto files.
     if (packTimingRef.current) {
       setIsSeeking(false)
@@ -4792,10 +5007,13 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     }
     if (videoRef.current) {
       setIsSeeking(false)
+      setCurrentTime(time)
+      timeRef.current = time
+      lastTimeUpdateRef.current = Date.now()
       pendingControlledSeekTimeRef.current = time
+      pendingControlledSeekSetAtRef.current = Date.now()
       pendingControlledSeekResumeRef.current = seekWasPlayingRef.current
       videoRef.current.currentTime = time
-      timeRef.current = time
       if (isHost) broadcastState({ type: 'SEEK', time });
     }
   }
@@ -4804,12 +5022,14 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     if (videoRef.current) {
       seekWasPlayingRef.current = !videoRef.current.paused
     }
+    isSeekingRef.current = true
     setIsSeeking(true)
   }
 
   useEffect(() => {
     if (!isSeeking) return
     const handleGlobalPointerUp = () => {
+      isSeekingRef.current = false
       setIsSeeking(false)
     }
     window.addEventListener('pointerup', handleGlobalPointerUp)
@@ -4943,6 +5163,18 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     fullscreenToggleInFlightRef.current = true
 
     try {
+      if (isMpvMode) {
+        const nextState = await window.api.toggleFullscreen()
+        setIsWindowFullscreen(nextState)
+        if (!nextState) {
+          setShowControls(true)
+          clearTimeout(window.controlsTimeout)
+          window.controlsTimeout = setTimeout(() => setShowControls(false), 3000)
+        }
+        setFullscreenPopup(previous => ({ show: true, isFullscreen: nextState, id: previous.id + 1 }))
+        return
+      }
+
       const activeWindowFs = isWindowFullscreen || (await window.api.isFullscreen().catch(() => false))
       const activeElementFs = !!document.fullscreenElement
       const currentlyFullscreen = activeElementFs || activeWindowFs
@@ -4981,6 +5213,32 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
 
   const togglePictureInPicture = async () => {
     console.log('[PiP] Toggle clicked')
+    if (isMpvMode) {
+      const nextPip = !isPiPActive
+      if (nextPip) {
+        setIsMinimized(false)
+        setShowEpisodesPanel(false)
+        setShowMagnetsPanel(false)
+        setShowInfoPanel(false)
+        setShowAdvancedMenu(false)
+        setShowSpeedMenu(false)
+        setShowSleepMenu(false)
+        setShowMediaMenu(false)
+        const ok = await window.api.mpvSetPipMode?.(true)
+        if (ok) {
+          setIsPiPActive(true)
+          pipMinimizedRef.current = true
+          pushPipThumbar(!videoRef.current?.paused)
+          pokeMini()
+        }
+      } else {
+        await window.api.mpvSetPipMode?.(false)
+        setIsPiPActive(false)
+        restoreFromPip('toggle-off')
+      }
+      return
+    }
+
     const videoEl = videoRef.current as (HTMLVideoElement & { requestPictureInPicture?: () => Promise<PictureInPictureWindow> }) | null
     const doc = document as Document & {
       pictureInPictureEnabled?: boolean
@@ -5033,7 +5291,136 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   // seek strip stays visible at all times so progress is glanceable and the
   // position stays adjustable even when faded.
   const [miniControlsVisible, setMiniControlsVisible] = useState(true)
+  const [miniSeekHoverFraction, setMiniSeekHoverFraction] = useState<number | null>(null)
+  const [miniSeeking, setMiniSeeking] = useState(false)
+  const [miniDragging, setMiniDragging] = useState(false)
+  const [miniResizing, setMiniResizing] = useState(false)
+  const miniSeekTrackRef = useRef<HTMLDivElement>(null)
   const miniHideTimerRef = useRef<number>(0)
+  const pipDragSuppressClickRef = useRef(false)
+  const pipBoundsRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null)
+  const beginPipWindowAction = useCallback((
+    e: React.PointerEvent,
+    mode: 'move' | 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se'
+  ) => {
+    if (e.button !== 0 || !isMpvMode || !isPiPActive) return
+    if (mode === 'move' && (e.target as HTMLElement).closest('button, [role="slider"]')) return
+    e.stopPropagation()
+
+    const startX = e.screenX
+    const startY = e.screenY
+    const pointerId = e.pointerId
+    const captureEl = e.currentTarget as HTMLElement | null
+    try { captureEl?.setPointerCapture?.(pointerId) } catch {}
+    let moved = false
+    let rafId = 0
+    let latestBounds: { x: number; y: number; width: number; height: number } | null = null
+
+    let sb: { x: number; y: number; width: number; height: number } = pipBoundsRef.current
+      ? { ...pipBoundsRef.current }
+      : {
+          x: Math.round(window.screenX),
+          y: Math.round(window.screenY),
+          width: Math.max(260, Math.round(window.innerWidth)),
+          height: Math.max(146, Math.round(window.innerHeight))
+        }
+    void window.api?.mpvGetPipBounds?.().then((b) => {
+      if (b) {
+        pipBoundsRef.current = b
+        if (!moved) sb = b
+      }
+    }).catch(() => {})
+
+    const maxPipWidth = Math.min(640, Math.max(320, Math.round((window.screen?.availWidth || 1280) * 0.42)))
+    const clampWidth = (w: number) => Math.max(260, Math.min(maxPipWidth, Math.round(w)))
+
+    const flushBounds = (immediate = false) => {
+      rafId = 0
+      if (latestBounds) {
+        pipBoundsRef.current = latestBounds
+        window.api?.mpvSetPipBounds?.(latestBounds, immediate)
+      }
+    }
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.screenX - startX
+      const dy = ev.screenY - startY
+      if (!moved && Math.abs(dx) < 4 && Math.abs(dy) < 4) return
+      if (!moved) {
+        moved = true
+        pipDragSuppressClickRef.current = true
+        if (mode === 'move') setMiniDragging(true)
+        else setMiniResizing(true)
+      }
+
+      let width = sb.width
+      let height = sb.height
+      let x = sb.x
+      let y = sb.y
+
+      if (mode === 'move') {
+        x = Math.round(sb.x + dx)
+        y = Math.round(sb.y + dy)
+      } else {
+        const dominantW = Math.abs(dx) * 9 >= Math.abs(dy) * 16
+        if (mode === 'e') {
+          width = clampWidth(sb.width + dx)
+        } else if (mode === 'w') {
+          width = clampWidth(sb.width - dx)
+          x = sb.x + (sb.width - width)
+        } else if (mode === 's') {
+          width = clampWidth(((sb.height + dy) * 16) / 9)
+        } else if (mode === 'n') {
+          width = clampWidth(((sb.height - dy) * 16) / 9)
+          y = sb.y + (sb.height - Math.round((width * 9) / 16))
+        } else if (mode === 'se') {
+          width = clampWidth(dominantW ? sb.width + dx : ((sb.height + dy) * 16) / 9)
+        } else if (mode === 'ne') {
+          width = clampWidth(dominantW ? sb.width + dx : ((sb.height - dy) * 16) / 9)
+          y = sb.y + (sb.height - Math.round((width * 9) / 16))
+        } else if (mode === 'sw') {
+          width = clampWidth(dominantW ? sb.width - dx : ((sb.height + dy) * 16) / 9)
+          x = sb.x + (sb.width - width)
+        } else if (mode === 'nw') {
+          width = clampWidth(dominantW ? sb.width - dx : ((sb.height - dy) * 16) / 9)
+          x = sb.x + (sb.width - width)
+          y = sb.y + (sb.height - Math.round((width * 9) / 16))
+        }
+        height = Math.round((width * 9) / 16)
+      }
+
+      latestBounds = { x, y, width, height }
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(() => flushBounds(false))
+      }
+    }
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      try {
+        if (captureEl?.hasPointerCapture?.(pointerId)) {
+          captureEl.releasePointerCapture(pointerId)
+        }
+      } catch {}
+      if (rafId) {
+        window.cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+      setMiniDragging(false)
+      setMiniResizing(false)
+      if (moved) {
+        flushBounds(true)
+        pokeMini()
+        setTimeout(() => { pipDragSuppressClickRef.current = false }, 50)
+      }
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+  }, [isMpvMode, isPiPActive])
   const pokeMini = useCallback(() => {
     setMiniControlsVisible(true)
     window.clearTimeout(miniHideTimerRef.current)
@@ -5044,15 +5431,20 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   }, [])
   useEffect(() => () => window.clearTimeout(miniHideTimerRef.current), [])
   useEffect(() => {
-    if (isMinimized) pokeMini()
-    else window.clearTimeout(miniHideTimerRef.current)
-  }, [isMinimized, pokeMini])
+    if (isCompactOverlay) {
+      clearTimeout(window.controlsTimeout)
+      setShowControls(true)
+      pokeMini()
+    } else {
+      window.clearTimeout(miniHideTimerRef.current)
+    }
+  }, [isCompactOverlay, pokeMini])
   useEffect(() => {
-    if (isMinimized && !isPlaying) {
+    if (isCompactOverlay && !isPlaying) {
       window.clearTimeout(miniHideTimerRef.current)
       setMiniControlsVisible(true)
     }
-  }, [isMinimized, isPlaying])
+  }, [isCompactOverlay, isPlaying])
 
   // In-app minimize: dock the same video element to the bottom-right corner.
   // Exits element fullscreen first (a fullscreen element cannot be corner
@@ -5132,14 +5524,454 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     ? `${(currentVideo as any).series_name} · S${currentVideo.season} E${currentVideo.episode}`
     : currentVideo.title
 
+  const handleVideoTimeUpdate = () => {
+    const el = videoRef.current
+    if (!isSeekingRef.current && !isSeeking && el) {
+      const seekInFlight =
+        Boolean((el as any).seeking) ||
+        (pendingControlledSeekTimeRef.current !== null && Date.now() - pendingControlledSeekSetAtRef.current < 4000)
+      if (seekInFlight) return
+      // Throttle React state to 4×/sec to reduce GC pressure on Chromium GPU pipeline
+      const now = Date.now()
+      if (now - lastTimeUpdateRef.current >= 250) {
+        setCurrentTime(el.currentTime)
+        lastTimeUpdateRef.current = now
+      }
+      timeRef.current = el.currentTime
+    }
+  }
+
+  const handleVideoSeeked = () => {
+    if (!videoRef.current) return
+    const time = videoRef.current.currentTime
+    setCurrentTime(time)
+    timeRef.current = time
+    // Scrubbing away from the end dismisses the finished screen.
+    setHasEnded(false)
+    if (pendingControlledSeekTimeRef.current !== null) {
+      const shouldResume = pendingControlledSeekResumeRef.current
+      pendingControlledSeekTimeRef.current = null
+      pendingControlledSeekResumeRef.current = false
+      resumeNativeVideoAfterSeek(shouldResume)
+      if (!isMpvMode) void syncSelectedExternalAudio(time, shouldResume)
+    } else if (suppressNextSeekSyncRef.current) {
+      suppressNextSeekSyncRef.current = false
+    } else if (externalAudioSeekBarrierRef.current || startupExternalAudioBarrierRef.current || audioTrackSwitchRetryRef.current || audioTrackSwitching) {
+      return
+    } else if (!isMpvMode) {
+      void syncSelectedExternalAudio(time, !videoRef.current.paused)
+    }
+  }
+
+  const handleVideoDurationChange = () => {
+    if (videoRef.current) {
+      const nextDuration = Number.isFinite(videoRef.current.duration) ? videoRef.current.duration : 0
+      setDuration(nextDuration)
+      durationRef.current = nextDuration || 1
+    }
+  }
+
+  const handleVideoPlay = () => {
+    if (!isMpvMode && isTorrentStreamPath(currentVideo.file_path) && !getSelectedExternalAudioTrack()) {
+      forceTorrentNativeAudio()
+    }
+    if (!isHost && roomId !== null && !allowGuestPlaybackEventRef.current) {
+      videoRef.current?.pause()
+      return
+    }
+    allowGuestPlaybackEventRef.current = false
+    setHasEnded(false)
+    setIsPlaying(true)
+    if (!isMpvMode) {
+      const trackObj = availableAudio.find(a => a.id === selectedAudioId)
+      if (trackObj && !trackObj.native && audioRef.current && !startupExternalAudioBarrierRef.current && !externalAudioSeekBarrierRef.current && !audioTrackSwitchRetryRef.current && !audioTrackSwitching) {
+        if (!audioRef.current.src || audioRef.current.error) {
+          void syncSelectedExternalAudio(videoRef.current?.currentTime || 0, true)
+        } else if (audioRef.current.paused) {
+          audioRef.current.play().catch(e => console.log('Audio onPlay failed:', e))
+        }
+      }
+    }
+  }
+
+  const handleVideoPause = () => {
+    if (!isHost && roomId !== null && !allowGuestPlaybackEventRef.current) {
+      videoRef.current?.play().catch(e => console.log('Guest local pause blocked:', e))
+      return
+    }
+    allowGuestPlaybackEventRef.current = false
+    setIsPlaying(false)
+    cancelDelayedAudioPause()
+    if (audioRef.current && audioRef.current.src) audioRef.current.pause()
+  }
+
+  const enterTorrentBufferingOverlay = () => {
+    clearTorrentOverlayTimers()
+    setTorrentLoadingFading(false)
+    if (isTorrentLoading) {
+      setTorrentLoadProgress((prev) => (prev >= 100 ? 0 : prev))
+    } else {
+      setTorrentBuffering(true)
+      setTorrentLoadProgress(0)
+    }
+  }
+
+  const handleVideoStalled = () => {
+    if (startupExternalAudioBarrierRef.current || externalAudioSeekBarrierRef.current) return
+    if (isTorrentStream) {
+      enterTorrentBufferingOverlay()
+    } else {
+      showBufferingIndicatorSoon()
+    }
+    if (!isMpvMode) pauseAudioOnStallGracefully()
+  }
+
+  const handleVideoWaiting = () => {
+    if (startupExternalAudioBarrierRef.current || externalAudioSeekBarrierRef.current) return
+    if (isTorrentStream) {
+      enterTorrentBufferingOverlay()
+    } else {
+      showBufferingIndicatorSoon()
+    }
+    if (highSpeedPlaybackActive && fpsBoostEnabled) {
+      activateHighSpeedPerformanceMode('Buffering at high speed; FPS Boost eased to help playback catch up')
+    }
+    if (!isMpvMode) pauseAudioOnStallGracefully()
+  }
+
+  const handleVideoPlaying = () => {
+    const activeEl = videoRef.current
+    if (activeEl && !activeEl.paused) {
+      setIsPlaying(true)
+    }
+    if (isTorrentStream && (isTorrentLoading || torrentBuffering)) {
+      const streamStillLoading = isMpvMode
+        ? (!mpvAdapterRef.current || mpvAdapterRef.current.paused || mpvAdapterRef.current.isPausedForCache)
+        : (startupPlaybackPendingRef.current || !activeEl || activeEl.paused || activeEl.readyState < 3)
+      if (!streamStillLoading) {
+        clearTorrentOverlayTimers()
+        setTorrentLoadingFading(false)
+        setTorrentLoadProgress(100)
+        torrentOverlayTimersRef.current.fade = window.setTimeout(() => {
+          setTorrentLoadingFading(true)
+        }, 400)
+        torrentOverlayTimersRef.current.hide = window.setTimeout(() => {
+          setIsTorrentLoading(false)
+          setTorrentBuffering(false)
+          setTorrentLoadingFading(false)
+          setTorrentLoadProgress(0)
+          torrentOverlayTimersRef.current = {}
+        }, 1100)
+      }
+    }
+    hideBufferingIndicator()
+    cancelDelayedAudioPause()
+    if (!isMpvMode) {
+      if (isTorrentStreamPath(currentVideo.file_path) && !getSelectedExternalAudioTrack()) {
+        forceTorrentNativeAudio()
+      }
+      const trackObj = availableAudio.find(a => a.id === selectedAudioId)
+      if (trackObj && !trackObj.native && audioRef.current && !startupExternalAudioBarrierRef.current && !externalAudioSeekBarrierRef.current && !audioTrackSwitchRetryRef.current && !audioTrackSwitching) {
+        if (videoRef.current && !videoRef.current.paused) {
+          if (!audioRef.current.src || audioRef.current.error) {
+            void syncSelectedExternalAudio(videoRef.current.currentTime || 0, true)
+          } else if (audioRef.current.paused) {
+            audioRef.current.play().catch(e => console.log('Audio onPlaying failed:', e))
+          }
+        }
+      }
+    }
+  }
+
+  const handleVideoCanPlay = () => {
+    hideBufferingIndicator()
+    cancelDelayedAudioPause()
+    if (crossFadeRef.current) {
+      setCrossFade(false)
+    }
+  }
+
+  const handleVideoLoadedMetadata = () => {
+    if (videoRef.current) {
+      setHasVideoMetadata(true)
+      updateVideoAspectRatio()
+      videoRef.current.playbackRate = playbackRate
+      const nextDuration = Number.isFinite(videoRef.current.duration) ? videoRef.current.duration : 0
+      setDuration(nextDuration)
+      durationRef.current = nextDuration || 1
+      videoRef.current.volume = volume
+      if (!isMpvMode && isTorrentStreamPath(currentVideo.file_path)) {
+        if (!getSelectedExternalAudioTrack() && !availableAudio.some(a => !a.native)) {
+          setSelectedAudioId('')
+          setEmbeddedAudio([])
+          setTimeout(forceTorrentNativeAudio, 0)
+        }
+      } else {
+        const activeAudio = availableAudio.find(a => a.id === selectedAudioId)
+        videoRef.current.muted = activeAudio && !activeAudio.native ? true : volume === 0
+      }
+    }
+    if (!isMpvMode) {
+      // @ts-ignore
+      if (videoRef.current?.audioTracks) {
+        // @ts-ignore
+        const tracks = videoRef.current.audioTracks
+        const tracksArray = []
+        for (let i = 0; i < tracks.length; i++) {
+          tracksArray.push(tracks[i])
+        }
+        setAudioTracks(tracksArray)
+      }
+      if (videoRef.current?.textTracks) {
+        const textTracks = videoRef.current.textTracks
+        for (let i = 0; i < textTracks.length; i++) {
+          if (textTracks[i].mode !== 'disabled') {
+            textTracks[i].mode = 'disabled'
+          }
+        }
+      }
+    }
+  }
+
+  const mpvHandlerRefs = useRef({
+    onTimeUpdate: handleVideoTimeUpdate,
+    onSeeked: handleVideoSeeked,
+    onDurationChange: handleVideoDurationChange,
+    onPlay: handleVideoPlay,
+    onPause: handleVideoPause,
+    onEnded: handleEnded,
+    onWaiting: handleVideoWaiting,
+    onPlaying: handleVideoPlaying,
+    onCanPlay: handleVideoCanPlay,
+    onLoadedMetadata: handleVideoLoadedMetadata,
+    onResize: updateVideoAspectRatio
+  })
+  mpvHandlerRefs.current = {
+    onTimeUpdate: handleVideoTimeUpdate,
+    onSeeked: handleVideoSeeked,
+    onDurationChange: handleVideoDurationChange,
+    onPlay: handleVideoPlay,
+    onPause: handleVideoPause,
+    onEnded: handleEnded,
+    onWaiting: handleVideoWaiting,
+    onPlaying: handleVideoPlaying,
+    onCanPlay: handleVideoCanPlay,
+    onLoadedMetadata: handleVideoLoadedMetadata,
+    onResize: updateVideoAspectRatio
+  }
+
+  useEffect(() => {
+    if (!isMpvMode) return
+    const adapter = mpvAdapterRef.current
+    if (!adapter) return
+
+    const unsubMpv = window.api.onMpvEvent?.((evt) => {
+      adapter.handleMpvEvent(evt)
+    })
+
+    const onTimeUpdate = () => mpvHandlerRefs.current.onTimeUpdate()
+    const onSeeked = () => mpvHandlerRefs.current.onSeeked()
+    const onDurationChange = () => mpvHandlerRefs.current.onDurationChange()
+    const onPlay = () => mpvHandlerRefs.current.onPlay()
+    const onPause = () => mpvHandlerRefs.current.onPause()
+    const onEnded = () => { void mpvHandlerRefs.current.onEnded() }
+    const onWaiting = () => mpvHandlerRefs.current.onWaiting()
+    const checkMpvSurface = () => {
+      if (adapter.isVoConfigured || adapter.readyState >= 2 || adapter.currentTime > 0 || adapter.isWin32ChainBound) {
+        setMpvSurfaceReady(true)
+      }
+    }
+    const onPlaying = () => {
+      mpvHandlerRefs.current.onPlaying()
+      checkMpvSurface()
+    }
+    const onCanPlay = () => {
+      mpvHandlerRefs.current.onCanPlay()
+      checkMpvSurface()
+    }
+    const onLoadedMetadata = () => {
+      mpvHandlerRefs.current.onLoadedMetadata()
+      checkMpvSurface()
+    }
+    const onResize = () => mpvHandlerRefs.current.onResize()
+    const onMpvSurfaceReady = () => {
+      checkMpvSurface()
+    }
+    const onError = () => console.error('[MPV] Video Error:', adapter.error)
+
+    adapter.addEventListener('timeupdate', onTimeUpdate)
+    adapter.addEventListener('seeked', onSeeked)
+    adapter.addEventListener('durationchange', onDurationChange)
+    adapter.addEventListener('play', onPlay)
+    adapter.addEventListener('pause', onPause)
+    adapter.addEventListener('ended', onEnded)
+    adapter.addEventListener('waiting', onWaiting)
+    adapter.addEventListener('playing', onPlaying)
+    adapter.addEventListener('canplay', onCanPlay)
+    adapter.addEventListener('loadedmetadata', onLoadedMetadata)
+    adapter.addEventListener('loadeddata', onResize)
+    adapter.addEventListener('resize', onResize)
+    adapter.addEventListener('mpvsurfaceready', onMpvSurfaceReady)
+    adapter.addEventListener('error', onError)
+
+    if (adapter.readyState >= 1 || adapter.duration > 0 || adapter.videoWidth > 0) {
+      onLoadedMetadata()
+      onResize()
+    }
+    checkMpvSurface()
+
+    return () => {
+      unsubMpv?.()
+      adapter.removeEventListener('timeupdate', onTimeUpdate)
+      adapter.removeEventListener('seeked', onSeeked)
+      adapter.removeEventListener('durationchange', onDurationChange)
+      adapter.removeEventListener('play', onPlay)
+      adapter.removeEventListener('pause', onPause)
+      adapter.removeEventListener('ended', onEnded)
+      adapter.removeEventListener('waiting', onWaiting)
+      adapter.removeEventListener('playing', onPlaying)
+      adapter.removeEventListener('canplay', onCanPlay)
+      adapter.removeEventListener('loadedmetadata', onLoadedMetadata)
+      adapter.removeEventListener('loadeddata', onResize)
+      adapter.removeEventListener('resize', onResize)
+      adapter.removeEventListener('mpvsurfaceready', onMpvSurfaceReady)
+      adapter.removeEventListener('error', onError)
+    }
+  }, [isMpvMode])
+
+  useEffect(() => {
+    if (!isMpvMode) return
+    const adapter = mpvAdapterRef.current
+    if (!adapter) return
+    if (adapter.isVoConfigured || adapter.readyState >= 2 || adapter.currentTime > 0 || adapter.isWin32ChainBound) {
+      setMpvSurfaceReady(true)
+      return
+    }
+    const timer = window.setInterval(() => {
+      if (adapter.isVoConfigured || adapter.readyState >= 2 || adapter.currentTime > 0 || adapter.isWin32ChainBound) {
+        setMpvSurfaceReady(true)
+        window.clearInterval(timer)
+      }
+    }, 50)
+    const failsafe = window.setTimeout(() => {
+      setMpvSurfaceReady(true)
+      window.clearInterval(timer)
+    }, 450)
+    return () => {
+      window.clearInterval(timer)
+      window.clearTimeout(failsafe)
+    }
+  }, [isMpvMode, currentVideo.id, currentVideo.file_path])
+
+  useEffect(() => {
+    if (!isMpvMode) return
+    void window.api.mpvSetMinimizedDock?.(isMinimized)
+  }, [isMpvMode, isMinimized])
+
+  useEffect(() => {
+    if (!isMpvMode) return
+    void window.api.mpvCommand?.('setAspectMode', aspectMode)
+  }, [isMpvMode, aspectMode])
+
+  useEffect(() => {
+    if (!isMpvMode) return
+    void window.api.mpvCommand?.('setEnhancements', {
+      sharpness: qualitySharpnessEnabled,
+      vibrance: qualityVibranceEnabled,
+      audioBoost: audioBoostEnabled,
+      audioBoostProfile,
+      audioBoostIntensity
+    })
+  }, [isMpvMode, qualitySharpnessEnabled, qualityVibranceEnabled, audioBoostEnabled, audioBoostProfile, audioBoostIntensity])
+
+  const miniChromeActive = miniControlsVisible || miniSeeking || miniDragging || miniResizing
+  const subtitleOverlayNode = (
+    <SubtitleOverlay
+      videoRef={videoRef}
+      activeSubKey={activeSubKey}
+      subtitleCuesRef={subtitleCuesRef}
+      subtitleOffsetMs={subtitleOffsetMs}
+      subtitleBottom={isCompactOverlay ? (miniChromeActive ? '68px' : '12px') : (showControls ? '136px' : '48px')}
+      subtitleLoading={subtitleLoading}
+      subtitleStyle={subtitleStyle}
+      subtitleFontSize={subtitleFontSize}
+      subtitlePositionOffset={subtitlePositionOffset}
+      compact={isCompactOverlay}
+    />
+  )
+  const torrentLoadingOverlayNode = (isTorrentLoading || torrentBuffering) ? (
+    <div
+      className={`absolute inset-0 z-30 overflow-hidden flex flex-col items-center justify-center transition-opacity duration-700 ease-out ${torrentLoadingFading ? 'opacity-0 pointer-events-none' : 'opacity-100'} ${isTorrentLoading ? 'bg-[#080d16]' : 'bg-black/80 backdrop-blur-md'}`}
+    >
+      {/* Backdrop */}
+      {isTorrentLoading && currentVideo.backdrop_path && (
+        <img
+          src={getArtworkUrl(currentVideo.backdrop_path, 'w1280') || ''}
+          alt=""
+          className="absolute inset-0 w-full h-full object-cover opacity-[0.25] blur-[8px] scale-[1.05]"
+        />
+      )}
+
+      {/* Logo or Title */}
+      <div
+        className={`relative z-10 w-full flex items-center justify-center drop-shadow-2xl ${isCompactOverlay ? 'max-w-[78%] px-4' : 'max-w-xl px-12'}`}
+        style={{ animation: 'torrent-logo-breathe 3s ease-in-out infinite' }}
+      >
+        {currentVideo.logo_path ? (
+          <div className="relative w-full flex items-center justify-center">
+            {/* Base Logo (Grayscale, Faded) */}
+            <img
+              src={getArtworkUrl(currentVideo.logo_path, 'original') || ''}
+              alt=""
+              className={`w-full object-contain opacity-25 grayscale ${isCompactOverlay ? 'max-h-[84px]' : 'max-h-[160px]'}`}
+            />
+            {/* Reveal Logo (Full Color) */}
+            <img
+              src={getArtworkUrl(currentVideo.logo_path, 'original') || ''}
+              alt=""
+              className={`absolute inset-0 w-full object-contain ${isCompactOverlay ? 'max-h-[84px]' : 'max-h-[160px]'}`}
+              style={{
+                clipPath: `polygon(0% 0%, ${torrentLoadProgress}% 0%, ${torrentLoadProgress}% 100%, 0% 100%)`,
+                transition: torrentLoadProgress === 0
+                  ? 'none'
+                  : (torrentLoadProgress === 100 ? 'clip-path 0.4s ease-out' : 'clip-path 30s cubic-bezier(0.1, 0.8, 0.2, 1)')
+              }}
+            />
+          </div>
+        ) : (
+          <div className={`relative text-center w-full flex justify-center ${isCompactOverlay ? 'px-2' : 'max-w-2xl px-8'}`}>
+            <h1 className={`font-black text-white/25 tracking-wider uppercase drop-shadow-xl m-0 ${isCompactOverlay ? 'text-xl leading-tight line-clamp-2' : 'text-4xl md:text-5xl'}`}>{currentVideo.title || currentVideo.series_name}</h1>
+            <h1
+              className={`absolute font-black text-white tracking-wider uppercase drop-shadow-xl m-0 ${isCompactOverlay ? 'text-xl leading-tight line-clamp-2' : 'text-4xl md:text-5xl'}`}
+              style={{
+                clipPath: `polygon(0% 0%, ${torrentLoadProgress}% 0%, ${torrentLoadProgress}% 100%, 0% 100%)`,
+                transition: torrentLoadProgress === 0
+                  ? 'none'
+                  : (torrentLoadProgress === 100 ? 'clip-path 0.4s ease-out' : 'clip-path 30s cubic-bezier(0.1, 0.8, 0.2, 1)')
+              }}
+            >
+              {currentVideo.title || currentVideo.series_name}
+            </h1>
+          </div>
+        )}
+      </div>
+    </div>
+  ) : null
+  const bufferingOverlayNode = (isBuffering && !isTorrentStream) ? (
+    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/20 pointer-events-none">
+      <div className={`${isCompactOverlay ? 'w-8 h-8 border-2' : 'w-16 h-16 border-4'} border-primary border-t-transparent rounded-full animate-spin`} />
+    </div>
+  ) : null
+
   return (
     <div
       ref={playerShellRef}
       data-fullscreen-gesture-scope="player"
-      className={isMinimized
+      className={isCompactOverlay
         ? 'pointer-events-none fixed inset-0 z-[80] bg-transparent group overflow-visible keep-dark dark'
-        : `fixed inset-0 z-[90] bg-black flex flex-col items-center justify-center group overflow-hidden keep-dark dark ${!showControls ? 'cursor-none' : ''}`}
+        : `fixed inset-0 z-[90] ${isMpvMode ? 'bg-transparent' : 'bg-black'} flex flex-col items-center justify-center group overflow-hidden keep-dark dark ${!showControls ? 'cursor-none' : ''}`}
       onMouseMove={(e) => {
+        if (isCompactOverlay) return
         setShowControls(true)
         clearTimeout(window.controlsTimeout)
         
@@ -5158,228 +5990,104 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     >
       {nextEpisodeStillUrl && <img src={nextEpisodeStillUrl} style={{ display: 'none' }} alt="" />}
 
-      {/* In-Player Theater Ambilight Halo */}
-      {isAmbilightActive && (
-        <div
-          className="pointer-events-none absolute inset-0 z-0 overflow-hidden select-none transition-opacity duration-700 ease-out"
-          style={{ opacity: isPlaying ? 0.58 : 0.72 }}
-          aria-hidden="true"
-        >
+      {/* In-Player Theater Ambilight Halo (center-focused outward glow) */}
+      {isAmbilightActive && !isCompactOverlay && !(isMpvMode && aspectMode !== 'contain') && (() => {
+        const safeAspect = Number.isFinite(videoAspectRatio) && videoAspectRatio > 0 ? videoAspectRatio : 16 / 9
+        const halfW = `min(50vw, calc(50vh * ${safeAspect}))`
+        const halfH = `min(50vh, calc(50vw / ${safeAspect}))`
+        const x1 = `calc(50vw - ${halfW})`
+        const x2 = `calc(50vw + ${halfW})`
+        const y1 = `calc(50vh - ${halfH})`
+        const y2 = `calc(50vh + ${halfH})`
+        const mpvClipPath = isMpvMode
+          ? `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${x1} ${y1}, ${x1} ${y2}, ${x2} ${y2}, ${x2} ${y1}, ${x1} ${y1})`
+          : undefined
+
+        return (
           <div
-            className="absolute inset-0 transition-all duration-700 ease-out"
+            className={`pointer-events-none absolute inset-0 ${isMpvMode ? 'z-20' : 'z-0'} overflow-hidden select-none transition-opacity duration-700 ease-out ${haloBreathing ? 'animate-halo-breath' : ''}`}
             style={{
-              background: `radial-gradient(ellipse 95% 85% at 50% 50%, rgb(${currentAccent.rgb} / 0.5) 0%, rgb(${currentAccent.rgb} / 0.22) 42%, rgb(${currentAccent.secondaryRgb} / 0.08) 68%, transparent 88%)`,
-              filter: `blur(${Math.round(45 + (haloDiffusion / 100) * 35)}px)`,
-              transform: `scale(${1.08 + (haloDiffusion / 100) * 0.15})`,
+              opacity: isPlaying ? 0.58 : 0.72,
+              ...(mpvClipPath ? { clipPath: mpvClipPath, WebkitClipPath: mpvClipPath } : {})
             }}
-          />
-        </div>
-      )}
+            aria-hidden="true"
+          >
+            <div
+              className="absolute inset-0 transition-all duration-700 ease-out"
+              style={{
+                background: `radial-gradient(ellipse 95% 85% at 50% 50%, rgb(${currentAccent.rgb} / 0.5) 0%, rgb(${currentAccent.rgb} / 0.22) 42%, rgb(${currentAccent.secondaryRgb} / 0.08) 68%, transparent 88%)`,
+                filter: `blur(${Math.round(45 + (haloDiffusion / 100) * 35)}px)`,
+                transform: `scale(${1.08 + (haloDiffusion / 100) * 0.15})`,
+              }}
+            />
+          </div>
+        )
+      })()}
 
       <div
-        className={isMinimized
-          ? 'pointer-events-auto fixed bottom-4 right-4 z-10 overflow-hidden rounded-xl border border-white/15 bg-black shadow-[0_20px_60px_rgba(0,0,0,0.7)]'
-          : 'relative z-10 overflow-hidden bg-black'}
-        style={isMinimized
-          ? { width: 'min(380px, calc(100vw - 2rem))', aspectRatio: '16 / 9', transition: `opacity ${crossFade ? '200ms' : '300ms'} ease-in-out`, opacity: crossFade ? 0 : 1 }
+        className={isCompactOverlay
+          ? isMpvMode
+            ? isPiPActive
+              ? 'pointer-events-auto fixed inset-0 z-10 overflow-hidden rounded-[8px] cursor-default'
+              : 'pointer-events-auto fixed inset-0 z-10 overflow-hidden rounded-xl border border-white/15 bg-transparent shadow-[inset_0_0_0_2px_rgba(0,0,0,0.92)] cursor-default'
+            : 'pointer-events-auto fixed bottom-4 right-4 z-10 overflow-hidden rounded-xl border border-white/15 bg-black shadow-[0_20px_60px_rgba(0,0,0,0.7)] cursor-default'
+          : `relative z-10 overflow-hidden ${isMpvMode ? 'bg-transparent' : 'bg-black'}`}
+        style={isCompactOverlay
+          ? isMpvMode
+            ? {
+                width: '100vw',
+                height: '100vh',
+                ...(isPiPActive ? { backgroundColor: 'rgba(0, 0, 0, 0.006)' } : {}),
+                transition: `opacity ${crossFade ? '200ms' : '300ms'} ease-in-out`,
+                opacity: crossFade ? 0 : 1
+              }
+            : { width: 'min(380px, calc(100vw - 2rem))', aspectRatio: '16 / 9', transform: 'translateZ(0)', transition: `opacity ${crossFade ? '200ms' : '300ms'} ease-in-out`, opacity: crossFade ? 0 : 1 }
           : {
-            ...videoSurfaceStyle,
+            ...(isMpvMode ? { width: '100vw', height: '100vh' } : videoSurfaceStyle),
             transition: `opacity ${crossFade ? '200ms' : '300ms'} ease-in-out`,
             opacity: crossFade ? 0 : 1
           }}
       >
+        {!isMpvMode && (
         <video
           ref={videoRef}
           crossOrigin="anonymous"
           src={getVideoSourceUrl(currentVideo.file_path)}
-          className={`h-full w-full outline-none ${showControls ? 'subs-up' : 'subs-down'} opacity-100`}
+          className={`h-full w-full outline-none ${isCompactOverlay ? 'rounded-[inherit]' : ''} ${showControls ? 'subs-up' : 'subs-down'} opacity-100`}
           style={{ 
             objectFit: videoObjectFit,
             clipPath: 'inset(0px)'
           }}
-          onTimeUpdate={() => {
-          if (!isSeeking && videoRef.current) {
-            // Throttle React state to 4×/sec to reduce GC pressure on Chromium GPU pipeline
-            const now = Date.now()
-            if (now - lastTimeUpdateRef.current >= 250) {
-              setCurrentTime(videoRef.current.currentTime)
-              lastTimeUpdateRef.current = now
-            }
-            timeRef.current = videoRef.current.currentTime
-          }
-        }}
-        onSeeked={() => {
-          if (!videoRef.current) return
-          const time = videoRef.current.currentTime
-          setCurrentTime(time)
-          timeRef.current = time
-          // Scrubbing away from the end dismisses the finished screen.
-          setHasEnded(false)
-          if (pendingControlledSeekTimeRef.current !== null) {
-            const shouldResume = pendingControlledSeekResumeRef.current
-            pendingControlledSeekTimeRef.current = null
-            pendingControlledSeekResumeRef.current = false
-            resumeNativeVideoAfterSeek(shouldResume)
-            void syncSelectedExternalAudio(time, shouldResume)
-          } else if (suppressNextSeekSyncRef.current) {
-            suppressNextSeekSyncRef.current = false
-          } else if (externalAudioSeekBarrierRef.current || startupExternalAudioBarrierRef.current || audioTrackSwitchRetryRef.current || audioTrackSwitching) {
-            // A track switch or seek-sync is in flight and owns the audio
-            // element — ignore this echo so we don't start a nested sync.
-            return
-          } else {
-            void syncSelectedExternalAudio(time, !videoRef.current.paused)
-          }
-      
-        }}
-        onDurationChange={() => {
-          if (videoRef.current) {
-            const nextDuration = Number.isFinite(videoRef.current.duration) ? videoRef.current.duration : 0
-            setDuration(nextDuration)
-            durationRef.current = nextDuration || 1
-          }
-        }}
-        onPlay={() => {
-          if (isTorrentStreamPath(currentVideo.file_path) && !getSelectedExternalAudioTrack()) {
-            forceTorrentNativeAudio()
-          }
-          if (!isHost && roomId !== null && !allowGuestPlaybackEventRef.current) {
-            videoRef.current?.pause()
-            return
-          }
-          allowGuestPlaybackEventRef.current = false
-          setHasEnded(false)
-          setIsPlaying(true);
-          const trackObj = availableAudio.find(a => a.id === selectedAudioId);
-          if (trackObj && !trackObj.native && audioRef.current && !startupExternalAudioBarrierRef.current && !externalAudioSeekBarrierRef.current && !audioTrackSwitchRetryRef.current && !audioTrackSwitching) {
-            if (!audioRef.current.src || audioRef.current.error) {
-              void syncSelectedExternalAudio(videoRef.current?.currentTime || 0, true)
-            } else if (audioRef.current.paused) {
-              audioRef.current.play().catch(e => console.log('Audio onPlay failed:', e))
-            }
-          }
-        }}
-        onPause={() => {
-          if (!isHost && roomId !== null && !allowGuestPlaybackEventRef.current) {
-            videoRef.current?.play().catch(e => console.log('Guest local pause blocked:', e))
-            return
-          }
-          allowGuestPlaybackEventRef.current = false
-          setIsPlaying(false)
-          cancelDelayedAudioPause()
-          if (audioRef.current && audioRef.current.src) audioRef.current.pause()
-        }}
-        onEnded={handleEnded}
-        onStalled={() => {
-          if (startupExternalAudioBarrierRef.current || externalAudioSeekBarrierRef.current) return
-          if (isTorrentStream) {
-            if (!isTorrentLoading) {
-              setTorrentBuffering(true)
-              setTorrentLoadProgress(0)
-              setTorrentLoadingFading(false)
-            }
-          } else {
-            showBufferingIndicatorSoon()
-          }
-          pauseAudioOnStallGracefully()
-        }}
-        onWaiting={() => {
-          if (startupExternalAudioBarrierRef.current || externalAudioSeekBarrierRef.current) return
-          if (isTorrentStream) {
-            if (!isTorrentLoading) {
-              setTorrentBuffering(true)
-              setTorrentLoadProgress(0)
-              setTorrentLoadingFading(false)
-            }
-          } else {
-            showBufferingIndicatorSoon()
-          }
-          if (highSpeedPlaybackActive && fpsBoostEnabled) {
-            activateHighSpeedPerformanceMode('Buffering at high speed; FPS Boost eased to help playback catch up')
-          }
-          pauseAudioOnStallGracefully()
-        }}
-        onPlaying={() => { 
-          if (isTorrentStream && (isTorrentLoading || torrentBuffering)) {
-            setTorrentLoadProgress(100)
-            setTimeout(() => {
-              setTorrentLoadingFading(true)
-            }, 400)
-            setTimeout(() => {
-              setIsTorrentLoading(false)
-              setTorrentBuffering(false)
-              setTorrentLoadingFading(false)
-              setTorrentLoadProgress(0)
-            }, 1100)
-          }
-          hideBufferingIndicator(); 
-          cancelDelayedAudioPause()
-          if (isTorrentStreamPath(currentVideo.file_path) && !getSelectedExternalAudioTrack()) {
-            forceTorrentNativeAudio()
-          }
-          const trackObj = availableAudio.find(a => a.id === selectedAudioId);
-          if (trackObj && !trackObj.native && audioRef.current && !startupExternalAudioBarrierRef.current && !externalAudioSeekBarrierRef.current && !audioTrackSwitchRetryRef.current && !audioTrackSwitching) {
-            if (videoRef.current && !videoRef.current.paused) {
-              if (!audioRef.current.src || audioRef.current.error) {
-                void syncSelectedExternalAudio(videoRef.current.currentTime || 0, true)
-              } else if (audioRef.current.paused) {
-                audioRef.current.play().catch(e => console.log('Audio onPlaying failed:', e));
-              }
-            }
-          }
-        }}
-        onCanPlay={() => {
-          hideBufferingIndicator()
-          cancelDelayedAudioPause()
-          if (crossFadeRef.current) {
-            setCrossFade(false)
-          }
-        }}
-        onLoadedMetadata={() => {
-          if (videoRef.current) {
-            setHasVideoMetadata(true)
-            updateVideoAspectRatio()
-            videoRef.current.playbackRate = playbackRate
-            const nextDuration = Number.isFinite(videoRef.current.duration) ? videoRef.current.duration : 0
-            setDuration(nextDuration)
-            durationRef.current = nextDuration || 1
-            // Explicitly set volume on each new load to prevent silent starts
-            videoRef.current.volume = volume
-            if (isTorrentStreamPath(currentVideo.file_path)) {
-              if (!getSelectedExternalAudioTrack() && !availableAudio.some(a => !a.native)) {
-                setSelectedAudioId('')
-                setEmbeddedAudio([])
-                setTimeout(forceTorrentNativeAudio, 0)
-              }
-            } else {
-              const activeAudio = availableAudio.find(a => a.id === selectedAudioId)
-              videoRef.current.muted = activeAudio && !activeAudio.native ? true : volume === 0
-            }
-          }
-          // @ts-ignore
-          if (videoRef.current?.audioTracks) {
-            // @ts-ignore
-            const tracks = videoRef.current.audioTracks
-            const tracksArray = []
-            for (let i = 0; i < tracks.length; i++) {
-              tracksArray.push(tracks[i])
-            }
-            setAudioTracks(tracksArray)
-          }
-        }}
-        onProgress={() => {
-          // Native video buffering events are often unreliable for local torrent streams,
-          // so we rely on the simulated progress in the useEffect above instead.
-        }}
-        onLoadedData={updateVideoAspectRatio}
-        onResize={updateVideoAspectRatio}
-        onError={(e) => {
-          console.error('Video Error:', e)
-          const error = (e.target as HTMLVideoElement).error
-          console.error('Video Error Details:', error?.message, error?.code)
-        }}
+          onTimeUpdate={handleVideoTimeUpdate}
+          onSeeked={handleVideoSeeked}
+          onDurationChange={handleVideoDurationChange}
+          onPlay={handleVideoPlay}
+          onPause={handleVideoPause}
+          onEnded={handleEnded}
+          onStalled={handleVideoStalled}
+          onWaiting={handleVideoWaiting}
+          onPlaying={handleVideoPlaying}
+          onCanPlay={handleVideoCanPlay}
+          onLoadedMetadata={handleVideoLoadedMetadata}
+          onProgress={() => {}}
+          onLoadedData={updateVideoAspectRatio}
+          onResize={updateVideoAspectRatio}
+          onError={(e) => {
+            console.error('Video Error:', e)
+            const error = (e.target as HTMLVideoElement).error
+            console.error('Video Error Details:', error?.message, error?.code)
+          }}
         >
         </video>
+        )}
+
+        {isCompactOverlay && (
+          <div className={`pointer-events-none absolute ${isMpvMode && isPiPActive ? 'inset-[1px] rounded-[7px] overflow-hidden' : 'inset-0'} z-30`} style={{ containerType: 'inline-size' }}>
+            {subtitleOverlayNode}
+            {torrentLoadingOverlayNode}
+            {bufferingOverlayNode}
+          </div>
+        )}
 
         {/* ── In-app mini-player dock controls (only when minimized) ──
             Lives INSIDE the corner dock container so it moves with the video.
@@ -5387,88 +6095,186 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
             Full chrome fades after ~2.5s idle while playing (hover/tap brings
             it back); the slim seek strip at the very bottom stays visible so
             progress is glanceable and seeking works even when faded. */}
-        {isMinimized && (
+        {isCompactOverlay && (
           <div
-            className="absolute inset-x-0 bottom-0 z-40"
+            className={`absolute inset-0 z-40 select-none ${miniDragging ? 'cursor-grabbing' : 'cursor-default'}`}
+            onMouseEnter={pokeMini}
             onMouseMove={pokeMini}
-            onPointerDown={pokeMini}
+            onMouseLeave={() => {
+              if (isPlaying && !miniSeeking && !miniDragging && !miniResizing) {
+                window.clearTimeout(miniHideTimerRef.current)
+                miniHideTimerRef.current = window.setTimeout(() => {
+                  const el = videoRef.current
+                  if (el && !el.paused && !el.ended) setMiniControlsVisible(false)
+                }, 400)
+              }
+            }}
+            onPointerDown={(e) => {
+              pokeMini()
+              if (isMpvMode && isPiPActive) {
+                beginPipWindowAction(e, 'move')
+              }
+            }}
           >
-            <div className={`bg-gradient-to-t from-black/90 via-black/50 to-transparent px-2.5 pb-1 pt-8 transition-all duration-200 ${miniControlsVisible ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-1 opacity-0'}`}>
-              <div className="mb-1.5 flex items-center gap-1.5">
-                <p className="min-w-0 flex-1 truncate text-[11px] font-bold text-white/90" title={miniTitle}>
-                  {miniTitle}
-                </p>
-                <button
-                  type="button"
-                  onClick={(e) => { e.stopPropagation(); toggleMinimize() }}
-                  title="Expand player"
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/10 text-white/80 backdrop-blur-md transition-colors hover:bg-white/20 hover:text-white"
+            {isMpvMode && isPiPActive && (
+              <>
+                <div className="absolute inset-x-4 top-0 z-50 h-2 cursor-ns-resize" onPointerDown={(e) => beginPipWindowAction(e, 'n')} />
+                <div className="absolute inset-x-4 bottom-0 z-50 h-2 cursor-ns-resize" onPointerDown={(e) => beginPipWindowAction(e, 's')} />
+                <div className="absolute inset-y-4 left-0 z-50 w-2 cursor-ew-resize" onPointerDown={(e) => beginPipWindowAction(e, 'w')} />
+                <div className="absolute inset-y-4 right-0 z-50 w-2 cursor-ew-resize" onPointerDown={(e) => beginPipWindowAction(e, 'e')} />
+                <div className="absolute top-0 left-0 z-50 h-4 w-4 cursor-nwse-resize" onPointerDown={(e) => beginPipWindowAction(e, 'nw')} />
+                <div className="absolute top-0 right-0 z-50 h-4 w-4 cursor-nesw-resize" onPointerDown={(e) => beginPipWindowAction(e, 'ne')} />
+                <div className="absolute bottom-0 left-0 z-50 h-4 w-4 cursor-nesw-resize" onPointerDown={(e) => beginPipWindowAction(e, 'sw')} />
+                <div
+                  className="group/grip absolute right-0 bottom-0 z-50 flex h-4 w-4 cursor-nwse-resize items-end justify-end p-2"
+                  onPointerDown={(e) => beginPipWindowAction(e, 'se')}
+                  title="Drag corner to resize"
                 >
-                  <Maximize2 size={12} />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => { e.stopPropagation(); onClose() }}
-                  title="Close player"
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/10 text-white/80 backdrop-blur-md transition-colors hover:bg-primary hover:text-white"
-                >
-                  <X size={12} />
-                </button>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={(e) => { e.stopPropagation(); togglePlay() }}
-                  title={isPlaying ? 'Pause' : 'Play'}
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white text-black transition-transform hover:scale-105"
-                >
-                  {isPlaying ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" className="ml-0.5" />}
-                </button>
-                <div className="min-w-0 flex-1">
-                  <input
-                    type="range"
-                    min={0}
-                    max={duration || 0}
-                    step={0.1}
-                    value={currentTime}
-                    onChange={(e) => { const t = Number(e.target.value); seekToTime(t) }}
-                    onClick={(e) => e.stopPropagation()}
-                    className="h-1 w-full accent-primary cursor-pointer"
-                    aria-label="Seek"
-                  />
-                  <div className="mt-0.5 flex items-center justify-between text-[10px] font-semibold tabular-nums text-white/60">
+                  <span className={`block h-1.5 w-1.5 rounded-br-[3px] border-r-[1.5px] border-b-[1.5px] border-white/55 transition-opacity duration-150 ${miniControlsVisible || miniResizing ? 'opacity-100' : 'opacity-0'}`} />
+                </div>
+              </>
+            )}
+            <div className={`pointer-events-none absolute ${isMpvMode && isPiPActive ? 'inset-[1px] rounded-[7px]' : 'inset-0'} flex flex-col justify-between overflow-hidden`}>
+            {/* Top gradient header (auto-fades during playback) */}
+            <div className={`flex items-center gap-2 bg-gradient-to-b from-black/75 via-black/35 to-transparent px-3 pt-2.5 pb-5 transition-all duration-200 ${miniChromeActive ? 'pointer-events-auto translate-y-0 opacity-100' : 'pointer-events-none -translate-y-1 opacity-0'}`}>
+              <p className="min-w-0 flex-1 truncate text-[11px] font-semibold tracking-wide text-white/95 drop-shadow" title={miniTitle}>
+                {miniTitle}
+              </p>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  if (isMpvMode && isPiPActive) {
+                    void togglePictureInPicture()
+                  } else {
+                    void toggleMinimize()
+                  }
+                }}
+                title={isMpvMode && isPiPActive ? 'Back to app' : 'Expand player'}
+                className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-black/45 text-white/85 backdrop-blur-md transition-all hover:scale-105 hover:bg-white/20 hover:text-white"
+              >
+                <Maximize2 size={11} />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); onClose() }}
+                title="Close player"
+                className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-black/45 text-white/85 backdrop-blur-md transition-all hover:scale-105 hover:bg-primary hover:text-white"
+              >
+                <X size={11} />
+              </button>
+            </div>
+
+            {/* Bottom transport + unified pill progress bar (auto-fades with controls) */}
+            <div className={`bg-gradient-to-t from-black/85 via-black/40 to-transparent pt-6 pb-2.5 transition-all duration-200 ${miniChromeActive ? 'pointer-events-auto translate-y-0 opacity-100' : 'pointer-events-none translate-y-1 opacity-0'}`}>
+              <div className="mb-2 flex items-center justify-between px-3">
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); togglePlay() }}
+                    title={isPlaying ? 'Pause' : 'Play'}
+                    className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white text-black shadow-md transition-transform hover:scale-105 active:scale-95"
+                  >
+                    {isPlaying ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" className="ml-0.5" />}
+                  </button>
+                  <div className="flex items-center gap-1 rounded-full bg-black/45 px-2.5 py-0.5 text-[10px] font-semibold tabular-nums text-white/90 backdrop-blur-md border border-white/10">
                     <span>{formatTime(currentTime)}</span>
-                    <span>{formatTime(duration)}</span>
+                    <span className="text-white/40">/</span>
+                    <span className="text-white/65">{formatTime(duration)}</span>
                   </div>
                 </div>
               </div>
+
+              {/* Single unified pill seek bar (always subtle & curved, expands smoothly on hover/drag) */}
+              {(() => {
+                const progressPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0
+                const hoverPct = miniSeekHoverFraction != null ? Math.min(100, Math.max(0, miniSeekHoverFraction * 100)) : null
+                const active = miniControlsVisible || miniSeeking || hoverPct !== null
+                const computeFraction = (clientX: number) => {
+                  const rect = miniSeekTrackRef.current?.getBoundingClientRect()
+                  if (!rect || rect.width <= 0) return 0
+                  return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
+                }
+                return (
+                  <div
+                    ref={miniSeekTrackRef}
+                    role="slider"
+                    aria-label="Seek video"
+                    aria-valuemin={0}
+                    aria-valuemax={Math.round(duration || 0)}
+                    aria-valuenow={Math.round(currentTime || 0)}
+                    tabIndex={0}
+                    className="relative mx-3 flex cursor-pointer items-center py-1.5 select-none touch-none"
+                    onClick={(e) => e.stopPropagation()}
+                    onPointerEnter={(e) => {
+                      pokeMini()
+                      setMiniSeekHoverFraction(computeFraction(e.clientX))
+                    }}
+                    onPointerMove={(e) => {
+                      const f = computeFraction(e.clientX)
+                      setMiniSeekHoverFraction(f)
+                      if (miniSeeking && duration > 0) {
+                        seekToTime(f * duration)
+                      }
+                    }}
+                    onPointerLeave={() => {
+                      if (!miniSeeking) setMiniSeekHoverFraction(null)
+                    }}
+                    onPointerDown={(e) => {
+                      e.stopPropagation()
+                      pokeMini()
+                      e.currentTarget.setPointerCapture(e.pointerId)
+                      setMiniSeeking(true)
+                      const f = computeFraction(e.clientX)
+                      setMiniSeekHoverFraction(f)
+                      if (duration > 0) seekToTime(f * duration)
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation()
+                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                        e.currentTarget.releasePointerCapture(e.pointerId)
+                      }
+                      setMiniSeeking(false)
+                      pokeMini()
+                    }}
+                    onPointerCancel={() => {
+                      setMiniSeeking(false)
+                      setMiniSeekHoverFraction(null)
+                    }}
+                  >
+                    {hoverPct !== null && duration > 0 && (
+                      <div
+                        className="pointer-events-none absolute -top-5 -translate-x-1/2 rounded-full border border-white/15 bg-black/85 px-1.5 py-0.5 text-[9px] font-semibold tabular-nums text-white shadow-md backdrop-blur-md"
+                        style={{ left: `${Math.min(94, Math.max(6, hoverPct))}%` }}
+                      >
+                        {formatTime((hoverPct / 100) * duration)}
+                      </div>
+                    )}
+                    <div className={`relative w-full overflow-hidden rounded-full bg-white/25 transition-[height] duration-150 ease-out ${active ? 'h-[5px]' : 'h-[3px]'}`}>
+                      {hoverPct !== null && (
+                        <div
+                          className="absolute inset-y-0 left-0 rounded-full bg-white/25"
+                          style={{ width: `${hoverPct}%` }}
+                        />
+                      )}
+                      <div
+                        className="relative h-full rounded-full bg-primary transition-[width] duration-75"
+                        style={{ width: `${progressPct}%` }}
+                      />
+                    </div>
+                    <div
+                      className={`pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_0_8px_rgba(0,0,0,0.6)] transition-transform duration-150 ${hoverPct !== null || miniSeeking ? 'scale-100' : 'scale-0'}`}
+                      style={{ left: `${progressPct}%` }}
+                    />
+                  </div>
+                )
+              })()}
             </div>
-            {/* Always-visible slim seek strip: full-width hit area with an
-                invisible native slider, so seeking works even when faded. */}
-            <div className="relative flex h-3.5 items-end px-2.5 pb-1.5">
-              <div className="h-1 w-full overflow-hidden rounded-full bg-white/25">
-                <div
-                  className="h-full rounded-full bg-primary"
-                  style={{ width: `${duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0}%` }}
-                />
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={duration || 0}
-                step={0.1}
-                value={currentTime}
-                onChange={(e) => { const t = Number(e.target.value); seekToTime(t) }}
-                onClick={(e) => e.stopPropagation()}
-                onPointerDown={(e) => e.stopPropagation()}
-                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                aria-label="Seek video"
-              />
             </div>
           </div>
         )}
 
-        {(effectiveFpsBoostEnabled || effectiveSharpnessEnabled || effectiveVibranceEnabled) && (
+        {!isMpvMode && (effectiveFpsBoostEnabled || effectiveSharpnessEnabled || effectiveVibranceEnabled) && (
           <AIEnhancementRenderer
             videoRef={videoRef}
             fpsBoostEnabled={effectiveFpsBoostEnabled}
@@ -5647,62 +6453,8 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
 
       {/* 2x / Rev2x indicators are now injected imperatively via speedToastRef — no JSX needed here */}
 
-      {/* Torrent Loading Overlay */}
-      {(isTorrentLoading || torrentBuffering) && (
-        <div 
-          className={`absolute inset-0 z-30 overflow-hidden flex flex-col items-center justify-center transition-opacity duration-700 ease-out ${torrentLoadingFading ? 'opacity-0 pointer-events-none' : 'opacity-100'} ${isTorrentLoading ? 'bg-[#080d16]' : 'bg-black/80 backdrop-blur-md'}`}
-        >
-          {/* Backdrop */}
-          {isTorrentLoading && currentVideo.backdrop_path && (
-            <img 
-              src={getArtworkUrl(currentVideo.backdrop_path, 'w1280') || ''} 
-              alt="" 
-              className="absolute inset-0 w-full h-full object-cover opacity-[0.25] blur-[8px] scale-[1.05]"
-            />
-          )}
-          
-          {/* Logo or Title */}
-          <div className="relative z-10 w-full max-w-xl px-12 flex items-center justify-center drop-shadow-2xl" style={{ animation: 'torrent-logo-breathe 3s ease-in-out infinite' }}>
-            {currentVideo.logo_path ? (
-              <div className="relative w-full flex items-center justify-center">
-                {/* Base Logo (Grayscale, Faded) */}
-                <img 
-                  src={getArtworkUrl(currentVideo.logo_path, 'original') || ''} 
-                  alt="" 
-                  className="w-full max-h-[160px] object-contain opacity-25 grayscale"
-                />
-                {/* Reveal Logo (Full Color) */}
-                <img 
-                  src={getArtworkUrl(currentVideo.logo_path, 'original') || ''} 
-                  alt="" 
-                  className="absolute inset-0 w-full max-h-[160px] object-contain"
-                  style={{
-                    clipPath: `polygon(0% 0%, ${torrentLoadProgress}% 0%, ${torrentLoadProgress}% 100%, 0% 100%)`,
-                    transition: torrentLoadProgress === 0
-                      ? 'none'
-                      : (torrentLoadProgress === 100 ? 'clip-path 0.4s ease-out' : 'clip-path 30s cubic-bezier(0.1, 0.8, 0.2, 1)')
-                  }}
-                />
-              </div>
-            ) : (
-              <div className="relative text-center w-full max-w-2xl px-8 flex justify-center">
-                <h1 className="text-4xl md:text-5xl font-black text-white/25 tracking-wider uppercase drop-shadow-xl m-0">{currentVideo.title || currentVideo.series_name}</h1>
-                <h1
-                  className="absolute text-4xl md:text-5xl font-black text-white tracking-wider uppercase drop-shadow-xl m-0"
-                  style={{
-                    clipPath: `polygon(0% 0%, ${torrentLoadProgress}% 0%, ${torrentLoadProgress}% 100%, 0% 100%)`,
-                    transition: torrentLoadProgress === 0
-                      ? 'none'
-                      : (torrentLoadProgress === 100 ? 'clip-path 0.4s ease-out' : 'clip-path 30s cubic-bezier(0.1, 0.8, 0.2, 1)')
-                  }}
-                >
-                  {currentVideo.title || currentVideo.series_name}
-                </h1>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+      {/* Torrent Loading Overlay (rendered inside video container when in compact/PiP mode) */}
+      {!isCompactOverlay && torrentLoadingOverlayNode}
 
       {/* Online resume receipt */}
       {resumeNotice && (
@@ -5714,12 +6466,8 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
         </div>
       )}
 
-      {/* Buffering Indicator */}
-      {isBuffering && !isTorrentStream && (
-        <div className="absolute inset-0 flex items-center justify-center bg-black/20 pointer-events-none">
-          <div className="w-16 h-16 border-4 border-primary border-t-transparent rounded-full animate-spin" />
-        </div>
-      )}
+      {/* Buffering Indicator (rendered inside video container when in compact/PiP mode) */}
+      {!isCompactOverlay && bufferingOverlayNode}
 
       {/* Playback-finished end screen — stays in the player instead of
           dropping to Home (VLC / YouTube style). Seek bar + controls stay
@@ -5973,7 +6721,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       )}
 
       {/* Unified Top Info Bar (hidden in mini-player mode — the dock has its own bar) */}
-      <div className={`absolute top-0 left-0 right-0 px-10 pt-10 pb-6 flex items-start justify-between transition-opacity duration-300 video-controls z-40 bg-gradient-to-b from-black/80 to-transparent ${isMinimized ? 'hidden' : ''} ${showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
+      <div className={`absolute top-0 left-0 right-0 px-10 pt-10 pb-6 flex items-start justify-between transition-opacity duration-300 video-controls z-40 bg-gradient-to-b from-black/80 to-transparent ${isCompactOverlay ? 'hidden' : ''} ${showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
         <div className="flex items-center space-x-4">
           <button 
             onClick={onClose}
@@ -6330,21 +7078,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
         </div>
       </div>
 
-      <SubtitleOverlay
-        videoRef={videoRef}
-        activeSubKey={activeSubKey}
-        subtitleCuesRef={subtitleCuesRef}
-        subtitleOffsetMs={subtitleOffsetMs}
-        subtitleBottom={showControls ? '136px' : '48px'}
-        subtitleLoading={subtitleLoading}
-        subtitleStyle={subtitleStyle}
-        subtitleFontSize={subtitleFontSize}
-        subtitlePositionOffset={subtitlePositionOffset}
-      />
+      {!isCompactOverlay && subtitleOverlayNode}
 
       {showStats && <VideoStatsOverlay videoRef={videoRef} />}
 
-      {!isMinimized && (
+      {!isCompactOverlay && (
       <PlayerControls
         showControls={showControls}
         hoverTime={hoverTime}
@@ -6376,6 +7114,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
         audioBoostIntensity={audioBoostIntensity}
         qualitySharpnessEnabled={qualitySharpnessEnabled}
         qualityVibranceEnabled={qualityVibranceEnabled}
+        ambientModeEnabled={isAmbientEnabled}
         autoSkipIntroOutroEnabled={autoSkipIntroOutroEnabled}
         playbackRate={playbackRate}
         isPiPActive={isPiPActive}
@@ -6411,6 +7150,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
         setAudioBoostIntensity={setAudioBoostIntensity}
         setQualitySharpnessEnabled={setQualitySharpnessEnabled}
         setQualityVibranceEnabled={setQualityVibranceEnabled}
+        setAmbientModeEnabled={(enabled) => setPlayerAmbilightMode(enabled ? 'soft_halo' : 'blackout')}
         toggleAutoSkipIntroOutro={toggleAutoSkipIntroOutro}
         changeSpeed={changeSpeed}
         togglePictureInPicture={togglePictureInPicture}
@@ -6420,7 +7160,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       />
       )}
       {/* Hidden Custom Audio Extraction Pipeliner */}
-      <audio ref={audioRef} crossOrigin="anonymous" style={{ display: 'none' }} />
+      {!isMpvMode && <audio ref={audioRef} crossOrigin="anonymous" style={{ display: 'none' }} />}
       {remoteAudioStreams.map(({ peerId, stream }) => (
         <audio
           key={peerId}
@@ -6437,29 +7177,13 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       ))}
 
       {/* ─── Episodes Slide-in Panel ─────────────────────────────────────── */}
-      <div
-        className={`absolute top-0 right-0 h-full w-[400px] z-[51] transition-transform duration-300 ease-out ${
-          showEpisodesPanel ? 'translate-x-0' : 'translate-x-[120%]'
-        }`}
-        onClick={(e) => e.stopPropagation()}
+      <PlayerSidePanel
+        isOpen={showEpisodesPanel}
+        onClose={() => setShowEpisodesPanel(false)}
+        icon={<ListVideo size={16} className="text-primary" />}
+        title={currentVideo.playlist ? `Queue (${(currentVideo.playlistIndex ?? 0) + 1}/${currentVideo.playlist.length})` : 'Episodes'}
+        bodyClassName="space-y-2"
       >
-        <div className="h-full bg-black/85 backdrop-blur-2xl border-l border-white/10 flex flex-col shadow-[-10px_0_30px_rgba(0,0,0,0.5)]">
-          <div className="flex items-center justify-between px-5 py-4 border-b border-white/5 flex-shrink-0">
-            <div className="flex items-center gap-2">
-              <ListVideo size={16} className="text-primary" />
-              <h3 className="text-[14px] font-black text-white uppercase tracking-[0.18em]">
-                {currentVideo.playlist ? `Queue (${(currentVideo.playlistIndex ?? 0) + 1}/${currentVideo.playlist.length})` : 'Episodes'}
-              </h3>
-            </div>
-            <button
-              onClick={(e) => { e.stopPropagation(); setShowEpisodesPanel(false) }}
-              className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-white/10 text-white/40 hover:text-white transition-all"
-            >
-              <X size={16} />
-            </button>
-          </div>
-
-          <div className="flex-1 overflow-y-auto px-4 py-4 space-y-2 custom-scrollbar">
             {currentVideo.playlist ? (
               currentVideo.playlist.map((item, idx) => {
                 const isActive = (currentVideo.playlistIndex ?? 0) === idx || currentVideo.id === item.id
@@ -6562,87 +7286,70 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
               )
             })
           )}
-          </div>
-        </div>
-      </div>
+      </PlayerSidePanel>
 
       {/* ─── Magnets Slide-in Panel ─────────────────────────────────────── */}
-      <div
-        className={`absolute top-0 right-0 h-full w-[420px] z-[52] transition-transform duration-300 ease-out ${
-          showMagnetsPanel ? 'translate-x-0' : 'translate-x-[120%]'
-        }`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="h-full bg-black/85 backdrop-blur-2xl border-l border-white/10 flex flex-col shadow-[-10px_0_30px_rgba(0,0,0,0.5)]">
-          <div className="flex items-center justify-between px-5 py-4 border-b border-white/5 flex-shrink-0">
-            <div className="flex items-center gap-2">
-              <Magnet size={16} className="text-primary" />
-              <h3 className="text-[14px] font-black text-white uppercase tracking-[0.18em]">Magnets</h3>
-              {magnetsStatus.done && magnetsStatus.found > 0 && (
-                <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-bold text-primary">
-                  {magnetsStatus.found} found
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={(e) => { e.stopPropagation(); void searchMagnets() }}
-                disabled={magnetsSearching}
-                className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-white/10 text-white/40 hover:text-white transition-all disabled:opacity-40"
-                title="Refresh sources"
-              >
-                {magnetsSearching ? <Loader2 size={15} className="animate-spin" /> : <RotateCcw size={15} />}
-              </button>
-              <button
-                onClick={(e) => { e.stopPropagation(); setShowMagnetsPanel(false) }}
-                className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-white/10 text-white/40 hover:text-white transition-all"
-              >
-                <X size={16} />
-              </button>
-            </div>
-          </div>
-
-          {currentVideo.type === 'series' && (
-            <div className="flex items-center gap-2 px-4 pt-3 flex-shrink-0">
+      <PlayerSidePanel
+        isOpen={showMagnetsPanel}
+        onClose={() => setShowMagnetsPanel(false)}
+        icon={<Magnet size={16} className="text-primary" />}
+        title="Magnets"
+        titleBadge={magnetsStatus.done && magnetsStatus.found > 0 ? (
+          <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-bold text-primary">
+            {magnetsStatus.found} found
+          </span>
+        ) : undefined}
+        headerActions={(
+          <button
+            onClick={(e) => { e.stopPropagation(); void searchMagnets() }}
+            disabled={magnetsSearching}
+            className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-white/10 text-white/40 hover:text-white transition-all disabled:opacity-40"
+            title="Refresh sources"
+          >
+            {magnetsSearching ? <Loader2 size={15} className="animate-spin" /> : <RotateCcw size={15} />}
+          </button>
+        )}
+        subHeader={currentVideo.type === 'series' ? (
+          <div className="flex items-center gap-2 px-4 pt-3 flex-shrink-0">
+            <select
+              value={magnetsSeasonFilter}
+              onChange={(e) => { setMagnetsSeasonFilter(e.target.value); setMagnetsEpisodeFilter('all') }}
+              className="h-8 rounded-lg border border-white/10 bg-white/[0.055] px-2 text-[10px] font-black uppercase tracking-wider text-white outline-none transition-colors hover:border-white/20 focus:border-red-500"
+            >
+              <option value="all" className="bg-[#111826]">All seasons</option>
+              <option value="packs" className="bg-[#111826]">Season packs</option>
+              {magnetsSeasons.map(s => (
+                <option key={s} value={s} className="bg-[#111826]">Season {s}</option>
+              ))}
+            </select>
+            {magnetsSeasonFilter === 'packs' && magnetsPackSeasons.length > 0 && (
               <select
-                value={magnetsSeasonFilter}
-                onChange={(e) => { setMagnetsSeasonFilter(e.target.value); setMagnetsEpisodeFilter('all') }}
+                value={magnetsPackSeasonFilter}
+                onChange={(e) => setMagnetsPackSeasonFilter(e.target.value)}
                 className="h-8 rounded-lg border border-white/10 bg-white/[0.055] px-2 text-[10px] font-black uppercase tracking-wider text-white outline-none transition-colors hover:border-white/20 focus:border-red-500"
               >
-                <option value="all" className="bg-[#111826]">All seasons</option>
-                <option value="packs" className="bg-[#111826]">Season packs</option>
-                {magnetsSeasons.map(s => (
+                <option value="all" className="bg-[#111826]">Any season</option>
+                {magnetsPackSeasons.map(s => (
                   <option key={s} value={s} className="bg-[#111826]">Season {s}</option>
                 ))}
               </select>
-              {magnetsSeasonFilter === 'packs' && magnetsPackSeasons.length > 0 && (
-                <select
-                  value={magnetsPackSeasonFilter}
-                  onChange={(e) => setMagnetsPackSeasonFilter(e.target.value)}
-                  className="h-8 rounded-lg border border-white/10 bg-white/[0.055] px-2 text-[10px] font-black uppercase tracking-wider text-white outline-none transition-colors hover:border-white/20 focus:border-red-500"
-                >
-                  <option value="all" className="bg-[#111826]">Any season</option>
-                  {magnetsPackSeasons.map(s => (
-                    <option key={s} value={s} className="bg-[#111826]">Season {s}</option>
-                  ))}
-                </select>
-              )}
-              {magnetsSeasonFilter !== 'all' && magnetsSeasonFilter !== 'packs' && magnetsEpisodes.length > 0 && (
-                <select
-                  value={magnetsEpisodeFilter}
-                  onChange={(e) => setMagnetsEpisodeFilter(e.target.value)}
-                  className="h-8 rounded-lg border border-white/10 bg-white/[0.055] px-2 text-[10px] font-black uppercase tracking-wider text-white outline-none transition-colors hover:border-white/20 focus:border-red-500"
-                >
-                  <option value="all" className="bg-[#111826]">All episodes</option>
-                  {magnetsEpisodes.map(ep => (
-                    <option key={ep} value={ep} className="bg-[#111826]">Episode {ep}</option>
-                  ))}
-                </select>
-              )}
-            </div>
-          )}
-
-          <div className="flex-1 overflow-y-auto px-4 py-4 space-y-2.5 custom-scrollbar">
+            )}
+            {magnetsSeasonFilter !== 'all' && magnetsSeasonFilter !== 'packs' && magnetsEpisodes.length > 0 && (
+              <select
+                value={magnetsEpisodeFilter}
+                onChange={(e) => setMagnetsEpisodeFilter(e.target.value)}
+                className="h-8 rounded-lg border border-white/10 bg-white/[0.055] px-2 text-[10px] font-black uppercase tracking-wider text-white outline-none transition-colors hover:border-white/20 focus:border-red-500"
+              >
+                <option value="all" className="bg-[#111826]">All episodes</option>
+                {magnetsEpisodes.map(ep => (
+                  <option key={ep} value={ep} className="bg-[#111826]">Episode {ep}</option>
+                ))}
+              </select>
+            )}
+          </div>
+        ) : undefined}
+        bodyClassName="space-y-2.5"
+      >
             {magnetsError && (
               <div className="rounded-xl border border-red-500/25 bg-red-500/10 px-3 py-2.5 text-xs font-semibold text-red-300">
                 {magnetsError}
@@ -6770,106 +7477,235 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
                 </button>
               </div>
             )}
-          </div>
-        </div>
-      </div>
+      </PlayerSidePanel>
 
       {/* ─── Media Info Slide-in Panel ─────────────────────────────────────── */}
-      <div
-        className={`absolute top-0 right-0 h-full w-80 z-50 transition-transform duration-300 ease-out ${
-          showInfoPanel ? 'translate-x-0' : 'translate-x-full'
-        }`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="h-full bg-black/85 backdrop-blur-2xl border-l border-white/10 flex flex-col">
-          {/* Panel Header */}
-          <div className="flex items-center justify-between px-5 py-4 border-b border-white/5 flex-shrink-0">
-            <div className="flex items-center gap-2">
-              <Info size={16} className="text-primary" />
-              <h3 className="text-[14px] font-black text-white uppercase tracking-[0.18em]">Media Info</h3>
-            </div>
-            <button
-              onClick={(e) => { e.stopPropagation(); setShowInfoPanel(false) }}
-              className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-white/10 text-white/40 hover:text-white transition-all"
-            >
-              <X size={16} />
-            </button>
+      <PlayerSidePanel
+        isOpen={showInfoPanel}
+        onClose={() => setShowInfoPanel(false)}
+        icon={<Info size={16} className="text-primary" />}
+        title="Media Info"
+        bodyClassName="space-y-3"
+        footer={(
+          <div className="px-5 py-3 border-t border-white/5 flex-shrink-0">
+            <p className="text-[11px] text-white/25 font-semibold uppercase tracking-widest text-center">Press I to toggle</p>
           </div>
+        )}
+      >
+        {(() => {
+          const tmdbId = tmdbInfo?.tmdb_id ?? currentVideo.tmdb_id ?? null
+          const posterRaw = currentVideo.poster_path || tmdbInfo?.poster_path || null
+          const posterSrc = posterRaw ? getArtworkUrl(posterRaw, 'w342') : null
+          const voteAvgRaw = tmdbInfo?.vote_average ?? currentVideo.vote_average ?? null
+          const voteAvg = typeof voteAvgRaw === 'number' && voteAvgRaw > 0 ? voteAvgRaw : null
+          const releaseYear = tmdbInfo?.release_year ?? currentVideo.release_year ?? (currentVideo.release_date ? parseInt(currentVideo.release_date.slice(0, 4), 10) || null : null)
+          const genresRaw = tmdbInfo?.genres ?? currentVideo.genres ?? ''
+          const genreList = String(genresRaw)
+            .split(',')
+            .map((g) => g.trim())
+            .filter(Boolean)
+            .slice(0, 4)
+          const tagline = tmdbInfo?.tagline ?? currentVideo.tagline ?? null
+          const overview = tmdbInfo?.overview ?? currentVideo.overview ?? null
+          const langCode = currentVideo.original_language ? currentVideo.original_language.toUpperCase() : null
+          const runtimeSec = mediaInfo?.container?.duration || currentVideo.duration || (duration > 0 ? duration : null)
+          const runtimeMins = runtimeSec && Number.isFinite(runtimeSec) && runtimeSec > 0 ? Math.round(runtimeSec / 60) : 0
+          const runtimeLabel = runtimeMins > 0
+            ? (runtimeMins >= 60 ? `${Math.floor(runtimeMins / 60)}h ${runtimeMins % 60}m` : `${runtimeMins}m`)
+            : null
+          const hasTmdbData = Boolean(tmdbId || overview || genreList.length > 0 || voteAvg || tagline || posterSrc)
+          const displayTitle = (currentVideo.type === 'series' && currentVideo.series_name) ? currentVideo.series_name : currentVideo.title
+          const episodeBadge = currentVideo.type === 'series' && currentVideo.season && currentVideo.episode
+            ? `Season ${currentVideo.season} · Episode ${currentVideo.episode}`
+            : null
 
-          {/* Panel Body */}
-          <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5 custom-scrollbar">
-            {infoLoading ? (
-              <div className="flex flex-col items-center justify-center h-48 gap-3">
-                <div className="w-8 h-8 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
-                <p className="text-white/30 text-[12px] font-black uppercase tracking-widest">Analyzing...</p>
-              </div>
-            ) : mediaInfo?.error ? (
-              <p className="text-red-400 text-xs font-medium text-center py-8">{mediaInfo.error}</p>
-            ) : mediaInfo ? (
-              <>
-                {/* File */}
-                <PanelSection icon={<HardDrive size={14} className="text-blue-400" />} title="File">
-                  <PanelRow label="Name" value={mediaInfo.file?.name} />
-                  <PanelRow label="Size" value={mediaInfo.file?.size} />
-                  <PanelRow label="Format" value={mediaInfo.container?.format} />
-                  <PanelRow label="Bitrate" value={mediaInfo.container?.bitrate} />
-                </PanelSection>
+          const mpvStats = isMpvMode ? mpvAdapterRef.current?.mpvStats : null
+          const liveWidth = !isMpvMode ? videoRef.current?.videoWidth : mpvAdapterRef.current?.videoWidth
+          const liveHeight = !isMpvMode ? videoRef.current?.videoHeight : mpvAdapterRef.current?.videoHeight
+          const liveResolution = liveWidth && liveHeight ? `${liveWidth}×${liveHeight}` : null
+          const streamFileSize = currentVideo.file_size && currentVideo.file_size > 0
+            ? (currentVideo.file_size >= 1e9
+                ? `${(currentVideo.file_size / 1e9).toFixed(2)} GB`
+                : `${(currentVideo.file_size / 1e6).toFixed(1)} MB`)
+            : null
 
-                {/* Video */}
-                {mediaInfo.video && (
-                  <PanelSection icon={<Film size={14} className="text-purple-400" />} title="Video">
-                    <PanelRow label="Codec" value={mediaInfo.video.codec} />
-                    {mediaInfo.video.profile && <PanelRow label="Profile" value={mediaInfo.video.profile} />}
-                    <PanelRow label="Resolution" value={mediaInfo.video.resolution} />
-                    <PanelRow label="Frame Rate" value={mediaInfo.video.frameRate} />
-                    {mediaInfo.video.bitDepth && <PanelRow label="Bit Depth" value={mediaInfo.video.bitDepth} />}
-                    {mediaInfo.video.bitrate && <PanelRow label="Bitrate" value={mediaInfo.video.bitrate} />}
-                  </PanelSection>
-                )}
-
-                {/* Audio */}
-                {mediaInfo.audio?.length > 0 && (
-                  <PanelSection icon={<Music size={14} className="text-green-400" />} title={`Audio (${mediaInfo.audio.length})`}>
-                    {(showAllAudioInfo ? mediaInfo.audio : mediaInfo.audio.slice(0, 2)).map((track: any, i: number) => (
-                      <div key={i} className={i > 0 ? 'border-t border-white/5 pt-2 mt-1' : ''}>
-                        {mediaInfo.audio.length > 1 && <p className="text-[10px] font-black text-white/25 uppercase tracking-widest mb-1">Track {track.index}{track.language ? ` · ${track.language.toUpperCase()}` : ''}</p>}
-                        <PanelRow label="Codec" value={track.codec} />
-                        <PanelRow label="Channels" value={track.channels} />
-                        <PanelRow label="Sample Rate" value={track.sampleRate} />
-                        {track.bitrate && <PanelRow label="Bitrate" value={track.bitrate} />}
-                      </div>
-                    ))}
-                    {mediaInfo.audio.length > 2 && (
-                      <button onClick={() => setShowAllAudioInfo(p => !p)} className="mt-2 flex items-center gap-1 text-[11px] text-white/30 hover:text-white/60 font-black uppercase tracking-widest transition-colors">
-                        {showAllAudioInfo ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
-                        {showAllAudioInfo ? 'Less' : `+${mediaInfo.audio.length - 2} more`}
-                      </button>
+          return (
+            <>
+              {/* Compact TMDB Metadata Card (no large backdrop) */}
+              {tmdbInfoLoading && !hasTmdbData ? (
+                <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3.5 flex items-center gap-3">
+                  <div className="w-4 h-4 border-2 border-white/20 border-t-white/70 rounded-full animate-spin shrink-0" />
+                  <span className="text-[11px] font-medium text-white/45">Loading TMDB details...</span>
+                </div>
+              ) : hasTmdbData ? (
+                <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3.5">
+                  <div className="flex gap-3">
+                    {posterSrc && (
+                      <img
+                        src={posterSrc}
+                        alt=""
+                        className="w-14 h-[84px] rounded-lg object-cover border border-white/10 bg-white/5 shrink-0"
+                      />
                     )}
-                  </PanelSection>
-                )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <h4 className="text-[13px] font-bold text-white leading-snug line-clamp-2">
+                          {displayTitle}
+                        </h4>
+                        <span className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider bg-white/[0.06] text-white/45 border border-white/[0.06]">
+                          TMDB
+                        </span>
+                      </div>
+                      {episodeBadge && (
+                        <p className="mt-0.5 text-[11px] font-medium text-white/55">
+                          {episodeBadge}
+                        </p>
+                      )}
+                      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-white/55">
+                        {voteAvg !== null && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-amber-400/10 border border-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                            <Star size={10} fill="currentColor" />
+                            {voteAvg.toFixed(1)}
+                          </span>
+                        )}
+                        {releaseYear && <span>{releaseYear}</span>}
+                        {runtimeLabel && <span>· {runtimeLabel}</span>}
+                        {langCode && <span>· {langCode}</span>}
+                      </div>
+                    </div>
+                  </div>
 
-                {/* Subtitles */}
-                {mediaInfo.subtitles?.length > 0 && (
-                  <PanelSection icon={<Subtitles size={14} className="text-yellow-400" />} title={`Subtitles (${mediaInfo.subtitles.length})`}>
-                    <div className="flex flex-wrap gap-1.5">
-                      {mediaInfo.subtitles.map((s: any, i: number) => (
-                        <span key={i} className="px-2 py-0.5 bg-white/5 border border-white/10 rounded text-[11px] font-bold text-white/50 uppercase tracking-widest">
-                          {s.language || s.codec || `#${s.index}`}
+                  {genreList.length > 0 && (
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                      {genreList.map((g) => (
+                        <span
+                          key={g}
+                          className="rounded-md bg-white/[0.05] border border-white/[0.07] px-2 py-0.5 text-[10px] font-medium text-white/70"
+                        >
+                          {g}
                         </span>
                       ))}
                     </div>
-                  </PanelSection>
-                )}
-              </>
-            ) : null}
-          </div>
+                  )}
 
-          {/* Panel Footer */}
-          <div className="px-5 py-3 border-t border-white/5 flex-shrink-0">
-            <p className="text-[11px] text-white/20 font-bold uppercase tracking-widest text-center">Press I to toggle</p>
-          </div>
-        </div>
-      </div>
+                  {tagline && (
+                    <p className="mt-2 text-[11px] italic text-white/45 leading-snug">
+                      {tagline}
+                    </p>
+                  )}
+
+                  {overview && (
+                    <div className="mt-2">
+                      <p className={`text-[12px] leading-relaxed text-white/65 ${showFullOverview ? '' : 'line-clamp-3'}`}>
+                        {overview}
+                      </p>
+                      {overview.length > 140 && (
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); setShowFullOverview((p) => !p) }}
+                          className="mt-1 text-[10px] font-semibold uppercase tracking-wider text-white/45 hover:text-white/80 transition-colors"
+                        >
+                          {showFullOverview ? 'Show less' : 'Read more'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+
+              {/* File & Technical Specifications */}
+              {infoLoading ? (
+                <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] flex flex-col items-center justify-center py-10 gap-2.5">
+                  <div className="w-6 h-6 border-2 border-white/20 border-t-primary rounded-full animate-spin" />
+                  <p className="text-white/40 text-[11px] font-semibold uppercase tracking-widest">Analyzing file...</p>
+                </div>
+              ) : mediaInfo?.error ? (
+                <div className="rounded-xl border border-red-500/20 bg-red-500/10 px-3.5 py-3 text-center">
+                  <p className="text-red-300 text-xs font-medium">{mediaInfo.error}</p>
+                </div>
+              ) : mediaInfo ? (
+                <>
+                  <PanelSection icon={<HardDrive size={13} className="text-white/50" />} title="File">
+                    <PanelRow label="Name" value={mediaInfo.file?.name} wrapAll />
+                    <PanelRow label="Size" value={mediaInfo.file?.size} />
+                    <PanelRow label="Format" value={mediaInfo.container?.format} />
+                    <PanelRow label="Bitrate" value={mediaInfo.container?.bitrate} />
+                  </PanelSection>
+
+                  {mediaInfo.video && (
+                    <PanelSection icon={<Film size={13} className="text-white/50" />} title="Video">
+                      <PanelRow label="Codec" value={mediaInfo.video.codec} />
+                      {mediaInfo.video.profile && <PanelRow label="Profile" value={mediaInfo.video.profile} />}
+                      <PanelRow label="Resolution" value={mediaInfo.video.resolution} />
+                      <PanelRow label="Frame Rate" value={mediaInfo.video.frameRate} />
+                      {mediaInfo.video.bitDepth && <PanelRow label="Bit Depth" value={mediaInfo.video.bitDepth} />}
+                      {mediaInfo.video.bitrate && <PanelRow label="Bitrate" value={mediaInfo.video.bitrate} />}
+                    </PanelSection>
+                  )}
+
+                  {mediaInfo.audio?.length > 0 && (
+                    <PanelSection icon={<Music size={13} className="text-white/50" />} title={`Audio (${mediaInfo.audio.length})`}>
+                      {(showAllAudioInfo ? mediaInfo.audio : mediaInfo.audio.slice(0, 2)).map((track: any, i: number) => (
+                        <div key={i} className="py-1.5 first:pt-0 last:pb-0">
+                          {mediaInfo.audio.length > 1 && (
+                            <p className="text-[10px] font-bold text-white/35 uppercase tracking-wider mb-1">
+                              Track {track.index}{track.language ? ` · ${track.language.toUpperCase()}` : ''}
+                            </p>
+                          )}
+                          <div className="divide-y divide-white/[0.04]">
+                            <PanelRow label="Codec" value={track.codec} />
+                            <PanelRow label="Channels" value={track.channels} />
+                            <PanelRow label="Sample Rate" value={track.sampleRate} />
+                            {track.bitrate && <PanelRow label="Bitrate" value={track.bitrate} />}
+                          </div>
+                        </div>
+                      ))}
+                      {mediaInfo.audio.length > 2 && (
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); setShowAllAudioInfo(p => !p) }}
+                          className="pt-2 flex items-center gap-1 text-[10px] text-white/40 hover:text-white/75 font-semibold uppercase tracking-wider transition-colors"
+                        >
+                          {showAllAudioInfo ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                          {showAllAudioInfo ? 'Less' : `+${mediaInfo.audio.length - 2} more`}
+                        </button>
+                      )}
+                    </PanelSection>
+                  )}
+
+                  {mediaInfo.subtitles?.length > 0 && (
+                    <PanelSection icon={<Subtitles size={13} className="text-white/50" />} title={`Subtitles (${mediaInfo.subtitles.length})`}>
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {mediaInfo.subtitles.map((s: any, i: number) => (
+                          <span key={i} className="px-2 py-0.5 bg-white/[0.05] border border-white/[0.08] rounded-md text-[10px] font-semibold text-white/70 uppercase tracking-wider">
+                            {s.language || s.codec || `#${s.index}`}
+                          </span>
+                        ))}
+                      </div>
+                    </PanelSection>
+                  )}
+                </>
+              ) : isTorrentStream ? (
+                <>
+                  <PanelSection icon={<HardDrive size={13} className="text-white/50" />} title="Stream">
+                    <PanelRow label="Source" value="Online Torrent Stream" />
+                    {streamFileSize && <PanelRow label="Size" value={streamFileSize} />}
+                    {runtimeLabel && <PanelRow label="Duration" value={runtimeLabel} />}
+                  </PanelSection>
+                  {(liveResolution || mpvStats?.videoCodec || mpvStats?.audioCodec) && (
+                    <PanelSection icon={<Film size={13} className="text-white/50" />} title="Playback">
+                      {liveResolution && <PanelRow label="Resolution" value={liveResolution} />}
+                      {mpvStats?.videoCodec && <PanelRow label="Video Codec" value={mpvStats.videoCodec.toUpperCase()} />}
+                      {mpvStats?.audioCodec && <PanelRow label="Audio Codec" value={mpvStats.audioCodec.toUpperCase()} />}
+                      {mpvStats?.fps && mpvStats.fps > 0 && <PanelRow label="Frame Rate" value={`${mpvStats.fps.toFixed(2).replace(/\.00$/, '')} fps`} />}
+                    </PanelSection>
+                  )}
+                </>
+              ) : null}
+            </>
+          )
+        })()}
+      </PlayerSidePanel>
 
       <WatchTogetherModal
         isHost={isHost}
@@ -6888,23 +7724,85 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   )
 }
 
-// ─── Info Panel Helper Components ────────────────────────────────────────────
-const PanelSection: React.FC<{ icon: React.ReactNode; title: string; children: React.ReactNode }> = ({ icon, title, children }) => (
-  <div>
-    <div className="flex items-center gap-2 mb-2.5">
-      {icon}
-      <h4 className="text-[12px] font-black text-white/30 uppercase tracking-[0.2em]">{title}</h4>
+// ─── Side Panel Helper Components ────────────────────────────────────────────
+interface PlayerSidePanelProps {
+  isOpen: boolean
+  onClose: () => void
+  icon: React.ReactNode
+  title: React.ReactNode
+  titleBadge?: React.ReactNode
+  headerActions?: React.ReactNode
+  subHeader?: React.ReactNode
+  footer?: React.ReactNode
+  bodyClassName?: string
+  children: React.ReactNode
+}
+
+/** Shared slide-in drawer ensuring identical size and form factor across player side panels. */
+const PlayerSidePanel: React.FC<PlayerSidePanelProps> = ({
+  isOpen,
+  onClose,
+  icon,
+  title,
+  titleBadge,
+  headerActions,
+  subHeader,
+  footer,
+  bodyClassName = '',
+  children
+}) => (
+  <div
+    className={`absolute top-0 right-0 h-full w-[400px] max-w-[90vw] z-[52] transition-transform duration-300 ease-out ${
+      isOpen ? 'translate-x-0' : 'translate-x-full pointer-events-none'
+    }`}
+    onClick={(e) => e.stopPropagation()}
+  >
+    <div className="h-full bg-black/85 backdrop-blur-2xl border-l border-white/10 flex flex-col shadow-[-10px_0_30px_rgba(0,0,0,0.5)]">
+      <div className="flex items-center justify-between px-5 py-4 border-b border-white/5 flex-shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          {icon}
+          <h3 className="text-[14px] font-black text-white uppercase tracking-[0.18em] truncate">
+            {title}
+          </h3>
+          {titleBadge}
+        </div>
+        <div className="flex items-center gap-2 flex-shrink-0">
+          {headerActions}
+          <button
+            onClick={(e) => { e.stopPropagation(); onClose() }}
+            className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-white/10 text-white/40 hover:text-white transition-all"
+          >
+            <X size={16} />
+          </button>
+        </div>
+      </div>
+      {subHeader}
+      <div className={`flex-1 overflow-y-auto px-4 py-4 custom-scrollbar ${bodyClassName}`}>
+        {children}
+      </div>
+      {footer}
     </div>
-    <div className="space-y-1.5">{children}</div>
   </div>
 )
 
-const PanelRow: React.FC<{ label: string; value: string | null | undefined }> = ({ label, value }) => {
+const PanelSection: React.FC<{ icon: React.ReactNode; title: string; children: React.ReactNode }> = ({ icon, title, children }) => (
+  <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] px-3.5 py-3">
+    <div className="flex items-center gap-2 mb-2">
+      {icon}
+      <h4 className="text-[11px] font-bold text-white/45 uppercase tracking-[0.16em]">{title}</h4>
+    </div>
+    <div className="divide-y divide-white/[0.05]">{children}</div>
+  </div>
+)
+
+const PanelRow: React.FC<{ label: string; value: string | null | undefined; wrapAll?: boolean }> = ({ label, value, wrapAll = false }) => {
   if (!value) return null
   return (
-    <div className="flex items-baseline justify-between gap-2">
-      <span className="text-[11px] font-bold text-white/25 uppercase tracking-wide shrink-0">{label}</span>
-      <span className="text-[12px] font-semibold text-white/70 text-right break-all">{value}</span>
+    <div className="flex items-baseline justify-between gap-4 py-1.5 first:pt-0 last:pb-0">
+      <span className="text-[11px] font-medium text-white/40 shrink-0">{label}</span>
+      <span className={`text-[12px] font-medium text-white/85 text-right ${wrapAll ? 'break-all' : 'break-words'}`}>
+        {value}
+      </span>
     </div>
   )
 }

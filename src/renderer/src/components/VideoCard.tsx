@@ -84,7 +84,13 @@ const VideoCard: React.FC<VideoCardProps> = ({ video, onPlay, onShowDetail, isCo
       return
     }
 
-    onPlay(await resolveCardTarget())
+    const target = await resolveCardTarget()
+    if (!target.file_path && !target.streamSourceId && !target.streamUrl && onShowDetail) {
+      onShowDetail(target)
+      return
+    }
+
+    onPlay(target)
   }
 
   // "Continue Watching" style (Side Panel)

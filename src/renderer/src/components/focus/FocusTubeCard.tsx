@@ -1,7 +1,18 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { Check, Copy, ExternalLink, ListVideo, Loader2, MoreVertical, Radio, UserPlus } from 'lucide-react'
 import type { FtVideo } from '../../types'
-import { avatarHue, formatDuration, formatPublishedExact, formatRelativeTime, formatViews, thumbnailUrl, watchUrl } from '../../utils/focusTube'
+import {
+  avatarHue,
+  formatDuration,
+  formatPublishedExact,
+  formatRelativeTime,
+  formatViews,
+  getCachedThumbnailVariant,
+  setCachedThumbnailVariant,
+  THUMBNAIL_FALLBACKS,
+  thumbnailUrl,
+  watchUrl,
+} from '../../utils/focusTube'
 
 interface FocusTubeCardProps {
   video: FtVideo
@@ -11,14 +22,21 @@ interface FocusTubeCardProps {
 }
 
 // 16:9 card. The RSS feed only publishes 4:3 hqdefault thumbnails, so we try
-// maxresdefault first and step down through the fallbacks on load failure.
+// maxresdefault first and cache whichever fallback succeeds per videoId.
 const FocusTubeCard: React.FC<FocusTubeCardProps> = ({ video, onPlay, onToggleSeen, onOpenSubscribeModal }) => {
-  const [variant, setVariant] = useState(0)
-  const [thumbBroken, setThumbBroken] = useState(false)
+  const initialVariant = getCachedThumbnailVariant(video.videoId)
+  const [variant, setVariant] = useState(() => (initialVariant < 0 ? 0 : initialVariant))
+  const [thumbBroken, setThumbBroken] = useState(() => initialVariant < 0)
   const [marking, setMarking] = useState(false)
   const [avatarFailed, setAvatarFailed] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const cached = getCachedThumbnailVariant(video.videoId)
+    setVariant(cached < 0 ? 0 : cached)
+    setThumbBroken(cached < 0)
+  }, [video.videoId])
 
   useEffect(() => {
     setAvatarFailed(false)
@@ -98,7 +116,7 @@ const FocusTubeCard: React.FC<FocusTubeCardProps> = ({ video, onPlay, onToggleSe
       tabIndex={0}
       role="button"
       aria-label={`Play ${video.title}`}
-      className="group relative isolate flex flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0c0e14]/75 backdrop-blur-sm cursor-pointer transition-all duration-300 hover:-translate-y-1 hover:border-primary/70 hover:ring-1 hover:ring-primary/25 hover:shadow-[0_0_28px_rgba(var(--c-accent),0.22)] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary select-none"
+      className="group relative isolate flex flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0c0e14]/90 cursor-pointer transition-all duration-300 hover:-translate-y-1 hover:border-primary/70 hover:ring-1 hover:ring-primary/25 hover:shadow-[0_0_28px_rgba(var(--c-accent),0.22)] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary select-none"
     >
       {/* ── 16:9 Thumbnail Area ── */}
       <div className="relative aspect-video w-full overflow-hidden rounded-t-2xl bg-[#101116]">
@@ -109,9 +127,18 @@ const FocusTubeCard: React.FC<FocusTubeCardProps> = ({ video, onPlay, onToggleSe
             loading="lazy"
             decoding="async"
             className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+            onLoad={() => {
+              if (variant > 0) setCachedThumbnailVariant(video.videoId, variant)
+            }}
             onError={() => {
-              if (variant < 3) setVariant((v) => v + 1)
-              else setThumbBroken(true)
+              if (variant < THUMBNAIL_FALLBACKS.length - 1) {
+                const next = variant + 1
+                setCachedThumbnailVariant(video.videoId, next)
+                setVariant(next)
+              } else {
+                setCachedThumbnailVariant(video.videoId, -1)
+                setThumbBroken(true)
+              }
             }}
           />
         ) : (
@@ -288,4 +315,4 @@ const FocusTubeCard: React.FC<FocusTubeCardProps> = ({ video, onPlay, onToggleSe
   )
 }
 
-export default FocusTubeCard
+export default React.memo(FocusTubeCard)

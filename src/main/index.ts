@@ -24,6 +24,27 @@ import https from 'https'
 import dns from 'dns'
 import { AsyncLocalStorage } from 'async_hooks'
 import { execFileSync } from 'child_process'
+import { MpvPlayerManager } from './mpvPlayer'
+import {
+  detectArchiveType,
+  isGenericMediaTitle,
+  parseTorrentTitle
+} from '../shared/downloadTitleParser'
+import {
+  PopupMediaContext,
+  ensureUniqueHttpFileName,
+  inspectDownloadPathArchiveState,
+  resolveHttpDownloadInfo,
+  shouldRecordPopupContentPage,
+  stripPopupWindowSiteSuffix,
+  titlesLikelyReferToSameWork
+} from './downloadMetadata'
+import {
+  cleanupStaleExtractionStagingDirs,
+  extractDownloadArchive
+} from './archiveExtractor'
+
+const popupDownloadContextMap = new Map<number, PopupMediaContext>()
 
 function isExpectedCloseAbort(error: unknown): boolean {
   const message = error instanceof Error
@@ -361,7 +382,8 @@ function isSafeFilePath(inputPath: string): boolean {
       const rootWithSep = root.endsWith(path.sep) ? root : root + path.sep;
       return normalized.startsWith(rootWithSep);
     })
-  } catch {
+  } catch (err) {
+    console.error('[isSafeFilePath] Error checking path:', inputPath, err)
     return false
   }
 }
@@ -593,10 +615,8 @@ function loadWindowState() {
 
 function saveWindowState(win: BrowserWindow) {
   try {
+    if (win.isFullScreen()) return
     const isMaximized = win.isMaximized()
-    // getBounds() returns inaccurate values if window is minimized/maximized sometimes,
-    // so we get normal bounds if we can, but saving bounds when maximized might save the max bounds.
-    // getNormalBounds handles this correctly in Electron.
     const bounds = win.getNormalBounds ? win.getNormalBounds() : win.getBounds()
     const state = { width: bounds.width, height: bounds.height, x: bounds.x, y: bounds.y, isMaximized }
     fs.writeFileSync(join(app.getPath('userData'), 'window-state.json'), JSON.stringify(state))
@@ -617,9 +637,8 @@ type AppSettings = {
   // watch progress and seen state all stay in the database and come straight
   // back when it is switched on again.
   focusTubeEnabled: boolean
-  // Hardware-accelerated video decoding toggle (configured via FocusTube / Settings)
-  // Default is false (software decoding via VP9/AV1) to prevent D3D11 buffer underflow stalls on Windows
-  hardwareVideoDecoding?: boolean
+  // Movie player engine: 'mpv' (dedicated GPU-accelerated mpv) or 'chromium' (built-in <video>)
+  moviePlayerEngine?: 'mpv' | 'chromium'
   // Custom directory for all file downloads (magnets, torrents, web downloads)
   downloadPath?: string
   // Floating download progress HUD in bottom right corner
@@ -635,7 +654,7 @@ const defaultAppSettings: AppSettings = {
   notifyNewEpisodes: true,
   maxConcurrentDownloads: 0,
   focusTubeEnabled: true,
-  hardwareVideoDecoding: true,
+  moviePlayerEngine: 'mpv',
   downloadPath: '',
   showDownloadTray: true,
   userName: 'User',
@@ -712,7 +731,12 @@ function createWindow(): void {
     x: state.x,
     y: state.y,
     show: false,
+    // Set fullscreen=true in the constructor so Windows Shell registers the
+    // window as fullscreen BEFORE it is ever shown. This avoids the race where
+    // the Shell first sees a non-fullscreen window, locks the taskbar z-order,
+    // and then ignores the later setFullScreen(true) call.
     fullscreen: settings.launchFullscreen,
+    backgroundColor: '#0a0a0c',
     autoHideMenuBar: true,
     icon: appIconPath,
     webPreferences: {
@@ -727,11 +751,6 @@ function createWindow(): void {
     }
   })
 
-  // Apply maximized state after creation
-  if (state.isMaximized && !mainWindow.isFullScreen()) {
-    mainWindow.maximize()
-  }
-
   // Hook resize/move events to auto-save bounds
   let saveDebounceTimer: ReturnType<typeof setTimeout>
   const scheduleSave = () => {
@@ -743,18 +762,18 @@ function createWindow(): void {
   mainWindow.on('move', scheduleSave)
   mainWindow.on('maximize', scheduleSave)
   mainWindow.on('unmaximize', scheduleSave)
-  mainWindow.on('enter-full-screen', () => mainWindow.webContents.send('window-fullscreen-changed', true))
-  mainWindow.on('leave-full-screen', () => mainWindow.webContents.send('window-fullscreen-changed', false))
+  mainWindow.on('enter-full-screen', () => {
+    broadcastToWindows('window-fullscreen-changed', true)
+  })
+  mainWindow.on('leave-full-screen', () => {
+    broadcastToWindows('window-fullscreen-changed', false)
+  })
 
   mainWindow.on('ready-to-show', () => {
     mainWindow.show()
-    if (settings.launchFullscreen) {
-      mainWindow.setFullScreen(true)
-      setTimeout(() => {
-        if (!mainWindow.isDestroyed() && !mainWindow.isFullScreen()) {
-          mainWindow.setFullScreen(true)
-        }
-      }, 250)
+    mainWindow.focus()
+    if (!settings.launchFullscreen && state.isMaximized) {
+      mainWindow.maximize()
     }
     setupAutoUpdater(mainWindow)
     // Kick off startup scan after window is visible (non-blocking)
@@ -763,6 +782,9 @@ function createWindow(): void {
       backfillDownloadQueueOrder()
       autoResumeDownloads().catch(err => console.error('[Startup] Auto-resume error:', err))
     })
+    setTimeout(() => {
+      void mpvPlayerManager?.warmUp()
+    }, 2500) // Delayed past fullscreen-enforcement window to avoid stealing focus
     // Keep the simultaneous-download limit enforced even if extra downloads
     // slipped past the gate (stale rows, races). No-op when Unlimited.
     setInterval(() => enforceDownloadConcurrency(), 5000)
@@ -849,6 +871,14 @@ function createWindow(): void {
       if (choice === 0) {
         e.preventDefault()
       }
+    }
+  })
+
+  mainWindow.on('closed', () => {
+    try { mpvPlayerManager?.dispose() } catch {}
+    try { closeFtPip() } catch {}
+    if (process.platform !== 'darwin') {
+      app.quit()
     }
   })
 
@@ -1713,23 +1743,12 @@ function registerAudioProtocol(): void {
 
 app.commandLine.appendSwitch('enable-blink-features', 'AudioVideoTracks')
 
-// Hardware video decoding preference (configured by user in FocusTube / Settings)
-const currentAppSettings = loadAppSettings()
-if (currentAppSettings.hardwareVideoDecoding !== false) {
-  // Enabled by default: GPU hardware video decoding for smooth 4K/8K & HEVC (x265) playback
-  app.commandLine.appendSwitch('ignore-gpu-blocklist')
-  app.commandLine.appendSwitch('enable-gpu-rasterization')
-  app.commandLine.appendSwitch('enable-zero-copy')
-  app.commandLine.appendSwitch('enable-accelerated-video-decode')
-  app.commandLine.appendSwitch('enable-features', 'D3D11VideoDecoder,PlatformHEVCDecoderSupport')
-  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')
-} else {
-  // Safe fallback when user explicitly disables hardware acceleration
-  app.commandLine.appendSwitch('disable-accelerated-video-decode')
-  app.commandLine.appendSwitch('disable-accelerated-video-encode')
-  app.commandLine.appendSwitch('disable-gpu-memory-buffer-video-frames')
-  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')
-}
+// FocusTube / Chromium uses software video decoding to avoid D3D11 buffer stalls on Windows;
+// Movies & Series run on the dedicated GPU-accelerated mpv engine (--hwdec=auto-safe).
+app.commandLine.appendSwitch('disable-accelerated-video-decode')
+app.commandLine.appendSwitch('disable-accelerated-video-encode')
+app.commandLine.appendSwitch('disable-gpu-memory-buffer-video-frames')
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')
 // Prevent UDP/QUIC packet loss and ISP throttling from stalling YouTube (googlevideo.com) DASH streams
 app.commandLine.appendSwitch('disable-quic')
 // Prevent Windows from throttling backgrounded or overlay-covered renderer video streams
@@ -2178,6 +2197,92 @@ function notifyDownloadAdded(fileName: string, triggeringWc?: Electron.WebConten
   }
 }
 
+function getWebContentsDownloadContext(webContents?: Electron.WebContents | null): {
+  pageTitle?: string
+  referrer?: string
+  popupContext?: PopupMediaContext
+} {
+  if (!webContents || webContents.isDestroyed()) return {}
+  let pageTitle: string | undefined
+  let referrer: string | undefined
+  try {
+    pageTitle = webContents.getTitle() || undefined
+  } catch {}
+  try {
+    referrer = webContents.getURL() || undefined
+  } catch {}
+  return {
+    pageTitle,
+    referrer,
+    popupContext: popupDownloadContextMap.get(webContents.id)
+  }
+}
+
+function routeSessionWillDownload(
+  sourceTag: string,
+  item: Electron.DownloadItem,
+  webContents?: Electron.WebContents | null
+): void {
+  const downloadUrl = item.getURL()
+  const urlChain = typeof item.getURLChain === 'function' ? item.getURLChain() : [downloadUrl]
+  const fileName = item.getFilename()
+  const mimeType = typeof item.getMimeType === 'function' ? item.getMimeType() : undefined
+  const totalBytes = item.getTotalBytes()
+  const ctx = getWebContentsDownloadContext(webContents)
+
+  item.cancel()
+  console.log(`[${sourceTag}] Intercepted "${fileName}" (${mimeType || 'unknown mime'}), routing to MyCinema Downloads: ${downloadUrl}`)
+
+  handleStartHttpDownload({
+    url: downloadUrl,
+    urlChain,
+    fileName,
+    mimeType,
+    totalBytes,
+    triggeringWc: webContents,
+    pageTitle: ctx.pageTitle,
+    referrer: ctx.referrer,
+    popupContext: ctx.popupContext
+  }).catch(err => {
+    console.error(`[${sourceTag}] Failed to start HTTP download:`, err)
+  })
+}
+
+function handlePopupMagnetDownload(magnetUrl: string, webContents?: Electron.WebContents | null): void {
+  const ctx = getWebContentsDownloadContext(webContents)
+  const magnetName = getMagnetDisplayName(magnetUrl)
+  const parsedMagnet = magnetName ? parseTorrentTitle(magnetName) : null
+  const contextTitle =
+    (ctx.popupContext?.lastContentTitle && parseTorrentTitle(ctx.popupContext.lastContentTitle).cleanTitle) ||
+    ctx.popupContext?.initialTitle ||
+    (ctx.pageTitle && parseTorrentTitle(ctx.pageTitle).cleanTitle)
+
+  const resolvedTitle =
+    parsedMagnet && !isGenericMediaTitle(parsedMagnet.cleanTitle)
+      ? parsedMagnet.cleanTitle
+      : (!isGenericMediaTitle(contextTitle) ? contextTitle : undefined)
+
+  const tmdbId =
+    ctx.popupContext?.tmdbId &&
+    resolvedTitle &&
+    ctx.popupContext.initialTitle &&
+    titlesLikelyReferToSameWork(resolvedTitle, ctx.popupContext.initialTitle)
+      ? ctx.popupContext.tmdbId
+      : undefined
+
+  const bannerName = magnetName && !isGenericMediaTitle(magnetName) ? magnetName : (resolvedTitle || 'Torrent Download')
+  notifyDownloadAdded(bannerName, webContents)
+
+  const inferredSeason = parsedMagnet?.season
+  const inferredMedia = (inferredSeason != null || parsedMagnet?.episode != null)
+    ? { mediaType: 'series' as const, season: inferredSeason, episode: parsedMagnet?.episode }
+    : (tmdbId && ctx.popupContext?.mediaType ? { mediaType: ctx.popupContext.mediaType } : undefined)
+
+  void handleStartTorrentDownload(magnetUrl, resolvedTitle, tmdbId, magnetName || resolvedTitle, inferredMedia).then(() => {
+    notifyDownloadAdded(bannerName, webContents)
+  })
+}
+
 app.whenReady().then(() => {
   // Configure Chromium DNS-over-HTTPS (DoH) with Google & Cloudflare to bypass ISP blocks on download portals
   try {
@@ -2206,6 +2311,33 @@ app.whenReady().then(() => {
   registerSubtitleProtocol()
   registerAudioProtocol()
   setupYoutubeEmbedHeaders()
+  mpvPlayerManager = new MpvPlayerManager({
+    getMainWindow,
+    preloadPath: join(__dirname, '../preload/index.js'),
+    iconPath: appIconPath,
+    isSafeFilePath,
+    getPreparedTorrentFile,
+    resolveTorrentExternalAudio: resolveTorrentAudioSource,
+    parseRangeHeader,
+    getContentTypeForPath,
+    getTorrentStreamIdFromPath,
+    getTorrentStreamFileIndexFromPath,
+    getInitialResumeSeconds: (video: any) => {
+      try {
+        const explicit = Math.max(0, Number(video?.resumeFrom) || 0)
+        if (explicit > 0) return explicit
+        if (video?.id > 0) {
+          const row = db.getVideoProgress(video.id) as { last_watched_time?: number; completed?: number | boolean } | null
+          if (row && !row.completed && Number(row.last_watched_time) > 0) {
+            return Number(row.last_watched_time)
+          }
+        }
+      } catch {
+        // Ignore progress lookup errors
+      }
+      return 0
+    }
+  })
   db.initDb()
   collections.initCollections()
   focusTube.initFocusTube()
@@ -2231,20 +2363,7 @@ app.whenReady().then(() => {
   if (!(session.defaultSession as any).__downloadHandlerAttached) {
     (session.defaultSession as any).__downloadHandlerAttached = true
     session.defaultSession.on('will-download', (_event, item, webContents) => {
-      const downloadUrl = item.getURL()
-      const fileName = item.getFilename()
-      const totalBytes = item.getTotalBytes()
-      item.cancel()
-      console.log(`[DefaultSession Download] Intercepted "${fileName}", routing to MyCinema Downloads: ${downloadUrl}`)
-
-      handleStartHttpDownload({
-        url: downloadUrl,
-        fileName,
-        totalBytes,
-        triggeringWc: webContents
-      }).catch(err => {
-        console.error('[DefaultSession Download] Failed to start HTTP download:', err)
-      })
+      routeSessionWillDownload('DefaultSession Download', item, webContents)
     })
   }
 
@@ -2277,6 +2396,7 @@ app.whenReady().then(() => {
 })
 
 app.on('before-quit', () => {
+  try { mpvPlayerManager?.dispose() } catch {}
   try { closeFtPip() } catch {}
   folderWatchers.forEach(w => w.close())
   folderWatchers.clear()
@@ -2288,6 +2408,12 @@ app.on('before-quit', () => {
   activeTorrents.clear()
   pausedTorrentIds.clear()
   cleanupAllTempStreams()
+  for (const controller of activeExtractionControllers.values()) {
+    try { controller.abort() } catch {}
+  }
+  activeExtractionControllers.clear()
+  pendingExtractionIds.clear()
+  cleanupStaleExtractionStagingDirs(getDownloadPath())
   if (webtorrentClient) { try { webtorrentClient.destroy() } catch {} }
   // Last-resort synchronous sweep: async cleanup may not have finished by the
   // time Node exits, so forcibly delete any surviving temp stream folders now.
@@ -2306,12 +2432,21 @@ ipcMain.on('log-to-main', (_event, message) => {
   console.log(`[Renderer Log][${timestamp}] ${message}`);
 })
 
+let mpvPlayerManager: MpvPlayerManager | null = null
+
+function resolveTargetWindowForSender(sender: Electron.WebContents): BrowserWindow | null {
+  if (mpvPlayerManager?.isOverlayWebContents(sender)) {
+    return getMainWindow()
+  }
+  return BrowserWindow.fromWebContents(sender)
+}
+
 ipcMain.handle('window-minimize', (event) => {
-  BrowserWindow.fromWebContents(event.sender)?.minimize()
+  resolveTargetWindowForSender(event.sender)?.minimize()
 })
 
 ipcMain.handle('window-restore', (event, opts?: { enterFullscreen?: boolean }) => {
-  const win = BrowserWindow.fromWebContents(event.sender)
+  const win = resolveTargetWindowForSender(event.sender)
   if (!win) return
   if (win.isMinimized()) win.restore()
   win.show()
@@ -2326,20 +2461,23 @@ ipcMain.handle('window-restore', (event, opts?: { enterFullscreen?: boolean }) =
 })
 
 ipcMain.handle('window-toggle-fullscreen', (event) => {
-  const win = BrowserWindow.fromWebContents(event.sender)
+  const win = resolveTargetWindowForSender(event.sender)
   if (!win) return false
 
   const nextState = !win.isFullScreen()
   win.setFullScreen(nextState)
+  if (nextState) {
+    win.focus()
+  }
   return nextState
 })
 
 ipcMain.handle('window-is-fullscreen', (event) => {
-  return BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false
+  return resolveTargetWindowForSender(event.sender)?.isFullScreen() ?? false
 })
 
 ipcMain.handle('window-close', (event) => {
-  BrowserWindow.fromWebContents(event.sender)?.close()
+  resolveTargetWindowForSender(event.sender)?.close()
 })
 
 // PiP companion: Windows taskbar thumbnail buttons (-10s / play-pause /
@@ -2394,7 +2532,7 @@ let lastFtPipState: { videoId?: string; currentTime?: number; isPlaying?: boolea
 let lastFtPipBounds: { x?: number; y?: number; width: number; height: number } | null = null
 
 function getMainWindow(): BrowserWindow | null {
-  return BrowserWindow.getAllWindows().find((w) => w !== ftPipWindow) || null
+  return BrowserWindow.getAllWindows().find((w) => w !== ftPipWindow && !mpvPlayerManager?.isOwnedWindow(w)) || null
 }
 
 function openFtPip(payload: any): boolean {
@@ -3019,7 +3157,13 @@ const POPUP_LOADING_BAR_SCRIPT = `(() => {
   } catch {}
 })();`
 
-ipcMain.handle('open-web-popup', (event, url: string, title?: string, autoSearch?: string) => {
+ipcMain.handle('open-web-popup', (
+  event,
+  url: string,
+  title?: string,
+  autoSearch?: string,
+  mediaContext?: { title?: string; tmdbId?: number; mediaType?: 'movie' | 'series'; year?: number | string }
+) => {
   const parent = BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getAllWindows()[0]
   const popup = new BrowserWindow({
     parent,
@@ -3039,9 +3183,21 @@ ipcMain.handle('open-web-popup', (event, url: string, title?: string, autoSearch
     }
   })
 
+  const popupWcId = popup.webContents.id
+  const initialTitle = mediaContext?.title?.trim() || stripPopupWindowSiteSuffix(title)
+  const parsedYear = mediaContext?.year !== undefined ? Number(mediaContext.year) : undefined
+  popupDownloadContextMap.set(popupWcId, {
+    initialTitle,
+    tmdbId: mediaContext?.tmdbId ? Number(mediaContext.tmdbId) : undefined,
+    mediaType: mediaContext?.mediaType,
+    year: Number.isFinite(parsedYear) ? parsedYear : undefined,
+    updatedAt: Date.now()
+  })
+
   activePopupWindows.add(popup)
   popup.on('closed', () => {
     activePopupWindows.delete(popup)
+    popupDownloadContextMap.delete(popupWcId)
   })
 
   // Clean User-Agent so mediator verification and DDoS protection pages treat the popup like standard Chrome
@@ -3059,23 +3215,8 @@ ipcMain.handle('open-web-popup', (event, url: string, title?: string, autoSearch
   if (!(popupSession as any).__downloadHandlerAttached) {
     (popupSession as any).__downloadHandlerAttached = true
     popupSession.on('will-download', (_event, item, webContents) => {
-      const downloadUrl = item.getURL()
-      const fileName = item.getFilename()
-      const totalBytes = item.getTotalBytes()
-
-      // Cancel the fragile Chromium window-bound download so closing the popup doesn't abort it
-      item.cancel()
-
-      console.log(`[Popup Download] Intercepted "${fileName}", routing to MyCinema Downloads tab: ${downloadUrl}`)
-
-      handleStartHttpDownload({
-        url: downloadUrl,
-        fileName,
-        totalBytes,
-        triggeringWc: webContents
-      }).catch(err => {
-        console.error('[Popup Download] Failed to start HTTP download:', err)
-      })
+      // Cancel the fragile Chromium window-bound download inside routeSessionWillDownload so closing the popup doesn't abort it
+      routeSessionWillDownload('Popup Download', item, webContents)
     })
   }
 
@@ -3298,24 +3439,39 @@ ipcMain.handle('open-web-popup', (event, url: string, title?: string, autoSearch
     popup.webContents.executeJavaScript('if (typeof window.__mycinemaFinishLoading === "function") window.__mycinemaFinishLoading();').catch(() => {})
   })
 
+  const capturePopupContext = () => {
+    if (popup.isDestroyed()) return
+    const currentUrl = popup.webContents.getURL()
+    const currentTitle = popup.webContents.getTitle()
+    if (!shouldRecordPopupContentPage(currentUrl, currentTitle)) return
+    const prev = popupDownloadContextMap.get(popupWcId) || { updatedAt: Date.now() }
+    popupDownloadContextMap.set(popupWcId, {
+      ...prev,
+      lastContentTitle: currentTitle?.trim() || prev.lastContentTitle,
+      lastContentUrl: currentUrl || prev.lastContentUrl,
+      updatedAt: Date.now()
+    })
+  }
+
+  popup.webContents.on('did-finish-load', capturePopupContext)
+  popup.webContents.on('page-title-updated', capturePopupContext)
+
   popup.webContents.on('did-navigate-in-page', () => {
     injectAntiAd()
     updateBackButton()
+    capturePopupContext()
   })
   popup.webContents.on('did-navigate', () => {
     injectAntiAd()
     updateBackButton()
+    capturePopupContext()
   })
 
   // Prevent popup window ad hijacking on click (popunders / ad rotators)
   popup.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('magnet:')) {
       console.log('[Popup] Intercepted magnet link popup request:', url.slice(0, 80))
-      const magnetName = getMagnetDisplayName(url) || 'Torrent Download'
-      notifyDownloadAdded(magnetName, popup.webContents)
-      void handleStartTorrentDownload(url).then(() => {
-        notifyDownloadAdded(magnetName, popup.webContents)
-      })
+      handlePopupMagnetDownload(url, popup.webContents)
       return { action: 'deny' }
     }
     if (isBlockedAdUrl(url)) {
@@ -3349,11 +3505,7 @@ ipcMain.handle('open-web-popup', (event, url: string, title?: string, autoSearch
         const magnetUrl = u.searchParams.get('url')
         if (magnetUrl) {
           console.log('[Popup] Intercepted mycinema magnet action:', magnetUrl.slice(0, 80))
-          const magnetName = getMagnetDisplayName(magnetUrl) || 'Torrent Download'
-          notifyDownloadAdded(magnetName, popup.webContents)
-          void handleStartTorrentDownload(magnetUrl).then(() => {
-            notifyDownloadAdded(magnetName, popup.webContents)
-          })
+          handlePopupMagnetDownload(magnetUrl, popup.webContents)
         }
       } catch (e) {
         console.error('[Popup] Failed to process mycinema magnet action:', e)
@@ -3363,11 +3515,7 @@ ipcMain.handle('open-web-popup', (event, url: string, title?: string, autoSearch
     if (navUrl.startsWith('magnet:')) {
       event.preventDefault()
       console.log('[Popup] Intercepted navigation to magnet link:', navUrl.slice(0, 80))
-      const magnetName = getMagnetDisplayName(navUrl) || 'Torrent Download'
-      notifyDownloadAdded(magnetName, popup.webContents)
-      void handleStartTorrentDownload(navUrl).then(() => {
-        notifyDownloadAdded(magnetName, popup.webContents)
-      })
+      handlePopupMagnetDownload(navUrl, popup.webContents)
       return
     }
     if (navUrl.startsWith('mycinema-action://open-external')) {
@@ -3538,22 +3686,12 @@ ipcMain.handle('set-show-download-tray', (_event, enabled: boolean) => {
   return settings
 })
 
-ipcMain.handle('set-hardware-video-decoding', (_event, enabled: boolean) => {
-  const settings = { ...loadAppSettings(), hardwareVideoDecoding: Boolean(enabled) }
+ipcMain.handle('set-movie-player-engine', (_event, engine: 'mpv' | 'chromium') => {
+  const normalized: 'mpv' | 'chromium' = engine === 'chromium' ? 'chromium' : 'mpv'
+  const settings: AppSettings = { ...loadAppSettings(), moviePlayerEngine: normalized }
   saveAppSettings(settings)
-
-  BrowserWindow.getAllWindows().forEach(window => {
-    if (!window.isDestroyed()) {
-      window.webContents.send('app-settings-changed', settings)
-    }
-  })
-
+  broadcastToWindows('app-settings-changed', settings)
   return settings
-})
-
-ipcMain.handle('relaunch-app', () => {
-  app.relaunch()
-  app.exit(0)
 })
 
 ipcMain.handle('set-user-profile', (_event, { userName, profileImage }: { userName?: string; profileImage?: string | null }) => {
@@ -4621,6 +4759,10 @@ ipcMain.handle('get-pending-external-file', () => {
   return file;
 })
 
+ipcMain.on('get-pending-external-file-sync', (event) => {
+  event.returnValue = pendingExternalFilePath;
+})
+
 function tokenizeSubtitleName(value: string): string[] {
   return value
     .toLowerCase()
@@ -5564,10 +5706,17 @@ function broadcastProgress(id: string, torrent: any, status: string, errorMessag
     displayStatus = 'paused'
   }
 
+  const rawNameCandidate = torrent.name || (torrent as any)._myCinemaName || existing?.name || null
+  const downloadPath = (torrent as any).path || (torrent as any)._myCinemaPath || existing?.downloadPath || null
+  const archiveType =
+    (torrent as any)._myCinemaArchiveType !== undefined
+      ? (torrent as any)._myCinemaArchiveType
+      : (existing?.archiveType ?? detectArchiveType(rawNameCandidate) ?? detectArchiveType(downloadPath) ?? null)
+
   const data: any = {
     id,
-    title: (torrent as any)._myCinemaTitle || torrent.name || existing?.title || 'Download',
-    name: torrent.name || (torrent as any)._myCinemaName || existing?.name || null,
+    title: (torrent as any)._myCinemaTitle || existing?.title || torrent.name || 'Download',
+    name: rawNameCandidate,
     progress: newProgress,
     downloadSpeed: displayStatus === 'paused'
       ? '0 B/s'
@@ -5592,7 +5741,14 @@ function broadcastProgress(id: string, torrent: any, status: string, errorMessag
       ? formatBytes(torrent.downloaded) 
       : (existing?.downloaded || '0 B'),
     tmdbId: existing?.tmdbId || null,
-    downloadPath: (torrent as any).path || (torrent as any)._myCinemaPath || existing?.downloadPath || null
+    mediaType: existing?.mediaType || null,
+    archiveType,
+    downloadPath
+  }
+  if ((torrent as any)._myCinemaHasPlayableVideo !== undefined) {
+    data.hasPlayableVideo = Boolean((torrent as any)._myCinemaHasPlayableVideo)
+  } else if (existing?.hasPlayableVideo !== undefined) {
+    data.hasPlayableVideo = existing.hasPlayableVideo
   }
   if (errorMessage) data.errorMessage = errorMessage
 
@@ -5622,6 +5778,28 @@ httpDownloader.registerHttpProgressBroadcaster(broadcastProgress)
 httpDownloader.registerDownloadDirResolver(getDownloadPath)
 httpDownloader.registerHttpCompleteCallback((item) => {
   void pumpDownloadQueue()
+  const diskInfo = inspectDownloadPathArchiveState([item.savePath], isVideoFilePath)
+  const existingCached = downloadRecordsCache.get(item.id)
+  const archiveType = diskInfo.hasPlayableVideo
+    ? null
+    : (diskInfo.archiveType ?? item.archiveType ?? detectArchiveType(item.savePath) ?? null)
+
+  if (existingCached) {
+    const updated = {
+      ...existingCached,
+      archiveType,
+      hasPlayableVideo: diskInfo.hasPlayableVideo
+    }
+    downloadRecordsCache.set(item.id, updated)
+    try { db.updateDownload(updated) } catch {}
+    broadcastToWindows('torrent-progress', updated)
+  }
+
+  if (archiveType && !diskInfo.hasPlayableVideo) {
+    void extractDownloadArchiveById(item.id, 'auto')
+    return
+  }
+
   const targetDir = path.dirname(item.savePath) || getDownloadPath()
   void scanFolder(targetDir).catch(err => {
     console.error('[HttpDownloader] Post-download library scan error:', err)
@@ -5819,6 +5997,18 @@ ipcMain.handle('save-video-keywords', (_, id: number, keywords: string[]) => {
 ipcMain.handle('get-tmdb-title-logo', async (_, type: 'movie' | 'series', tmdbId: number) => {
   if (type !== 'movie' && type !== 'series') return null
   return await tmdb.fetchTmdbTitleLogo(type, tmdbId)
+})
+
+ipcMain.handle('get-tmdb-metadata', async (_, params: { videoId?: number; title: string; type: 'movie' | 'series'; year?: number | null; tmdbId?: number | null }) => {
+  if (!params || (params.type !== 'movie' && params.type !== 'series')) return null
+  if (!params.tmdbId && !params.title?.trim()) return null
+  return await tmdb.fetchTmdbMetadata(
+    params.videoId || 0,
+    params.title || '',
+    params.type,
+    params.year ?? undefined,
+    params.tmdbId ?? undefined
+  )
 })
 
 ipcMain.handle('get-tmdb-trailer', async (_, params: { tmdbId?: number | null; title: string; type: 'movie' | 'series'; year?: number | null; seasonNumber?: number | null; preferLatestSeason?: boolean }) => {
@@ -8106,11 +8296,13 @@ async function startWebTorrent(torrentId: string, magnetUrl: string, title: stri
   
   torrent._myCinemaTitle = title
   torrent._myCinemaName = displayName
+  torrent._myCinemaArchiveType = existingDownload?.archiveType ?? detectArchiveType(displayName) ?? null
   
   // Set internal name as soon as we can, even before 'ready'
   // WebTorrent often sets .name from the magnet 'dn' parameter if available
   if (torrent.name) {
     torrent._myCinemaName = torrent.name
+    torrent._myCinemaArchiveType = torrent._myCinemaArchiveType ?? detectArchiveType(torrent.name) ?? null
   }
 
   activeTorrents.set(torrentId, torrent)
@@ -8119,6 +8311,29 @@ async function startWebTorrent(torrentId: string, magnetUrl: string, title: stri
     console.log(`[Torrent] Metadata resolved: ${torrent.name} (${formatBytes(torrent.length)})`)
     console.log(`[Torrent] Peers: ${torrent.numPeers}`)
     torrent._myCinemaName = torrent.name
+
+    const torrentFileNames: string[] = Array.isArray(torrent.files)
+      ? torrent.files.map((f: any) => f?.path || f?.name || '').filter(Boolean)
+      : []
+    const hasVideoFile = torrentFileNames.some(fp => isVideoFilePath(fp))
+    const archiveFiles = torrentFileNames.filter(fp => Boolean(detectArchiveType(fp)))
+    const detectedArchive = !hasVideoFile
+      ? (detectArchiveType(archiveFiles[0]) || detectArchiveType(torrent.name) || torrent._myCinemaArchiveType || null)
+      : null
+
+    torrent._myCinemaHasPlayableVideo = hasVideoFile
+    torrent._myCinemaArchiveType = detectedArchive
+
+    if (isGenericMediaTitle(torrent._myCinemaTitle)) {
+      const candidateName = torrent.name || (archiveFiles[0] ? path.basename(archiveFiles[0]) : '')
+      if (candidateName) {
+        const parsed = parseTorrentTitle(candidateName)
+        if (parsed.cleanTitle && !isGenericMediaTitle(parsed.cleanTitle)) {
+          torrent._myCinemaTitle = parsed.cleanTitle
+        }
+      }
+    }
+
     broadcastProgress(torrentId, torrent, torrent.paused ? 'paused' : 'downloading')
   })
 
@@ -8135,15 +8350,35 @@ async function startWebTorrent(torrentId: string, magnetUrl: string, title: stri
   torrent.on('done', () => {
     pausedTorrentIds.delete(torrentId)
     clearTorrentProgressInterval(torrentId)
+    const dlFolder = torrent.path || downloadPath || getDownloadPath()
+    const diskInfo = inspectDownloadPathArchiveState([dlFolder], isVideoFilePath)
+    torrent._myCinemaHasPlayableVideo = diskInfo.hasPlayableVideo
+    torrent._myCinemaArchiveType = diskInfo.hasPlayableVideo
+      ? null
+      : (diskInfo.archiveType ?? torrent._myCinemaArchiveType ?? detectArchiveType(torrent.name) ?? null)
+
+    if (isGenericMediaTitle(torrent._myCinemaTitle)) {
+      const candidateName = diskInfo.archiveFileName || torrent.name || ''
+      if (candidateName) {
+        const parsed = parseTorrentTitle(candidateName)
+        if (parsed.cleanTitle && !isGenericMediaTitle(parsed.cleanTitle)) {
+          torrent._myCinemaTitle = parsed.cleanTitle
+        }
+      }
+    }
+
     broadcastProgress(torrentId, torrent, 'done')
-    console.log(`[Torrent] Download complete: ${title}`)
+    console.log(`[Torrent] Download complete: ${torrent._myCinemaTitle || title}`)
     // A slot just freed up — start the next queued download.
     void pumpDownloadQueue()
-    // Scan download destination to ingest media into library immediately
-    const dlFolder = torrent.path || downloadPath || getDownloadPath()
-    void scanFolder(dlFolder).catch(err => {
-      console.error('[Torrent] Post-download library scan error:', err)
-    })
+
+    const shouldAutoExtract = Boolean(torrent._myCinemaArchiveType && !diskInfo.hasPlayableVideo)
+    if (!shouldAutoExtract) {
+      // Scan download destination to ingest media into library immediately
+      void scanFolder(dlFolder).catch(err => {
+        console.error('[Torrent] Post-download library scan error:', err)
+      })
+    }
     // Remember the disk layout so an in-flight video stream can keep reading
     // after the torrent instance is destroyed below.
     if (torrent.path) {
@@ -8152,14 +8387,23 @@ async function startWebTorrent(torrentId: string, magnetUrl: string, title: stri
         files: (torrent.files || []).map((f: any) => f.path || f.name || '')
       })
     }
-    setTimeout(() => {
+    if (shouldAutoExtract) {
+      // Release file handles promptly so post-extraction cleanup can unlink the archive cleanly
       markTorrentInactive(torrentId)
       if (!torrent.destroyed) {
-        try { torrent.destroy() } catch (e) {
-          console.warn('[Torrent] Destroy already in progress:', e)
-        }
+        try { torrent.destroy() } catch {}
       }
-    }, 5000)
+      void extractDownloadArchiveById(torrentId, 'auto')
+    } else {
+      setTimeout(() => {
+        markTorrentInactive(torrentId)
+        if (!torrent.destroyed) {
+          try { torrent.destroy() } catch (e) {
+            console.warn('[Torrent] Destroy already in progress:', e)
+          }
+        }
+      }, 5000)
+    }
   })
 
   torrent.on('error', (err: Error) => {
@@ -8177,16 +8421,263 @@ async function startWebTorrent(torrentId: string, magnetUrl: string, title: stri
   return torrent
 }
 
+const activeExtractionControllers = new Map<string, AbortController>()
+const pendingExtractionIds = new Set<string>()
+let extractionQueueChain: Promise<void> = Promise.resolve()
+
+function getDownloadCandidatePaths(record: any, downloadRoot: string): string[] {
+  const candidates: string[] = []
+  if (record?.downloadPath) candidates.push(record.downloadPath)
+  if (record?.name) {
+    candidates.push(path.join(downloadRoot, record.name))
+    if (record?.id) candidates.push(path.join(downloadRoot, record.id, record.name))
+  }
+  if (record?.id) candidates.push(path.join(downloadRoot, record.id))
+  return candidates
+}
+
+function buildArchiveExtractionFolderName(record: any, archiveFileName?: string): string {
+  const parsed = parseTorrentTitle(record?.name || archiveFileName || record?.title || '', record?.title)
+  const baseTitle = (!isGenericMediaTitle(parsed.cleanTitle) ? parsed.cleanTitle : '') ||
+    (!isGenericMediaTitle(record?.title) ? record.title : '') ||
+    parsed.cleanTitle ||
+    'Extracted Media'
+
+  const seasonNum = record?.season ?? parsed.season
+  const episodeNum = record?.episode ?? parsed.episode
+  if (seasonNum != null && episodeNum != null) {
+    return `${baseTitle} S${String(seasonNum).padStart(2, '0')}E${String(episodeNum).padStart(2, '0')}`
+  }
+  if (seasonNum != null) {
+    return `${baseTitle} S${String(seasonNum).padStart(2, '0')}`
+  }
+  return baseTitle
+}
+
+function extractDownloadArchiveById(
+  id: string,
+  trigger: 'auto' | 'manual' = 'manual'
+): Promise<{
+  ok: boolean
+  code?: string
+  error?: string
+  alreadyExtracted?: boolean
+  finalPath?: string
+  requiredBytes?: number
+  freeBytes?: number
+  shortfallBytes?: number
+}> {
+  if (activeExtractionControllers.has(id) || pendingExtractionIds.has(id)) {
+    return Promise.resolve({ ok: true })
+  }
+  pendingExtractionIds.add(id)
+
+  const run = async () => {
+    const controller = new AbortController()
+    activeExtractionControllers.set(id, controller)
+    pendingExtractionIds.delete(id)
+
+    try {
+      const dbRow = db.getDownloads().find((d: any) => d.id === id)
+      const live = downloadRecordsCache.get(id)
+      const record = live ? { ...(dbRow || {}), ...live } : dbRow
+      if (!record) {
+        return { ok: false, code: 'not_found', error: 'Download record not found.' }
+      }
+
+      // Release any lingering WebTorrent instance holding file handles to the archive
+      const torrent = activeTorrents.get(id)
+      if (torrent) {
+        clearTorrentProgressInterval(id)
+        await destroyTorrentForDelete(torrent)
+        activeTorrents.delete(id)
+      }
+
+      const downloadRoot = getDownloadPath()
+      const candidates = getDownloadCandidatePaths(record, downloadRoot)
+      const diskInfo = inspectDownloadPathArchiveState(candidates, isVideoFilePath)
+
+      if (diskInfo.hasPlayableVideo) {
+        const finalized = {
+          ...record,
+          status: 'done',
+          progress: 100,
+          downloadSpeed: '0 B/s',
+          timeRemaining: '—',
+          archiveType: null,
+          clearArchiveType: true,
+          hasPlayableVideo: true,
+          extractionState: null,
+          errorMessage: null
+        }
+        downloadRecordsCache.set(id, finalized)
+        try { db.updateDownload(finalized) } catch {}
+        broadcastToWindows('torrent-progress', finalized)
+        return { ok: true, alreadyExtracted: true, finalPath: record.downloadPath }
+      }
+
+      if (!diskInfo.archiveFilePath) {
+        return { ok: false, code: 'not_found', error: 'Archive file was not found on disk.' }
+      }
+
+      const detectedFormat = diskInfo.archiveType || record.archiveType || detectArchiveType(diskInfo.archiveFilePath) || 'zip'
+      const torrentWrapperDir = path.join(downloadRoot, id)
+      const archiveParent = path.dirname(diskInfo.archiveFilePath)
+      const wrapperFolderToCleanIfEmpty =
+        path.resolve(archiveParent).toLowerCase() === path.resolve(torrentWrapperDir).toLowerCase()
+          ? torrentWrapperDir
+          : null
+
+      const emitExtractState = (patch: Record<string, any>, persist = false) => {
+        const current = downloadRecordsCache.get(id) || record
+        const next = { ...current, ...patch }
+        downloadRecordsCache.set(id, next)
+        if (persist) {
+          try { db.updateDownload(next) } catch {}
+        }
+        broadcastToWindows('torrent-progress', next)
+      }
+
+      emitExtractState({
+        status: 'extracting',
+        progress: 0,
+        downloadSpeed: 'Checking space...',
+        timeRemaining: '',
+        extractPhase: 'checking',
+        extractionState: null,
+        errorMessage: null,
+        extractionRequiredBytes: undefined,
+        extractionFreeBytes: undefined,
+        extractionShortfallBytes: undefined,
+        archiveType: detectedFormat,
+        hasPlayableVideo: false
+      }, true)
+
+      const result = await extractDownloadArchive({
+        archivePath: diskInfo.archiveFilePath,
+        destinationRoot: downloadRoot,
+        desiredFolderName: buildArchiveExtractionFolderName(record, diskInfo.archiveFileName),
+        downloadId: id,
+        isVideoFile: isVideoFilePath,
+        signal: controller.signal,
+        wrapperFolderToCleanIfEmpty,
+        onProgress: (upd) => {
+          if (controller.signal.aborted) return
+          emitExtractState({
+            status: 'extracting',
+            progress: Math.max(0, Math.min(99.5, upd.percent)),
+            downloadSpeed: upd.phase === 'verifying' ? 'Verifying video files...' : (upd.phase === 'checking' ? 'Checking space...' : `${formatBytes(upd.extractedBytes)} / ${formatBytes(upd.totalBytes)}`),
+            timeRemaining: upd.currentFile || '',
+            extractPhase: upd.phase,
+            archiveType: detectedFormat,
+            hasPlayableVideo: false
+          }, false)
+        }
+      })
+
+      if (!result.ok) {
+        if (result.code === 'aborted' || controller.signal.aborted) {
+          return { ok: false, code: 'aborted', error: result.error }
+        }
+        const extractionState = result.code === 'insufficient_space' ? 'insufficient_space' : 'failed'
+        emitExtractState({
+          status: 'done',
+          progress: 100,
+          downloadSpeed: '0 B/s',
+          timeRemaining: '—',
+          extractPhase: undefined,
+          archiveType: detectedFormat,
+          hasPlayableVideo: false,
+          extractionState,
+          errorMessage: result.error || 'Archive extraction failed.',
+          extractionRequiredBytes: result.storage?.requiredFreeBytes,
+          extractionFreeBytes: result.storage?.freeBytes,
+          extractionShortfallBytes: result.storage?.shortfallBytes
+        }, true)
+        broadcastToWindows('downloads-changed')
+        console.warn(`[Archive] ${trigger} extraction did not complete for "${record.title}": ${result.error}`)
+        return {
+          ok: false,
+          code: result.code,
+          error: result.error,
+          requiredBytes: result.storage?.requiredFreeBytes,
+          freeBytes: result.storage?.freeBytes,
+          shortfallBytes: result.storage?.shortfallBytes
+        }
+      }
+
+      const finalPath = result.finalPath || downloadRoot
+      const updatedSize = result.extractedBytes && result.extractedBytes > 0
+        ? formatBytes(result.extractedBytes)
+        : record.size
+
+      emitExtractState({
+        status: 'done',
+        progress: 100,
+        downloadSpeed: '0 B/s',
+        timeRemaining: '—',
+        size: updatedSize,
+        downloaded: updatedSize,
+        downloadPath: finalPath,
+        extractPhase: undefined,
+        extractionState: null,
+        errorMessage: null,
+        extractionRequiredBytes: undefined,
+        extractionFreeBytes: undefined,
+        extractionShortfallBytes: undefined,
+        archiveType: null,
+        clearArchiveType: true,
+        hasPlayableVideo: true
+      }, true)
+
+      try {
+        await scanFolder(finalPath)
+      } catch (scanErr) {
+        console.error('[Archive] Post-extraction library scan error:', scanErr)
+      }
+      broadcastToWindows('downloads-changed')
+      broadcastLibraryUpdated()
+      console.log(`[Archive] Extracted "${record.title}" -> "${finalPath}" (archiveDeleted=${Boolean(result.archiveDeleted)})`)
+      return { ok: true, finalPath }
+    } finally {
+      activeExtractionControllers.delete(id)
+    }
+  }
+
+  const chained = extractionQueueChain.then(run, run)
+  extractionQueueChain = chained.then(() => undefined, () => undefined)
+  return chained
+}
+
+ipcMain.handle('extract-download-archive', async (_, id: string) => {
+  return await extractDownloadArchiveById(id, 'manual')
+})
+
 async function autoResumeDownloads() {
+  cleanupStaleExtractionStagingDirs(getDownloadPath())
   const downloads = [...db.getDownloads()].sort(
     (a: any, b: any) => new Date(a.addedAt || 0).getTime() - new Date(b.addedAt || 0).getTime()
   )
   // Stale 'downloading' rows from the last session aren't actually running —
   // if left as-is they'd occupy phantom slots and deadlock the queue.
+  // Stale 'extracting' rows are restored to 'done' so the user can trigger Extract cleanly.
   // Requeue everything, then fill slots oldest-first.
   let requeued = false
   for (const dl of downloads) {
-    if (dl.status === 'downloading' || dl.status === 'connecting') {
+    if (dl.status === 'extracting') {
+      try {
+        db.updateDownload({
+          ...dl,
+          status: 'done',
+          progress: 100,
+          downloadSpeed: '0 B/s',
+          timeRemaining: '—',
+          errorMessage: null
+        })
+      } catch (e: any) {
+        console.error(`[AutoResume] Failed to recover extracting row ${dl.id}:`, e.message)
+      }
+    } else if (dl.status === 'downloading' || dl.status === 'connecting') {
       console.log(`[AutoResume] Requeueing incomplete download: ${dl.title}`)
       try {
         db.updateDownload({ ...dl, status: 'queued', downloadSpeed: '0 B/s', timeRemaining: '—' })
@@ -8227,8 +8718,15 @@ async function handleStartTorrentDownload(
 
     const torrentId = crypto.randomUUID()
     const magnetDisplayName = getMagnetDisplayName(enrichedMagnetUrl)
-    const finalTitle = title || magnetDisplayName || 'Torrent Download'
-    const displayName = name || magnetDisplayName || finalTitle
+    const displayName = name || magnetDisplayName || title || 'Torrent Download'
+    const parsedMeta = parseTorrentTitle(displayName, title)
+    const finalTitle =
+      (title && !isGenericMediaTitle(title) ? title : undefined) ||
+      (!isGenericMediaTitle(parsedMeta.cleanTitle) ? parsedMeta.cleanTitle : undefined) ||
+      magnetDisplayName ||
+      title ||
+      'Torrent Download'
+    const archiveType = detectArchiveType(displayName) || detectArchiveType(enrichedMagnetUrl) || null
     const downloadPath = path.join(getDownloadPath(), torrentId)
     
     // Broadcast notification to all active windows
@@ -8244,10 +8742,11 @@ async function handleStartTorrentDownload(
       // deadlock the queue (everything queues, nothing starts).
       status: 'queued',
       tmdbId,
-      mediaType: media?.mediaType,
-      season: media?.season,
-      episode: media?.episode,
-      downloadPath
+      mediaType: media?.mediaType || (parsedMeta.season != null || parsedMeta.episode != null ? 'series' : undefined),
+      season: media?.season ?? parsedMeta.season,
+      episode: media?.episode ?? parsedMeta.episode,
+      downloadPath,
+      archiveType
     })
 
     await startDownloadRespectingQueue(torrentId, enrichedMagnetUrl, finalTitle, 0)
@@ -8265,9 +8764,14 @@ async function handleStartTorrentDownload(
 
 async function handleStartHttpDownload(params: {
   url: string
+  urlChain?: string[]
   fileName: string
+  mimeType?: string
   totalBytes?: number
   triggeringWc?: Electron.WebContents | null
+  pageTitle?: string
+  referrer?: string
+  popupContext?: PopupMediaContext
 }): Promise<string | false> {
   try {
     const existingDownload = db.getDownloads().find((download: any) => (
@@ -8279,8 +8783,20 @@ async function handleStartHttpDownload(params: {
     }
 
     const id = crypto.randomUUID()
-    const { savePath, partPath } = httpDownloader.getDownloadDestination(params.fileName)
-    const title = params.fileName.replace(/\.[^/.]+$/, '').replace(/[._]/g, ' ')
+    const resolved = resolveHttpDownloadInfo({
+      url: params.url,
+      urlChain: params.urlChain,
+      fileName: params.fileName,
+      mimeType: params.mimeType,
+      pageTitle: params.pageTitle,
+      referrer: params.referrer,
+      popupContext: params.popupContext
+    })
+
+    const downloadRoot = getDownloadPath()
+    const uniqueFileName = ensureUniqueHttpFileName(downloadRoot, resolved.fileName, resolved.wasGenericFileName)
+    const { savePath, partPath } = httpDownloader.getDownloadDestination(uniqueFileName, downloadRoot)
+    const title = resolved.title
 
     let existingBytes = 0
     if (fs.existsSync(partPath)) {
@@ -8291,12 +8807,12 @@ async function handleStartHttpDownload(params: {
       }
     }
 
-    notifyDownloadAdded(params.fileName, params.triggeringWc)
+    notifyDownloadAdded(uniqueFileName || title, params.triggeringWc)
 
     db.addDownload({
       id,
       title,
-      name: params.fileName,
+      name: uniqueFileName,
       magnet: params.url,
       progress: params.totalBytes && params.totalBytes > 0 ? (existingBytes / params.totalBytes) * 100 : 0,
       downloadSpeed: '0 B/s',
@@ -8304,7 +8820,12 @@ async function handleStartHttpDownload(params: {
       status: 'queued',
       size: params.totalBytes ? formatBytes(params.totalBytes) : '—',
       downloaded: formatBytes(existingBytes),
-      downloadPath: savePath
+      tmdbId: resolved.tmdbId,
+      mediaType: resolved.mediaType,
+      season: resolved.season,
+      episode: resolved.episode,
+      downloadPath: savePath,
+      archiveType: resolved.archiveType || null
     })
 
     await startDownloadRespectingQueue(id, params.url, title, 0)
@@ -8544,6 +9065,18 @@ ipcMain.handle('get-active-downloads', async () => {
     const record = live ? { ...dl, ...live } : dl
 
     let fileExists = true
+    let archiveType = record.archiveType || detectArchiveType(record.name || record.downloadPath || record.magnet) || null
+    let hasPlayableVideo: boolean | undefined = typeof record.hasPlayableVideo === 'boolean' ? record.hasPlayableVideo : undefined
+    let resolvedTitle = record.title
+
+    if (record.status === 'extracting' && !activeExtractionControllers.has(record.id) && !pendingExtractionIds.has(record.id)) {
+      record.status = 'done'
+      record.progress = 100
+      record.downloadSpeed = '0 B/s'
+      record.timeRemaining = '—'
+      try { db.updateDownload(record) } catch {}
+    }
+
     if (record.status === 'done') {
       const candidates: string[] = []
       if (record.downloadPath) {
@@ -8556,19 +9089,9 @@ ipcMain.handle('get-active-downloads', async () => {
       if (record.id) {
         candidates.push(path.join(downloadRoot, record.id))
       }
-      fileExists = candidates.some(p => {
-        try {
-          if (!fs.existsSync(p)) return false
-          const stat = fs.statSync(p)
-          if (stat.isDirectory()) {
-            const files = fs.readdirSync(p)
-            return files.length > 0
-          }
-          return stat.size > 0
-        } catch {
-          return false
-        }
-      })
+
+      const diskInfo = inspectDownloadPathArchiveState(candidates, isVideoFilePath)
+      fileExists = diskInfo.exists
       if (!fileExists) {
         // Auto-remove deleted download so downloads list stays 100% clean
         try {
@@ -8577,8 +9100,44 @@ ipcMain.handle('get-active-downloads', async () => {
         } catch {}
         return null
       }
+
+      hasPlayableVideo = diskInfo.hasPlayableVideo
+      archiveType = diskInfo.hasPlayableVideo
+        ? null
+        : (diskInfo.archiveType || archiveType || null)
+
+      if (isGenericMediaTitle(resolvedTitle)) {
+        const diskParsed = diskInfo.archiveFileName ? parseTorrentTitle(diskInfo.archiveFileName) : null
+        const nameParsed = record.name ? parseTorrentTitle(record.name) : null
+        if (diskParsed && !isGenericMediaTitle(diskParsed.cleanTitle)) {
+          resolvedTitle = diskParsed.cleanTitle
+        } else if (nameParsed && !isGenericMediaTitle(nameParsed.cleanTitle)) {
+          resolvedTitle = nameParsed.cleanTitle
+        } else if (record.tmdbId) {
+          try {
+            const linkedVideo = db.findVideoByTmdbId(Number(record.tmdbId)) as any
+            const localTitle = linkedVideo?.series_name || linkedVideo?.title
+            if (localTitle && !isGenericMediaTitle(localTitle)) {
+              resolvedTitle = localTitle
+            }
+          } catch {}
+        }
+      }
+    } else if (isGenericMediaTitle(resolvedTitle) && record.name) {
+      const nameParsed = parseTorrentTitle(record.name)
+      if (nameParsed && !isGenericMediaTitle(nameParsed.cleanTitle)) {
+        resolvedTitle = nameParsed.cleanTitle
+      }
     }
-    return { ...record, fileExists }
+
+    return {
+      ...record,
+      title: resolvedTitle,
+      archiveType,
+      ...(hasPlayableVideo ? { errorMessage: null, extractionState: null } : {}),
+      ...(hasPlayableVideo !== undefined ? { hasPlayableVideo } : {}),
+      fileExists
+    }
   }).filter(Boolean)
 })
 
@@ -8652,7 +9211,7 @@ ipcMain.handle('get-playable-video-for-download', async (_, downloadId: string) 
       tmdbMeta = await fetchSharedMediaByTmdbId(dl.mediaType === 'series' ? 'series' : 'movie', dl.tmdbId)
     }
 
-    const cleanTitle = dl.name ? dl.name.replace(/\.[^/.]+$/, '').replace(/[._]/g, ' ') : dl.title
+    const cleanTitle = parseTorrentTitle(dl.name || dl.title || '', dl.title).cleanTitle
 
     return {
       id: Math.abs(Date.now()),
@@ -8712,18 +9271,10 @@ ipcMain.handle('get-detail-media-for-download', async (_, downloadId: string) =>
     }
 
     // 3. Search TMDB by clean title
-    const rawTitle = dl.name || dl.title || ''
-    const cleanTitle = rawTitle
-      .replace(/\.[^/.]+$/, '')
-      .replace(/[._]/g, ' ')
-      .replace(/\b(1080p|720p|2160p|4k|bluray|web-dl|web-rip|webrip|hdrip|x264|x265|hevc|aac|dvdrip|brrip)\b/gi, '')
-      .replace(/\b(s\d{1,2}|e\d{1,2}|season\s*\d+|episode\s*\d+)\b/gi, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-
-    const yearMatch = rawTitle.match(/\b(19\d{2}|20[0-2]\d)\b/)
-    const year = yearMatch ? yearMatch[1] : undefined
-    const isTv = /\b(s\d{1,2}|e\d{1,2}|season|episode)\b/i.test(rawTitle) || dl.mediaType === 'series'
+    const parsedForTmdb = parseTorrentTitle(dl.name || dl.title || '', dl.title)
+    const cleanTitle = !isGenericMediaTitle(parsedForTmdb.cleanTitle) ? parsedForTmdb.cleanTitle : ''
+    const year = parsedForTmdb.year
+    const isTv = Boolean(parsedForTmdb.season != null || parsedForTmdb.episode != null || dl.mediaType === 'series')
 
     if (cleanTitle) {
       const results = await tmdb.searchTMDB(cleanTitle)
@@ -9371,6 +9922,12 @@ async function hardDeletePaths(pathsToDelete: string[]) {
 // ─── IPC: Remove Download ────────────────────────────────────────────────────
 ipcMain.handle('remove-download', async (_, id: string, deleteFile: boolean = false) => {
   try {
+    const activeExtractController = activeExtractionControllers.get(id)
+    if (activeExtractController) {
+      activeExtractController.abort()
+    }
+    pendingExtractionIds.delete(id)
+
     if (httpDownloader.isHttpDownload(id)) {
       httpDownloader.cancelHttpDownload(id, deleteFile)
       downloadRecordsCache.delete(id)

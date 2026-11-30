@@ -23,6 +23,7 @@ import appLogo from './assets/mycinema-logo.png'
 import AmbientAtmosphere from './components/AmbientAtmosphere'
 import { useTheme } from './theme/ThemeContext'
 import { normalizeProfileImage, resolveProfileImageUrl } from './utils/profileImage'
+import { detectArchiveType, parseTorrentTitle } from './utils/torrentTitleParser'
 
 const getWhatsNewStorageKey = (version: string) => `mycinema_whats_new_seen_${version}`
 const SIDEBAR_EXPANDED_STORAGE_KEY = 'mycinema_sidebar_expanded'
@@ -33,6 +34,10 @@ type ActiveDownload = {
   id: string
   title?: string
   name?: string | null
+  magnet?: string
+  downloadPath?: string
+  archiveType?: string | null
+  hasPlayableVideo?: boolean
   progress?: number
   status?: 'downloading' | 'done' | 'error' | 'paused' | 'connecting' | 'pending' | string
   downloadSpeed?: string
@@ -88,7 +93,13 @@ const App: React.FC = () => {
   // release defines LATEST_RELEASE.tourId), or via ?tour=<id> preview.
   const [activeTourId, setActiveTourId] = useState<string | null>(null)
 
+  const initialExternalFile = typeof window !== 'undefined' && window.api?.getPendingExternalFileSync
+    ? window.api.getPendingExternalFileSync()
+    : null
   const [playingVideo, setPlayingVideo] = useState<Video | null>(null)
+  const [isMpvPlaying, setIsMpvPlaying] = useState<boolean>(() => Boolean(initialExternalFile))
+  const moviePlayerEngineRef = useRef<'mpv' | 'chromium'>('mpv')
+  const mpvAvailableRef = useRef(true)
   const [selectedVideo, setSelectedVideo] = useState<Video | null>(null)
   const [sharedSource, setSharedSource] = useState<any | null>(null)
   const [homeRefreshKey, setHomeRefreshKey] = useState(0)
@@ -205,9 +216,14 @@ const App: React.FC = () => {
 
 
   useEffect(() => {
-    window.api.isFullscreen().then(setIsFullscreen).catch(() => {})
+    window.api.isFullscreen().then((fs) => {
+      setIsFullscreen(fs)
+      if (!fs && launchFullscreen) {
+        window.api.toggleFullscreen().then(setIsFullscreen).catch(() => {})
+      }
+    }).catch(() => {})
     return window.api.onFullscreenChanged(setIsFullscreen)
-  }, [])
+  }, [launchFullscreen])
 
   useEffect(() => {
     const handlePopupOpened = () => setWebPopupOpen(true)
@@ -282,9 +298,32 @@ const App: React.FC = () => {
         }
       } catch { /* ignore */ }
     }
+    window.api.isMpvAvailable?.().then((avail) => {
+      mpvAvailableRef.current = Boolean(avail)
+    }).catch(() => {})
+
+    const unsubMpvClosed = window.api.onMpvPlayerClosed?.((payload) => {
+      setIsMpvPlaying(false)
+      const id = payload?.streamId || activeTempStreamRef.current
+      activeTempStreamRef.current = null
+      if (id) {
+        setTimeout(() => {
+          window.api.stopTempStream(id).catch(() => {})
+        }, 1200)
+      }
+      setHomeRefreshKey(k => k + 1)
+    })
+
+    const unsubMpvStream = window.api.onMpvStreamChanged?.((streamId) => {
+      activeTempStreamRef.current = streamId
+    })
+
     window.api.getAppSettings().then(settings => {
       setLaunchFullscreen(settings.launchFullscreen)
       setFocusTubeEnabled(settings.focusTubeEnabled !== false)
+      if (settings.moviePlayerEngine === 'chromium' || settings.moviePlayerEngine === 'mpv') {
+        moviePlayerEngineRef.current = settings.moviePlayerEngine
+      }
       if (typeof settings.showDownloadTray === 'boolean') {
         setShowDownloadTray(settings.showDownloadTray)
         try {
@@ -329,9 +368,12 @@ const App: React.FC = () => {
       syncStreamingMirrors(settings)
     }).catch(() => {})
 
-    return window.api.onAppSettingsChanged(settings => {
+    const unsubSettings = window.api.onAppSettingsChanged(settings => {
       setLaunchFullscreen(settings.launchFullscreen)
       setFocusTubeEnabled(settings.focusTubeEnabled !== false)
+      if (settings.moviePlayerEngine === 'chromium' || settings.moviePlayerEngine === 'mpv') {
+        moviePlayerEngineRef.current = settings.moviePlayerEngine
+      }
       if (typeof settings.showDownloadTray === 'boolean') {
         setShowDownloadTray(settings.showDownloadTray)
         try {
@@ -355,6 +397,12 @@ const App: React.FC = () => {
       }
       syncStreamingMirrors(settings)
     })
+
+    return () => {
+      unsubMpvClosed?.()
+      unsubMpvStream?.()
+      unsubSettings?.()
+    }
   }, [])
 
   useEffect(() => {
@@ -419,7 +467,11 @@ const App: React.FC = () => {
           currentPct === nextPct &&
           current.status === data.status &&
           current.downloadSpeed === data.downloadSpeed &&
-          current.timeRemaining === data.timeRemaining
+          current.timeRemaining === data.timeRemaining &&
+          current.title === data.title &&
+          current.name === data.name &&
+          current.archiveType === data.archiveType &&
+          current.hasPlayableVideo === data.hasPlayableVideo
         ) {
           return prev
         }
@@ -489,6 +541,7 @@ const App: React.FC = () => {
         if (cancelled || !result?.imported) return
 
         setPlayingVideo(null)
+        void window.api.closeMpvPlayer?.()
         setSelectedVideo(null)
         setActiveTab('collections')
         if (typeof result.id === 'number') {
@@ -525,27 +578,30 @@ const App: React.FC = () => {
     window.api.onUpdateDownloaded(() => setUpdateState(prev => ({ ...prev, status: 'ready' })))
 
     const playExternalFile = (filePath: string) => {
+      const fakeVideo: Video = {
+        id: -1,
+        title: filePath.split(/[\\/]/).pop() || 'Unknown Video',
+        file_path: filePath,
+        type: 'movie',
+        duration: 0,
+        isExternal: true
+      }
+      handlePlayVideo(fakeVideo)
       window.api.getVideos().then((videos: any) => {
         const existing = videos.find((v: any) => v.file_path === filePath)
         if (existing) {
-          setPlayingVideo(existing)
-        } else {
-          const fakeVideo: Video = {
-            id: -1,
-            title: filePath.split(/[\\/]/).pop() || 'Unknown Video',
-            file_path: filePath,
-            type: 'video',
-            duration: 0,
-            isExternal: true
-          }
-          setPlayingVideo(fakeVideo)
+          // If video already cataloged, keep enriched metadata
         }
-      })
+      }).catch(() => {})
     }
 
-    window.api.getPendingExternalFile().then((filePath) => {
-      if (filePath) playExternalFile(filePath)
-    })
+    if (initialExternalFile) {
+      playExternalFile(initialExternalFile)
+    } else {
+      window.api.getPendingExternalFile().then((filePath) => {
+        if (filePath) playExternalFile(filePath)
+      })
+    }
 
     const cleanupOpenExternal = window.api.onOpenExternalFile((filePath: string) => {
       playExternalFile(filePath)
@@ -558,7 +614,7 @@ const App: React.FC = () => {
 
   // ─── Download Tab Indicators ───────────────────────────────────────────────
   const dlActiveDownloads = activeDownloads.filter(
-    d => d.status === 'downloading' || d.status === 'connecting'
+    d => d.status === 'downloading' || d.status === 'connecting' || d.status === 'extracting'
   )
   const dlActiveCount = dlActiveDownloads.length
   const dlQueuedCount = activeDownloads.filter(d => d.status === 'queued').length
@@ -644,7 +700,13 @@ const App: React.FC = () => {
   ]
 
 
-  const handlePlayVideo = useCallback((video: Video) => {
+  const handlePlayVideo = useCallback(async (video: Video) => {
+    if (!video.file_path && !video.streamSourceId && !video.streamUrl) {
+      console.warn('[handlePlayVideo] Video has no playable source, showing details:', video)
+      setSelectedVideo(video)
+      return
+    }
+
     if (video.streamSourceId) {
       const previousStreamId = activeTempStreamRef.current
       // Switching to a different temp stream (e.g. next episode's magnet):
@@ -654,6 +716,34 @@ const App: React.FC = () => {
       }
       activeTempStreamRef.current = video.streamSourceId
     }
+
+    const isMpvAvail = mpvAvailableRef.current || (await window.api.isMpvAvailable?.().catch(() => false))
+    if (isMpvAvail) {
+      mpvAvailableRef.current = true
+    }
+
+    if (moviePlayerEngineRef.current === 'mpv' && isMpvAvail) {
+      setPlayingVideo(null)
+      setIsMpvPlaying(true)
+      setSelectedVideo(null)
+      setSharedSource(null)
+      try {
+        const res = await window.api.openMpvPlayer(video)
+        if (!res?.ok) {
+          console.warn('[Player] MPV failed to open, falling back to Chromium:', res?.error)
+          setIsMpvPlaying(false)
+          setPlayingVideo(video)
+        }
+      } catch (err) {
+        console.warn('[Player] openMpvPlayer error:', err)
+        setIsMpvPlaying(false)
+        setPlayingVideo(video)
+      }
+      return
+    }
+
+    setSelectedVideo(null)
+    setSharedSource(null)
     setPlayingVideo(video)
   }, [])
 
@@ -831,13 +921,18 @@ const App: React.FC = () => {
   const visibleDownloads = sortDownloadsForTray(activeDownloads.filter(download => (
     download.status === 'downloading' ||
     download.status === 'connecting' ||
+    download.status === 'extracting' ||
     download.status === 'paused' ||
     download.status === 'pending' ||
     download.status === 'error'
   ) && !dismissedDownloadTrayIds.has(download.id)))
   const trayDownload = visibleDownloads[0]
   const trayProgress = Math.max(0, Math.min(100, Math.round(Number(trayDownload?.progress || 0))))
-  const trayTitle = trayDownload ? (trayDownload.name || trayDownload.title || 'Download') : ''
+  const trayParsed = trayDownload ? parseTorrentTitle(trayDownload.name || trayDownload.title || '', trayDownload.title) : null
+  const trayTitle = trayParsed?.cleanTitle || (trayDownload ? (trayDownload.title || trayDownload.name || 'Download') : '')
+  const trayArchiveType = trayDownload
+    ? (trayDownload.archiveType || trayParsed?.archiveType || detectArchiveType(trayDownload.name || trayDownload.downloadPath || trayDownload.magnet))
+    : undefined
   const shouldShowDownloadTray = Boolean(showDownloadTray && trayDownload && activeTab !== 'download' && !playingVideo)
 
   return (
@@ -1293,7 +1388,7 @@ const App: React.FC = () => {
             <div className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
               trayDownload?.status === 'error'
                 ? 'border-red-400/25 bg-red-500/12 text-red-300'
-                : trayDownload?.status === 'paused'
+                : trayDownload?.status === 'extracting' || trayDownload?.status === 'paused'
                   ? 'border-amber-400/25 bg-amber-400/12 text-amber-200'
                   : 'border-cyan-400/25 bg-cyan-400/12 text-cyan-200'
             }`}>
@@ -1307,23 +1402,32 @@ const App: React.FC = () => {
             </div>
 
             <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-3">
-                <p className="truncate text-sm font-black text-white">
-                  {trayTitle}
-                </p>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <p className="truncate text-sm font-black text-white">
+                    {trayTitle}
+                  </p>
+                  {trayArchiveType && (
+                    <span className="shrink-0 rounded border border-amber-500/35 bg-amber-500/15 px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wider text-amber-300">
+                      {trayArchiveType}
+                    </span>
+                  )}
+                </div>
                 <span className="shrink-0 text-xs font-black text-primary">
                   {trayProgress}%
                 </span>
               </div>
               <div className="mt-1 flex items-center justify-between gap-3 text-[10px] font-bold uppercase tracking-widest text-white/38">
                 <span>
-                  {trayDownload?.status === 'paused'
-                    ? 'Paused'
-                    : trayDownload?.status === 'error'
-                      ? 'Download error'
-                      : trayDownload?.status === 'connecting'
-                        ? 'Connecting'
-                        : 'Downloading'}
+                  {trayDownload?.status === 'extracting'
+                    ? 'Extracting archive'
+                    : trayDownload?.status === 'paused'
+                      ? 'Paused'
+                      : trayDownload?.status === 'error'
+                        ? 'Download error'
+                        : trayDownload?.status === 'connecting'
+                          ? 'Connecting'
+                          : 'Downloading'}
                 </span>
                 {visibleDownloads.length > 1 && (
                   <span>{visibleDownloads.length - 1} more</span>
@@ -1334,9 +1438,11 @@ const App: React.FC = () => {
                   className={`h-full rounded-full transition-all duration-300 ${
                     trayDownload?.status === 'error'
                       ? 'bg-red-400'
-                      : trayDownload?.status === 'paused'
-                        ? 'bg-amber-300'
-                        : 'bg-gradient-to-r from-cyan-300 to-primary'
+                      : trayDownload?.status === 'extracting'
+                        ? 'bg-amber-400'
+                        : trayDownload?.status === 'paused'
+                          ? 'bg-amber-300'
+                          : 'bg-gradient-to-r from-cyan-300 to-primary'
                   }`}
                   style={{ width: `${trayProgress}%` }}
                 />
@@ -1345,6 +1451,11 @@ const App: React.FC = () => {
             </div>
           </button>
         </div>
+      )}
+
+      {/* Blackout curtain while MPV is playing or launching to eliminate any background peek */}
+      {isMpvPlaying && (
+        <div className="fixed inset-0 z-[100] bg-[#0a0a0c] pointer-events-none" />
       )}
 
       {/* Detail Screen Overlay */}
@@ -1414,7 +1525,7 @@ const App: React.FC = () => {
         />
       )}
 
-      <WindowControlsGuide launchFullscreen={launchFullscreen} playingVideo={!!playingVideo} />
+      <WindowControlsGuide launchFullscreen={launchFullscreen} playingVideo={!!playingVideo || isMpvPlaying} />
     </div>
   )
 }

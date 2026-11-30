@@ -3,7 +3,7 @@ import { FolderOpen, Trash2, Plus, HardDrive, AlertTriangle, Check, X as CloseIc
 import FocusTubeIcon from '../components/focus/FocusTubeIcon'
 import ProfilePictureModal from '../components/ProfilePictureModal'
 import { normalizeProfileImage, resolveProfileImageUrl } from '../utils/profileImage'
-import { useTheme, ACCENT_PALETTE, HALO_INTENSITY_PRESETS, ButtonAccentMode, PlayerAmbilightMode } from '../theme/ThemeContext'
+import { useTheme, ACCENT_PALETTE, HALO_INTENSITY_PRESETS, ButtonAccentMode } from '../theme/ThemeContext'
 import { ONLINE_PROGRESS_STORAGE_KEY, setOnlineProgressEnabledLocal, NOTIFY_NEW_EPISODES_KEY, setNewEpisodeNotifyLocal } from '../utils/streamResume'
 import { cleanIpcError } from '../utils/ipcError'
 
@@ -61,8 +61,6 @@ const Settings: React.FC = () => {
     activeButtonAccent,
     ftBrandLock,
     setFtBrandLock,
-    playerAmbilightMode,
-    setPlayerAmbilightMode,
     haloBreathing,
     setHaloBreathing,
     fluidAmbient,
@@ -95,6 +93,8 @@ const Settings: React.FC = () => {
   // Focus Tube. Defaults to on; the main process owns the persisted value in
   // app-settings.json and mirrors it here so the toggle can never disagree.
   const [focusTubeEnabled, setFocusTubeEnabled] = useState(true)
+  const [moviePlayerEngine, setMoviePlayerEngine] = useState<'mpv' | 'chromium'>('mpv')
+  const [mpvAvailable, setMpvAvailable] = useState(false)
   const [showDownloadTray, setShowDownloadTray] = useState(() => {
     try {
       return localStorage.getItem('mycinema_show_download_tray') !== 'false'
@@ -355,6 +355,10 @@ const Settings: React.FC = () => {
       if (typeof settings.focusTubeEnabled === 'boolean') {
         setFocusTubeEnabled(settings.focusTubeEnabled)
       }
+      if (settings.moviePlayerEngine === 'chromium' || settings.moviePlayerEngine === 'mpv') {
+        setMoviePlayerEngine(settings.moviePlayerEngine)
+      }
+      window.api.isMpvAvailable?.().then(setMpvAvailable).catch(() => {})
       if (typeof (settings as any).showDownloadTray === 'boolean') {
         setShowDownloadTray((settings as any).showDownloadTray)
         try {
@@ -609,35 +613,86 @@ const Settings: React.FC = () => {
 
         <section>
           <h3 className={sectionTitleClass}>Application</h3>
-          <div className={`${panelClass} flex items-center justify-between gap-6 p-6`}>
-            <div className="flex items-center gap-4 min-w-0">
-              <div className={iconBoxClass}>
-                <Maximize2 size={17} />
+          <div className={`${panelClass} divide-y divide-white/[0.06]`}>
+            <div className="flex items-center justify-between gap-6 p-6">
+              <div className="flex items-center gap-4 min-w-0">
+                <div className={iconBoxClass}>
+                  <Maximize2 size={17} />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-xs font-black text-white uppercase tracking-tight">Open in Fullscreen</h4>
+                  <p className="mt-0.5 text-[11px] font-medium leading-4 text-white/35">
+                    Launch MyCinema in the immersive F11-style fullscreen mode and show lightweight fullscreen controls.
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <h4 className="text-xs font-black text-white uppercase tracking-tight">Open in Fullscreen</h4>
-                <p className="mt-0.5 text-[11px] font-medium leading-4 text-white/35">
-                  Launch MyCinema in the immersive F11-style fullscreen mode and show lightweight fullscreen controls.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={launchFullscreen}
-              onClick={() => handleLaunchFullscreenChange(!launchFullscreen)}
-              className={`settings-switch relative h-6 w-11 flex-shrink-0 rounded-full border transition-all ${
-                launchFullscreen
-                  ? 'border-red-500/50 bg-red-600 shadow-lg shadow-red-950/30'
-                  : 'border-white/10 bg-white/5'
-              }`}
-            >
-              <span
-                className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow-lg transition-all ${
-                  launchFullscreen ? 'left-6' : 'left-1'
+              <button
+                type="button"
+                role="switch"
+                aria-checked={launchFullscreen}
+                onClick={() => handleLaunchFullscreenChange(!launchFullscreen)}
+                className={`settings-switch relative h-6 w-11 flex-shrink-0 rounded-full border transition-all ${
+                  launchFullscreen
+                    ? 'border-red-500/50 bg-red-600 shadow-lg shadow-red-950/30'
+                    : 'border-white/10 bg-white/5'
                 }`}
-              />
-            </button>
+              >
+                <span
+                  className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow-lg transition-all ${
+                    launchFullscreen ? 'left-6' : 'left-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-6 p-6">
+              <div className="flex items-center gap-4 min-w-0">
+                <div className={iconBoxClass}>
+                  <Film size={17} />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h4 className="text-xs font-black text-white uppercase tracking-tight">Dedicated GPU Movie Engine (MPV)</h4>
+                    <span className={`rounded-full px-2 py-0.5 text-[9px] font-black uppercase tracking-wider ${
+                      moviePlayerEngine === 'mpv' && mpvAvailable
+                        ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-400'
+                        : 'bg-white/5 border border-white/10 text-white/40'
+                    }`}>
+                      {mpvAvailable ? (moviePlayerEngine === 'mpv' ? 'Active' : 'Browser Fallback') : 'Unavailable'}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] font-medium leading-4 text-white/35">
+                    Plays movies &amp; series with hardware HEVC 10-bit (x265), DTS/EAC3 audio, and D3D11VA GPU acceleration in an isolated engine so FocusTube stays buffer-free.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={moviePlayerEngine === 'mpv'}
+                disabled={!mpvAvailable}
+                onClick={async () => {
+                  const next = moviePlayerEngine === 'mpv' ? 'chromium' : 'mpv'
+                  setMoviePlayerEngine(next)
+                  try {
+                    await window.api.setMoviePlayerEngine(next)
+                  } catch {
+                    setMoviePlayerEngine(moviePlayerEngine)
+                  }
+                }}
+                className={`settings-switch relative h-6 w-11 flex-shrink-0 rounded-full border transition-all disabled:opacity-40 ${
+                  moviePlayerEngine === 'mpv' && mpvAvailable
+                    ? 'border-red-500/50 bg-red-600 shadow-lg shadow-red-950/30'
+                    : 'border-white/10 bg-white/5'
+                }`}
+              >
+                <span
+                  className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow-lg transition-all ${
+                    moviePlayerEngine === 'mpv' && mpvAvailable ? 'left-6' : 'left-1'
+                  }`}
+                />
+              </button>
+            </div>
           </div>
         </section>
 
@@ -1238,120 +1293,6 @@ const Settings: React.FC = () => {
                         }`}
                       />
                     </button>
-                  </div>
-                </div>
-
-                {/* ═══════════════════════════════════════════════════════════ */}
-                {/* CATEGORY 3: SCREEN-SPECIFIC IMMERSION                      */}
-                {/* ═══════════════════════════════════════════════════════════ */}
-                <div className="space-y-4 pt-3 border-t border-white/5 settings-divider">
-                  <div className="flex items-center gap-2">
-                    <Film size={16} style={{ color: contrastAccentHex }} />
-                    <h4 className="text-xs font-black uppercase tracking-[0.16em] text-slate-800 dark:text-white/80">
-                      3. Screen-Specific Immersion
-                    </h4>
-                  </div>
-
-                  {/* Video Player Ambilight */}
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5">
-                        <span className="ambient-label-title text-[10px] font-black uppercase tracking-[0.18em] text-white/50">
-                          Video Player Ambilight
-                        </span>
-                        <span className="ambient-label-sub text-[10px] font-medium text-white/30">
-                          (In-Player Lighting)
-                        </span>
-                      </div>
-                      <span
-                        className="rounded-lg px-2.5 py-0.5 text-xs font-black uppercase tracking-wider"
-                        style={{
-                          backgroundColor: theme === 'light' ? `rgb(${currentAccent.rgb} / 0.12)` : `rgb(${currentAccent.rgb} / 0.15)`,
-                          color: contrastAccentHex,
-                          border: `1px solid rgb(${currentAccent.rgb} / ${theme === 'light' ? '0.35' : '0.3'})`,
-                        }}
-                      >
-                        {playerAmbilightMode === 'pause_aura'
-                          ? 'Pause Aura (Auto)'
-                          : playerAmbilightMode === 'soft_halo'
-                            ? 'Soft Theater Halo'
-                            : 'Pure Blackout'}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      {/* Pause Aura */}
-                      <button
-                        type="button"
-                        onClick={() => setPlayerAmbilightMode('pause_aura')}
-                        className={`halo-preset-btn relative flex flex-col items-start rounded-2xl p-3.5 border text-left transition-all ${
-                          playerAmbilightMode === 'pause_aura'
-                            ? 'border-white/40 bg-white/[0.08] shadow-lg'
-                            : 'border-white/5 bg-white/[0.02] hover:bg-white/[0.05]'
-                        }`}
-                        style={
-                          playerAmbilightMode === 'pause_aura'
-                            ? {
-                                borderColor: currentAccent.hex,
-                                boxShadow: `0 4px 18px rgb(${currentAccent.rgb} / 0.25)`,
-                              }
-                            : undefined
-                        }
-                      >
-                        <span className="text-xs font-black uppercase tracking-wider text-white mb-1">Pause Aura</span>
-                        <span className="preset-sub text-[10px] font-medium text-white/40">
-                          Pure black during playback; gentle ambient glow smoothly fades in when paused.
-                        </span>
-                      </button>
-
-                      {/* Soft Theater Halo */}
-                      <button
-                        type="button"
-                        onClick={() => setPlayerAmbilightMode('soft_halo')}
-                        className={`halo-preset-btn relative flex flex-col items-start rounded-2xl p-3.5 border text-left transition-all ${
-                          playerAmbilightMode === 'soft_halo'
-                            ? 'border-white/40 bg-white/[0.08] shadow-lg'
-                            : 'border-white/5 bg-white/[0.02] hover:bg-white/[0.05]'
-                        }`}
-                        style={
-                          playerAmbilightMode === 'soft_halo'
-                            ? {
-                                borderColor: currentAccent.hex,
-                                boxShadow: `0 4px 18px rgb(${currentAccent.rgb} / 0.25)`,
-                              }
-                            : undefined
-                        }
-                      >
-                        <span className="text-xs font-black uppercase tracking-wider text-white mb-1">Soft Theater Halo</span>
-                        <span className="preset-sub text-[10px] font-medium text-white/40">
-                          Continuous subtle diffused ambient glow radiating softly around video frame.
-                        </span>
-                      </button>
-
-                      {/* Pure Blackout */}
-                      <button
-                        type="button"
-                        onClick={() => setPlayerAmbilightMode('blackout')}
-                        className={`halo-preset-btn relative flex flex-col items-start rounded-2xl p-3.5 border text-left transition-all ${
-                          playerAmbilightMode === 'blackout'
-                            ? 'border-white/40 bg-white/[0.08] shadow-lg'
-                            : 'border-white/5 bg-white/[0.02] hover:bg-white/[0.05]'
-                        }`}
-                        style={
-                          playerAmbilightMode === 'blackout'
-                            ? {
-                                borderColor: currentAccent.hex,
-                                boxShadow: `0 4px 18px rgb(${currentAccent.rgb} / 0.25)`,
-                              }
-                            : undefined
-                        }
-                      >
-                        <span className="text-xs font-black uppercase tracking-wider text-white mb-1">Pure Blackout</span>
-                        <span className="preset-sub text-[10px] font-medium text-white/40">
-                          Zero backlight during playback for traditional dark-room cinema immersion.
-                        </span>
-                      </button>
-                    </div>
                   </div>
                 </div>
               </>

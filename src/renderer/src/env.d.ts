@@ -28,6 +28,7 @@ interface Api {
   preConvertSubtitle: (filePath: string, trackIndex: number, isExternal: boolean) => Promise<string | null>
   onOpenExternalFile: (callback: (filePath: string) => void) => () => void
   getPendingExternalFile: () => Promise<string | null>
+  getPendingExternalFileSync?: () => string | null
   onLibraryUpdated: (callback: () => void) => () => void
   removeAllLibraryUpdateListeners: () => void
   getFolders: () => Promise<any[]>
@@ -76,6 +77,16 @@ interface Api {
   fetchRecentlyReleased: (type: 'movie' | 'series', forceRefresh?: boolean) => Promise<any[]>
   fetchUpcoming: (type: 'movie' | 'series', forceRefresh?: boolean) => Promise<any[]>
   getTmdbTitleLogo: (type: 'movie' | 'series', tmdbId: number) => Promise<string | null>
+  getTmdbMetadata: (params: { videoId?: number; title: string; type: 'movie' | 'series'; year?: number | null; tmdbId?: number | null }) => Promise<{
+    poster_path: string | null
+    backdrop_path: string | null
+    overview: string | null
+    tagline: string | null
+    genres: string | null
+    tmdb_id: number | null
+    vote_average: number | null
+    release_year: number | null
+  } | null>
   getTmdbReleaseInfo: (id: number, type: 'movie' | 'series') => Promise<import('./types').TmdbReleaseInfo | null>
   getTmdbFranchise: (movieId: number) => Promise<import('./types').TmdbFranchise | null>
   getTmdbKeywords: (id: number, type: 'movie' | 'series') => Promise<string[]>
@@ -148,6 +159,16 @@ interface Api {
   getActiveDownloads: () => Promise<any[]>
   getPlayableVideoForDownload?: (downloadId: string) => Promise<any | null>
   getDetailMediaForDownload?: (downloadId: string) => Promise<any | null>
+  extractDownloadArchive?: (downloadId: string) => Promise<{
+    ok: boolean
+    code?: string
+    error?: string
+    alreadyExtracted?: boolean
+    finalPath?: string
+    requiredBytes?: number
+    freeBytes?: number
+    shortfallBytes?: number
+  }>
   prepareTorrentStream: (id: string) => Promise<{ url?: string; fileName?: string; size?: number; error?: string }>
   startTempStream: (magnetUrl: string, title?: string, options?: { fileIndex?: number; season?: number; episode?: number }) => Promise<{ url?: string; fileName?: string; size?: number; streamId?: string; parsedSeason?: number | null; parsedEpisode?: number | null; error?: string }>
   stopTempStream: (id: string) => Promise<boolean>
@@ -205,7 +226,12 @@ interface Api {
   setPipThumbar: (payload: { isPlaying: boolean; icons: { play: string; pause: string; back: string; fwd: string } }) => Promise<void>
   clearPipThumbar: () => Promise<void>
   onThumbarCommand: (callback: (command: string) => void) => () => void
-  openWebPopup: (url: string, title?: string, autoSearch?: string) => Promise<boolean>
+  openWebPopup: (
+    url: string,
+    title?: string,
+    autoSearch?: string,
+    mediaContext?: { title?: string; tmdbId?: number; mediaType?: 'movie' | 'series'; year?: number | string }
+  ) => Promise<boolean>
   openExternalUrl: (url: string) => Promise<boolean>
   openExternal: (url: string) => Promise<boolean>
   getDownloadSites: () => Promise<Array<{
@@ -241,15 +267,14 @@ interface Api {
   isFullscreen: () => Promise<boolean>
   closeWindow: () => Promise<void>
   onFullscreenChanged: (callback: (isFullscreen: boolean) => void) => () => void
-  getAppSettings: () => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; hardwareVideoDecoding?: boolean; showDownloadTray?: boolean; downloadPath?: string; userName?: string; profileImage?: string | null }>
+  getAppSettings: () => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; moviePlayerEngine?: 'mpv' | 'chromium'; showDownloadTray?: boolean; downloadPath?: string; userName?: string; profileImage?: string | null }>
   setUserProfile: (profile: { userName?: string; profileImage?: string | null }) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; showDownloadTray?: boolean; downloadPath?: string; userName?: string; profileImage?: string | null }>
   setLaunchFullscreen: (launchFullscreen: boolean) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; showDownloadTray?: boolean; downloadPath?: string }>
   setRememberOnlineProgress: (enabled: boolean) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; showDownloadTray?: boolean; downloadPath?: string }>
   setNotifyNewEpisodes: (enabled: boolean) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; showDownloadTray?: boolean; downloadPath?: string }>
-  setFocusTubeEnabled: (enabled: boolean) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; hardwareVideoDecoding?: boolean; showDownloadTray?: boolean; downloadPath?: string }>
-  setHardwareVideoDecoding: (enabled: boolean) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; hardwareVideoDecoding?: boolean; showDownloadTray?: boolean; downloadPath?: string }>
-  relaunchApp: () => Promise<void>
-  setShowDownloadTray: (enabled: boolean) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; hardwareVideoDecoding?: boolean; showDownloadTray?: boolean; downloadPath?: string }>
+  setFocusTubeEnabled: (enabled: boolean) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; showDownloadTray?: boolean; downloadPath?: string }>
+  setMoviePlayerEngine: (engine: 'mpv' | 'chromium') => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; moviePlayerEngine?: 'mpv' | 'chromium'; showDownloadTray?: boolean; downloadPath?: string }>
+  setShowDownloadTray: (enabled: boolean) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; showDownloadTray?: boolean; downloadPath?: string }>
   followSeries: (input: { tmdb_id: number; title?: string; poster_path?: string | null; backdrop_path?: string | null; overview?: string | null; season?: number | null; episode?: number | null }) => Promise<{ followed: boolean; isNew?: boolean; hasNewDrop?: boolean; dropSeason?: number; dropEpisode?: number }>
   unfollowSeries: (tmdbId: number) => Promise<{ unfollowed: boolean }>
   getFollowedSeries: () => Promise<any[]>
@@ -267,7 +292,7 @@ interface Api {
   getStreamContinueWatching: () => Promise<any[]>
   getStreamHistory: (limit?: number) => Promise<any[]>
   deleteStreamProgress: (tmdbId: number, mediaType: string, season?: number | null, episode?: number | null) => Promise<any>
-  onAppSettingsChanged: (callback: (settings: { launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; showDownloadTray?: boolean; downloadPath?: string; userName?: string; profileImage?: string | null }) => void) => () => void
+  onAppSettingsChanged: (callback: (settings: { launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; moviePlayerEngine?: 'mpv' | 'chromium'; showDownloadTray?: boolean; downloadPath?: string; userName?: string; profileImage?: string | null }) => void) => () => void
   getTmdbReleaseInfo: (id: number, type: 'movie' | 'series') => Promise<import('./types').TmdbReleaseInfo | null>
 
   // ─── Focus Tube ────────────────────────────────────────────────────────────
@@ -346,6 +371,21 @@ interface Api {
   onFtPipInit: (callback: (payload: any) => void) => () => void
   onFtPipSync: (callback: (state: any) => void) => () => void
   onFtPipClosed: (callback: (state: any) => void) => () => void
+  isMpvAvailable: () => Promise<boolean>
+  openMpvPlayer: (video: any) => Promise<{ ok: boolean; error?: string }>
+  closeMpvPlayer: (payload?: { streamId?: string | null }) => Promise<boolean>
+  getMpvInitialVideo: () => Promise<any>
+  mpvLoadFile: (filePath: string, opts?: { startSeconds?: number; paused?: boolean }) => Promise<{ ok: boolean; error?: string }>
+  mpvCommand: (cmd: string, ...args: any[]) => Promise<any>
+  mpvSetMinimizedDock: (minimized: boolean) => Promise<boolean>
+  mpvSetPipMode: (enabled: boolean) => Promise<boolean>
+  mpvGetPipBounds?: () => Promise<{ x: number; y: number; width: number; height: number } | null>
+  mpvSetPipBounds?: (bounds: { x: number; y: number; width: number; height: number }, immediate?: boolean) => void
+  mpvSyncStreamId: (streamId: string | null) => Promise<boolean>
+  onMpvEvent: (callback: (event: any) => void) => () => void
+  onMpvLoadVideo: (callback: (video: any) => void) => () => void
+  onMpvPlayerClosed: (callback: (payload: { streamId?: string | null }) => void) => () => void
+  onMpvStreamChanged: (callback: (streamId: string | null) => void) => () => void
 
 }
 

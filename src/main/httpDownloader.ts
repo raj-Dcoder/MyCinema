@@ -5,6 +5,8 @@ import https from 'https'
 import http from 'http'
 import { app } from 'electron'
 import * as db from './db'
+import { ArchiveFormat, detectArchiveType, isGenericMediaTitle, parseTorrentTitle } from '../shared/downloadTitleParser'
+import { parseContentDispositionFilename } from './downloadMetadata'
 
 export interface HttpDownloadItem {
   id: string
@@ -24,6 +26,7 @@ export interface HttpDownloadItem {
   fileStream?: fs.WriteStream
   errorMessage?: string
   tmdbId?: number
+  archiveType?: ArchiveFormat | null
   progressTimer?: NodeJS.Timeout
 }
 
@@ -194,11 +197,14 @@ export async function startHttpDownload(params: {
   title?: string
   totalBytes?: number
   tmdbId?: number
+  archiveType?: ArchiveFormat | null
   id?: string
 }): Promise<string> {
   const id = params.id || crypto.randomUUID()
   const { savePath, partPath } = getDownloadDestination(params.fileName)
-  const title = params.title || params.fileName.replace(/\.[^/.]+$/, '').replace(/[._]/g, ' ')
+  const parsedFromFile = parseTorrentTitle(params.fileName, params.title)
+  const title = params.title || (!isGenericMediaTitle(parsedFromFile.cleanTitle) ? parsedFromFile.cleanTitle : params.fileName.replace(/\.[^/.]+$/, '').replace(/[._]/g, ' '))
+  const archiveType = params.archiveType ?? detectArchiveType(params.fileName) ?? detectArchiveType(params.url) ?? null
 
   // Check if partially downloaded
   let existingBytes = 0
@@ -224,7 +230,8 @@ export async function startHttpDownload(params: {
     timeRemaining: 0,
     lastBytes: existingBytes,
     lastTime: Date.now(),
-    tmdbId: params.tmdbId
+    tmdbId: params.tmdbId,
+    archiveType
   }
 
   activeHttpDownloads.set(id, item)
@@ -242,7 +249,8 @@ export async function startHttpDownload(params: {
     size: params.totalBytes ? formatBytes(params.totalBytes) : '—',
     downloaded: formatBytes(existingBytes),
     tmdbId: params.tmdbId,
-    downloadPath: savePath
+    downloadPath: savePath,
+    archiveType
   })
 
   // Broadcast initial status
@@ -325,6 +333,52 @@ async function runDownloadStream(item: HttpDownloadItem, redirectCount = 0): Pro
           } else {
             item.totalBytes = parsedLen
           }
+        }
+      }
+
+      // Inspect response headers for archive MIME type or clearer Content-Disposition filename
+      const rawContentType = Array.isArray(res.headers['content-type'])
+        ? res.headers['content-type'][0]
+        : res.headers['content-type']
+      const rawContentDisp = Array.isArray(res.headers['content-disposition'])
+        ? res.headers['content-disposition'][0]
+        : res.headers['content-disposition']
+      const cdFileName = parseContentDispositionFilename(rawContentDisp)
+      const detectedHeaderArchive =
+        detectArchiveType(cdFileName, rawContentType) ||
+        detectArchiveType(item.fileName, rawContentType) ||
+        detectArchiveType(item.url, rawContentType)
+
+      if (detectedHeaderArchive && !item.archiveType) {
+        item.archiveType = detectedHeaderArchive
+      }
+
+      // If server returned a fresh Content-Disposition filename or archive MIME on an extensionless file before any bytes are written
+      if (item.downloadedBytes === 0 && !fs.existsSync(item.partPath)) {
+        const curParsed = parseTorrentTitle(item.fileName, item.title)
+        const cdParsed = cdFileName ? parseTorrentTitle(cdFileName) : null
+        let updatedName = item.fileName
+
+        if (
+          cdFileName &&
+          cdParsed &&
+          !isGenericMediaTitle(cdParsed.cleanTitle) &&
+          (isGenericMediaTitle(curParsed.cleanTitle) || !path.extname(item.fileName))
+        ) {
+          updatedName = cdFileName
+          if (isGenericMediaTitle(item.title)) {
+            item.title = cdParsed.cleanTitle
+          }
+        } else if (item.archiveType && !path.extname(updatedName)) {
+          updatedName = `${updatedName}.${item.archiveType}`
+        }
+
+        if (updatedName !== item.fileName) {
+          const explicitRoot = path.dirname(item.savePath)
+          const nextDest = getDownloadDestination(updatedName, explicitRoot)
+          item.fileName = updatedName
+          item.savePath = nextDest.savePath
+          item.partPath = nextDest.partPath
         }
       }
 
@@ -489,7 +543,9 @@ function notifyProgress(item: HttpDownloadItem, status: string, errorMessage?: s
       name: item.fileName,
       path: item.savePath,
       _myCinemaTitle: item.title,
-      _myCinemaName: item.fileName
+      _myCinemaName: item.fileName,
+      _myCinemaPath: item.savePath,
+      _myCinemaArchiveType: item.archiveType ?? detectArchiveType(item.fileName) ?? null
     },
     status,
     errorMessage
@@ -576,7 +632,8 @@ export async function resumeHttpDownload(id: string): Promise<boolean> {
       timeRemaining: 0,
       lastBytes: existingBytes,
       lastTime: Date.now(),
-      tmdbId: row.tmdbId ?? row.tmdb_id
+      tmdbId: row.tmdbId ?? row.tmdb_id,
+      archiveType: row.archiveType ?? row.archive_type ?? detectArchiveType(row.name || savePath) ?? detectArchiveType(row.magnet) ?? null
     }
     activeHttpDownloads.set(id, item)
   }

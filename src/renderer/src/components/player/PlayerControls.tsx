@@ -5,7 +5,7 @@ import { AudioBoostProfile, AudioBoostIntensity, AUDIO_BOOST_PROFILES, AUDIO_BOO
 import {
   SkipForward as SkipNext, Loader2, Rewind, Pause, Play, FastForward, Volume2, ListVideo, FolderOpen,
   Users, Info, Crop, RectangleHorizontal, Monitor, Sparkles, Zap, Wand2, PictureInPicture2,
-  Minimize, Maximize, Clock, Activity, Magnet
+  Minimize, Maximize, Clock, Activity, Magnet, Sun
 } from 'lucide-react'
 
 export interface PlayerControlsProps {
@@ -38,6 +38,7 @@ export interface PlayerControlsProps {
   audioBoostIntensity: AudioBoostIntensity
   qualitySharpnessEnabled: boolean
   qualityVibranceEnabled: boolean
+  ambientModeEnabled: boolean
   autoSkipIntroOutroEnabled: boolean
   playbackRate: number
   isPiPActive: boolean
@@ -75,6 +76,7 @@ export interface PlayerControlsProps {
   setAudioBoostIntensity: (intensity: AudioBoostIntensity) => void
   setQualitySharpnessEnabled: (enabled: boolean) => void
   setQualityVibranceEnabled: (enabled: boolean) => void
+  setAmbientModeEnabled: (enabled: boolean) => void
   toggleAutoSkipIntroOutro: () => void
   changeSpeed: (rate: number) => void
   togglePictureInPicture: () => void
@@ -125,6 +127,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
   audioBoostIntensity,
   qualitySharpnessEnabled,
   qualityVibranceEnabled,
+  ambientModeEnabled,
   autoSkipIntroOutroEnabled,
   playbackRate,
   isPiPActive,
@@ -159,6 +162,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
   setAudioBoostIntensity,
   setQualitySharpnessEnabled,
   setQualityVibranceEnabled,
+  setAmbientModeEnabled,
   toggleAutoSkipIntroOutro,
   changeSpeed,
   togglePictureInPicture,
@@ -371,15 +375,13 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
           </button>
 
           {/* Media Info */}
-          {!isTorrentStream && (
-            <button
-              onClick={(e) => { e.stopPropagation(); handleToggleInfoPanel(); }}
-              className={`transition-colors ${showInfoPanel ? 'text-primary' : 'text-white hover:text-primary'}`}
-              title="Media Info (I)"
-            >
-              <Info size={22} className="opacity-90 hover:opacity-100" />
-            </button>
-          )}
+          <button
+            onClick={(e) => { e.stopPropagation(); handleToggleInfoPanel(); }}
+            className={`transition-colors ${showInfoPanel ? 'text-primary' : 'text-white hover:text-primary'}`}
+            title="Media Info (I)"
+          >
+            <Info size={22} className="opacity-90 hover:opacity-100" />
+          </button>
 
           <button 
             onClick={(e) => { e.stopPropagation(); cycleAspectRatio(); }}
@@ -539,8 +541,8 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
                         <p className="text-[10px] opacity-50 font-medium">Resolution, FPS, Drops</p>
                       </div>
                     </div>
-                    <div className={`flex-shrink-0 w-8 h-4.5 rounded-full relative transition-colors duration-300 ${showStats ? 'bg-primary' : 'bg-white/10'}`}>
-                      <div className={`absolute top-0.75 left-0.75 w-3 h-3 rounded-full bg-white transition-transform duration-300 ${showStats ? 'translate-x-3.5' : 'translate-x-0'}`} />
+                    <div className={`flex-shrink-0 w-8 h-5 rounded-full relative transition-colors duration-300 ${showStats ? 'bg-primary' : 'bg-white/10'}`}>
+                      <div className={`absolute top-1 left-1 w-3 h-3 rounded-full bg-white transition-transform duration-300 ${showStats ? 'translate-x-3' : 'translate-x-0'}`} />
                     </div>
                   </button>
 
@@ -583,8 +585,8 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
                         <p className="text-[10px] opacity-50 font-medium">Smoother GPU motion</p>
                       </div>
                     </div>
-                    <div className={`flex-shrink-0 w-8 h-4.5 rounded-full relative transition-colors duration-300 ${fpsBoostEnabled ? 'bg-primary' : 'bg-white/10'}`}>
-                      <div className={`absolute top-0.75 left-0.75 w-3 h-3 rounded-full bg-white transition-transform duration-300 ${fpsBoostEnabled ? 'translate-x-3.5' : 'translate-x-0'}`} />
+                    <div className={`flex-shrink-0 w-8 h-5 rounded-full relative transition-colors duration-300 ${fpsBoostEnabled ? 'bg-primary' : 'bg-white/10'}`}>
+                      <div className={`absolute top-1 left-1 w-3 h-3 rounded-full bg-white transition-transform duration-300 ${fpsBoostEnabled ? 'translate-x-3' : 'translate-x-0'}`} />
                     </div>
                   </button>
 
@@ -600,8 +602,8 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
                         <p className="text-[10px] opacity-50 font-medium">Dialogue & loudness</p>
                       </div>
                     </div>
-                    <div className={`flex-shrink-0 w-8 h-4.5 rounded-full relative transition-colors duration-300 ${audioBoostEnabled ? 'bg-primary' : 'bg-white/10'}`}>
-                      <div className={`absolute top-0.75 left-0.75 w-3 h-3 rounded-full bg-white transition-transform duration-300 ${audioBoostEnabled ? 'translate-x-3.5' : 'translate-x-0'}`} />
+                    <div className={`flex-shrink-0 w-8 h-5 rounded-full relative transition-colors duration-300 ${audioBoostEnabled ? 'bg-primary' : 'bg-white/10'}`}>
+                      <div className={`absolute top-1 left-1 w-3 h-3 rounded-full bg-white transition-transform duration-300 ${audioBoostEnabled ? 'translate-x-3' : 'translate-x-0'}`} />
                     </div>
                   </button>
 
@@ -664,8 +666,8 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
                         <p className="text-[10px] opacity-50 font-medium">Crisper edges and detail</p>
                       </div>
                     </div>
-                    <div className={`flex-shrink-0 w-8 h-4.5 rounded-full relative transition-colors duration-300 ${qualitySharpnessEnabled ? 'bg-primary' : 'bg-white/10'}`}>
-                      <div className={`absolute top-0.75 left-0.75 w-3 h-3 rounded-full bg-white transition-transform duration-300 ${qualitySharpnessEnabled ? 'translate-x-3.5' : 'translate-x-0'}`} />
+                    <div className={`flex-shrink-0 w-8 h-5 rounded-full relative transition-colors duration-300 ${qualitySharpnessEnabled ? 'bg-primary' : 'bg-white/10'}`}>
+                      <div className={`absolute top-1 left-1 w-3 h-3 rounded-full bg-white transition-transform duration-300 ${qualitySharpnessEnabled ? 'translate-x-3' : 'translate-x-0'}`} />
                     </div>
                   </button>
 
@@ -685,8 +687,29 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
                         <p className="text-[10px] opacity-50 font-medium">Richer color and contrast</p>
                       </div>
                     </div>
-                    <div className={`flex-shrink-0 w-8 h-4.5 rounded-full relative transition-colors duration-300 ${qualityVibranceEnabled ? 'bg-primary' : 'bg-white/10'}`}>
-                      <div className={`absolute top-0.75 left-0.75 w-3 h-3 rounded-full bg-white transition-transform duration-300 ${qualityVibranceEnabled ? 'translate-x-3.5' : 'translate-x-0'}`} />
+                    <div className={`flex-shrink-0 w-8 h-5 rounded-full relative transition-colors duration-300 ${qualityVibranceEnabled ? 'bg-primary' : 'bg-white/10'}`}>
+                      <div className={`absolute top-1 left-1 w-3 h-3 rounded-full bg-white transition-transform duration-300 ${qualityVibranceEnabled ? 'translate-x-3' : 'translate-x-0'}`} />
+                    </div>
+                  </button>
+
+                  {/* Ambient Mode Toggle */}
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setAmbientModeEnabled(!ambientModeEnabled)
+                    }}
+                    aria-pressed={ambientModeEnabled}
+                    className={`w-full flex items-center justify-between px-3 py-3 rounded-xl transition-all duration-200 group ${ambientModeEnabled ? 'bg-primary/10 text-primary' : 'text-white/60 hover:bg-white/5 hover:text-white'}`}
+                  >
+                    <div className="flex items-center space-x-3">
+                      <Sun size={18} className={ambientModeEnabled ? "text-primary" : "text-white/30"} />
+                      <div className="text-left">
+                        <p className="text-[13px] font-bold tracking-tight">Ambient Mode</p>
+                        <p className="text-[10px] opacity-50 font-medium">Soft center theater glow</p>
+                      </div>
+                    </div>
+                    <div className={`flex-shrink-0 w-8 h-5 rounded-full relative transition-colors duration-300 ${ambientModeEnabled ? 'bg-primary' : 'bg-white/10'}`}>
+                      <div className={`absolute top-1 left-1 w-3 h-3 rounded-full bg-white transition-transform duration-300 ${ambientModeEnabled ? 'translate-x-3' : 'translate-x-0'}`} />
                     </div>
                   </button>
                 </div>

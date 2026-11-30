@@ -2,6 +2,7 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
 import FocusTubePipPlayer from './components/focus/FocusTubePipPlayer'
+import MpvPlayerOverlay from './components/MpvPlayerOverlay'
 import '@fontsource/poppins/400.css'
 import '@fontsource/poppins/400-italic.css'
 import '@fontsource/poppins/500.css'
@@ -23,6 +24,11 @@ applyEarlyTheme()
 const isFtPip = typeof window !== 'undefined' && (
   window.location.hash === '#ft-pip' ||
   window.location.search.includes('pip=focustube')
+)
+
+const isMpvPlayer = typeof window !== 'undefined' && (
+  window.location.hash === '#mpv-player' ||
+  window.location.search.includes('player=mpv')
 )
 
 class RootErrorBoundary extends React.Component<
@@ -92,6 +98,10 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
     <RootErrorBoundary>
       {isFtPip ? (
         <FocusTubePipPlayer />
+      ) : isMpvPlayer ? (
+        <ThemeProvider>
+          <MpvPlayerOverlay />
+        </ThemeProvider>
       ) : (
         <ThemeProvider>
           <App />

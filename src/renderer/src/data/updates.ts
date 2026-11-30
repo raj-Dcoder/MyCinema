@@ -56,6 +56,82 @@ export function normalizeUpdate(item: UpdateInput, defaultCategory = 'General'):
 
 export const APP_UPDATES: AppRelease[] = [
   {
+    "version": "v2.2.0",
+    "summary": "Play HDCP-protected videos without toggling video decoding modes, powered by a dedicated movie playback engine alongside automatic archive extraction, smarter download matching, and player refinements.",
+    "updates": [
+      {
+        "title": "HDCP Playback Without Decoding Toggles",
+        "description": "Play HDCP-protected content right away without toggling hardware or software video decoding—Movies & Series now run on a dedicated GPU-accelerated MPV player engine while FocusTube stays buffer-free.",
+        "category": "Playback & Video Engine"
+      },
+      {
+        "title": "Native 4K HEVC & Surround Audio Support",
+        "description": "Watch 10-bit HEVC (x265) movies and switch multi-channel audio tracks (AC3, EAC3, DTS, TrueHD) natively in the upgraded player, with a fallback toggle under Settings > Application.",
+        "category": "Playback & Video Engine"
+      },
+      {
+        "title": "Picture-in-Picture & Minimized Dock Polish",
+        "description": "MPV Picture-in-Picture saves and restores compact 16:9 corner placement cleanly, with instant external file launch and a flicker-free background transition.",
+        "category": "Playback & Video Engine"
+      },
+      {
+        "title": "In-Player Ambient Mode & Stream Media Info",
+        "description": "Toggle Ambient Mode directly from the player's Quick Settings menu, view Media Info with live TMDB details during torrent streams, and inspect decoder and codec details in Video Stats.",
+        "category": "Playback & Video Engine"
+      },
+      {
+        "title": "Compact Subtitle Scaling",
+        "description": "Improved subtitle sizing, padding, and legibility when watching in minimized or Picture-in-Picture windows.",
+        "category": "Playback & Video Engine"
+      },
+      {
+        "title": "Automatic Archive Unpacking",
+        "description": "Downloaded `.zip`, `.rar`, `.7z`, and `.tar` packages are detected automatically and extracted into clean media folders with automatic library scanning and archive cleanup.",
+        "category": "Downloads & Archive Extraction"
+      },
+      {
+        "title": "Pre-Flight Disk Space Checks",
+        "description": "Before extracting an archive, MyCinema verifies available storage, displays exact shortfall details if space is low, and offers a one-click Extract / Retry Extract option in the Downloads tab.",
+        "category": "Downloads & Archive Extraction"
+      },
+      {
+        "title": "Smarter Title & Episode Resolution",
+        "description": "Popup downloads and HTTP transfers now carry media context and inspect server headers (`Content-Disposition`) so generic filenames resolve cleanly to movie/series titles, seasons, episodes, and TMDB metadata without filename collisions.",
+        "category": "Downloads & Archive Extraction"
+      },
+      {
+        "title": "Hero Carousel Progress & Pause-on-Hover",
+        "description": "The active carousel dot now displays a smooth slide progress bar and pauses cleanly when hovering or focusing on the banner.",
+        "category": "Discovery, FocusTube & UI Polish"
+      },
+      {
+        "title": "Smart Series Play Target",
+        "description": "Clicking Play on a local series detail page automatically targets the next unwatched or in-progress episode.",
+        "category": "Discovery, FocusTube & UI Polish"
+      },
+      {
+        "title": "Faster FocusTube Thumbnails",
+        "description": "FocusTube caches working thumbnail fallbacks locally to skip repeated failed requests and eliminates redundant category refreshes during feed updates.",
+        "category": "Discovery, FocusTube & UI Polish"
+      },
+      {
+        "title": "Cross-Window Theme Sync",
+        "description": "Theme accent and ambient settings stay synchronized between the main window and the dedicated player overlay.",
+        "category": "Discovery, FocusTube & UI Polish"
+      },
+      {
+        "title": "Safe Archive Path Validation & Cleanup",
+        "description": "Archive extraction validates entry paths against directory traversal, skips unsupported encrypted entries safely, and cleans up incomplete staging folders on startup and exit.",
+        "category": "Security & Privacy"
+      },
+      {
+        "title": "Authenticated Local Stream Bridge",
+        "description": "The local media bridge used for MPV playback validates paths against approved directories and secures stream access with a per-session token.",
+        "category": "Security & Privacy"
+      }
+    ]
+  },
+  {
     "version": "v2.1.1",
     "summary": "Player fullscreen persistence on exit, streamlined Escape key navigation, and download queue series metadata refinements.",
     "updates": [

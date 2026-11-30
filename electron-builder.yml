@@ -8,6 +8,8 @@ extraResources:
     to: icon.ico
   - from: build/icon.png
     to: icon.png
+  - from: resources/mpv/mpv.exe
+    to: mpv/mpv.exe
 files:
   - out/**/*
   - package.json

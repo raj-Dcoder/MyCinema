@@ -538,6 +538,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       try {
         localStorage.setItem(ATMOSPHERIC_STUDIO_STORAGE_KEY, 'false')
+        localStorage.setItem(PLAYER_AMBILIGHT_MODE_KEY, playerAmbilightMode)
       } catch {}
 
       window.dispatchEvent(
@@ -551,7 +552,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             haloDiffusion: 100,
             haloChroma: 100,
             ftBrandLock: true,
-            playerAmbilightMode: 'blackout',
+            playerAmbilightMode,
             haloBreathing: false,
             detailAmbientShade: false,
             fluidAmbient: false,
@@ -662,6 +663,35 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const setHaloBreathing = useCallback((b: boolean) => setHaloBreathingState(b), [])
   const setDetailAmbientShade = useCallback((enabled: boolean) => setDetailAmbientShadeState(enabled), [])
   const setFluidAmbient = useCallback((enabled: boolean) => setFluidAmbientState(enabled), [])
+
+  // Keep ThemeProvider state synced across Electron windows (e.g., main window & MPV overlay)
+  useEffect(() => {
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === PLAYER_AMBILIGHT_MODE_KEY && e.newValue) {
+        if (['blackout', 'soft_halo', 'pause_aura'].includes(e.newValue)) {
+          setPlayerAmbilightModeState(e.newValue as PlayerAmbilightMode)
+        }
+      } else if (e.key === ACCENT_STORAGE_KEY && e.newValue) {
+        if (ACCENT_PALETTE.some((a) => a.id === e.newValue)) {
+          setAccentState(e.newValue as AccentKey)
+        }
+      } else if (e.key === ATMOSPHERIC_STUDIO_STORAGE_KEY && e.newValue !== null) {
+        setAtmosphericStudioEnabledState(e.newValue === 'true')
+      } else if (e.key === HALO_INTENSITY_STORAGE_KEY && e.newValue) {
+        if (HALO_INTENSITY_PRESETS.some((p) => p.id === e.newValue)) {
+          setHaloIntensityState(e.newValue as HaloIntensityKey)
+        }
+      } else if (e.key === HALO_DIFFUSION_STORAGE_KEY && e.newValue !== null) {
+        const parsed = parseInt(e.newValue, 10)
+        if (Number.isFinite(parsed)) setHaloDiffusionState(Math.max(50, Math.min(250, parsed)))
+      } else if (e.key === HALO_CHROMA_STORAGE_KEY && e.newValue !== null) {
+        const parsed = parseInt(e.newValue, 10)
+        if (Number.isFinite(parsed)) setHaloChromaState(Math.max(50, Math.min(250, parsed)))
+      }
+    }
+    window.addEventListener('storage', handleStorage)
+    return () => window.removeEventListener('storage', handleStorage)
+  }, [])
 
   const resetToDefaults = useCallback(() => {
     setAtmosphericStudioEnabledState(true)

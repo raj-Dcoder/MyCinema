@@ -274,6 +274,9 @@ export function initDb() {
   if (!dlColumnNames.includes('download_path')) {
     db.exec("ALTER TABLE downloads ADD COLUMN download_path TEXT")
   }
+  if (!dlColumnNames.includes('archive_type')) {
+    db.exec("ALTER TABLE downloads ADD COLUMN archive_type TEXT")
+  }
   // queue_order is a monotonic sequence used for true FIFO queue order.
   // added_at only has second granularity (CURRENT_TIMESTAMP), so downloads
   // started in the same second had no deterministic order — the queue came
@@ -1017,8 +1020,8 @@ export function removeFolder(folderPath: string) {
 
 export function addDownload(dl: any) {
   const stmt = db.prepare(`
-    INSERT INTO downloads (id, title, name, magnet, progress, download_speed, time_remaining, status, size, downloaded, tmdb_id, media_type, season, episode, download_path, error_message, queue_order)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO downloads (id, title, name, magnet, progress, download_speed, time_remaining, status, size, downloaded, tmdb_id, media_type, season, episode, download_path, error_message, queue_order, archive_type)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       title = excluded.title,
       name = excluded.name,
@@ -1033,10 +1036,11 @@ export function addDownload(dl: any) {
       season = excluded.season,
       episode = excluded.episode,
       download_path = excluded.download_path,
-      error_message = excluded.error_message
+      error_message = excluded.error_message,
+      archive_type = excluded.archive_type
   `)
   return stmt.run(
-    dl.id, dl.title, dl.name || null, dl.magnet, dl.progress || 0, dl.downloadSpeed || '0 B/s', dl.timeRemaining || '—', dl.status || 'pending', dl.size || '—', dl.downloaded || '0 B', dl.tmdbId || null, dl.mediaType || null, dl.season || null, dl.episode || null, dl.downloadPath || null, dl.errorMessage || null, dl.queueOrder ?? getNextDownloadQueueOrder()
+    dl.id, dl.title, dl.name || null, dl.magnet, dl.progress || 0, dl.downloadSpeed || '0 B/s', dl.timeRemaining || '—', dl.status || 'pending', dl.size || '—', dl.downloaded || '0 B', dl.tmdbId || null, dl.mediaType || null, dl.season || null, dl.episode || null, dl.downloadPath || null, dl.errorMessage || null, dl.queueOrder ?? getNextDownloadQueueOrder(), dl.archiveType || null
   )
 }
 
@@ -1053,11 +1057,37 @@ export function getNextDownloadQueueOrder(): number {
 export function updateDownload(dl: any) {
   const stmt = db.prepare(`
     UPDATE downloads
-    SET title = ?, name = ?, progress = ?, download_speed = ?, time_remaining = ?, status = ?, size = ?, downloaded = ?, tmdb_id = ?, error_message = ?
+    SET title = ?,
+        name = ?,
+        progress = ?,
+        download_speed = ?,
+        time_remaining = ?,
+        status = ?,
+        size = ?,
+        downloaded = ?,
+        tmdb_id = COALESCE(?, tmdb_id),
+        media_type = COALESCE(?, media_type),
+        download_path = COALESCE(?, download_path),
+        archive_type = CASE WHEN ? = 1 THEN NULL ELSE COALESCE(?, archive_type) END,
+        error_message = ?
     WHERE id = ?
   `)
   return stmt.run(
-    dl.title, dl.name || null, dl.progress, dl.downloadSpeed, dl.timeRemaining, dl.status, dl.size, dl.downloaded, dl.tmdbId || null, dl.errorMessage || null, dl.id
+    dl.title,
+    dl.name || null,
+    dl.progress,
+    dl.downloadSpeed,
+    dl.timeRemaining,
+    dl.status,
+    dl.size,
+    dl.downloaded,
+    dl.tmdbId ?? null,
+    dl.mediaType ?? null,
+    dl.downloadPath ?? null,
+    dl.clearArchiveType ? 1 : 0,
+    dl.archiveType ?? null,
+    dl.errorMessage || null,
+    dl.id
   )
 }
 
@@ -1078,6 +1108,7 @@ export function getDownloads() {
     season: row.season,
     episode: row.episode,
     downloadPath: row.download_path,
+    archiveType: row.archive_type || null,
     errorMessage: row.error_message,
     queueOrder: row.queue_order ?? null,
     addedAt: row.added_at

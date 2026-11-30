@@ -17,6 +17,7 @@ export interface SubtitleOverlayProps {
   subtitleStyle?: SubtitleStyle
   subtitleFontSize?: number
   subtitlePositionOffset?: number
+  compact?: boolean
 }
 
 export const SubtitleOverlay: React.FC<SubtitleOverlayProps> = ({
@@ -29,6 +30,7 @@ export const SubtitleOverlay: React.FC<SubtitleOverlayProps> = ({
   subtitleStyle = 'default',
   subtitleFontSize = 24,
   subtitlePositionOffset = 0,
+  compact = false,
 }) => {
   const subtitleDivRef = useRef<HTMLDivElement>(null)
   const activeSubtitleCueIndexRef = useRef<number>(-1)
@@ -110,18 +112,22 @@ export const SubtitleOverlay: React.FC<SubtitleOverlayProps> = ({
   }, [activeSubKey, subtitleOffsetMs, subtitleLoading])
 
   const baseBottom = parseInt(subtitleBottom, 10)
-  const adjustedBottom = `${baseBottom + subtitlePositionOffset}px`
+  const adjustedBottom = compact ? subtitleBottom : `${baseBottom + subtitlePositionOffset}px`
+  const userScale = Math.min(1.25, Math.max(0.8, subtitleFontSize / 24))
+  const resolvedFontSize = compact
+    ? `clamp(${Math.max(9, Math.round(10 * userScale))}px, ${(3.2 * userScale).toFixed(2)}cqi, ${Math.round(15 * userScale)}px)`
+    : `${subtitleFontSize}px`
 
   const styleMap: Record<SubtitleStyle, React.CSSProperties> = {
     default: {
       fontWeight: 600,
       color: 'white',
-      backgroundColor: 'rgba(0, 0, 0, 0.65)',
-      padding: '6px 22px',
-      borderRadius: '12px',
-      backdropFilter: 'blur(8px)',
+      backgroundColor: compact ? 'rgba(0, 0, 0, 0.72)' : 'rgba(0, 0, 0, 0.65)',
+      padding: compact ? '2px 8px' : '6px 22px',
+      borderRadius: compact ? '6px' : '12px',
+      backdropFilter: compact ? 'none' : 'blur(8px)',
       border: '1px solid rgba(255, 255, 255, 0.1)',
-      textShadow: '0px 2px 4px rgba(0,0,0,0.5)',
+      textShadow: compact ? '0px 1px 2px rgba(0,0,0,0.6)' : '0px 2px 4px rgba(0,0,0,0.5)',
     },
     clean: {
       fontWeight: 600,
@@ -130,15 +136,17 @@ export const SubtitleOverlay: React.FC<SubtitleOverlayProps> = ({
       padding: '0px',
       borderRadius: '0px',
       border: 'none',
-      textShadow: '0px 1px 3px rgba(0,0,0,0.6)',
+      textShadow: compact
+        ? '0px 1px 3px rgba(0,0,0,0.85), 0px 0px 2px rgba(0,0,0,0.9)'
+        : '0px 1px 3px rgba(0,0,0,0.6)',
       backdropFilter: 'none',
     },
     ott: {
-      fontWeight: 400,
+      fontWeight: compact ? 500 : 400,
       color: 'white',
-      backgroundColor: 'rgba(0, 0, 0, 0.75)',
-      padding: '2px 10px',
-      borderRadius: '4px',
+      backgroundColor: compact ? 'rgba(0, 0, 0, 0.78)' : 'rgba(0, 0, 0, 0.75)',
+      padding: compact ? '1px 6px' : '2px 10px',
+      borderRadius: compact ? '3px' : '4px',
       border: 'none',
       textShadow: 'none',
       backdropFilter: 'none',
@@ -147,10 +155,10 @@ export const SubtitleOverlay: React.FC<SubtitleOverlayProps> = ({
 
   const dynamicStyle: React.CSSProperties = {
     bottom: adjustedBottom,
-    fontSize: `${subtitleFontSize}px`,
+    fontSize: resolvedFontSize,
     textAlign: 'center',
-    maxWidth: '85%',
-    lineHeight: 1.4,
+    maxWidth: compact ? '92%' : '85%',
+    lineHeight: compact ? 1.25 : 1.4,
     whiteSpace: 'pre-line',
     display: 'none',
     ...styleMap[subtitleStyle],

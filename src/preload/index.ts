@@ -25,6 +25,7 @@ const api = {
     return () => ipcRenderer.removeListener('open-external-file', handler)
   },
   getPendingExternalFile: () => ipcRenderer.invoke('get-pending-external-file'),
+  getPendingExternalFileSync: () => ipcRenderer.sendSync('get-pending-external-file-sync'),
   onLibraryUpdated: (callback: () => void) => {
     const handler = () => callback()
     ipcRenderer.on('library-updated', handler)
@@ -47,6 +48,8 @@ const api = {
   fetchRecentlyReleased: (type: 'movie' | 'series', forceRefresh?: boolean) => ipcRenderer.invoke('fetch-recently-released', type, forceRefresh),
   fetchUpcoming: (type: 'movie' | 'series', forceRefresh?: boolean) => ipcRenderer.invoke('fetch-upcoming', type, forceRefresh),
   getTmdbTitleLogo: (type: 'movie' | 'series', tmdbId: number) => ipcRenderer.invoke('get-tmdb-title-logo', type, tmdbId),
+  getTmdbMetadata: (params: { videoId?: number; title: string; type: 'movie' | 'series'; year?: number | null; tmdbId?: number | null }) =>
+    ipcRenderer.invoke('get-tmdb-metadata', params),
   getTmdbKeywords: (id: number, type: 'movie' | 'series') => ipcRenderer.invoke('get-tmdb-keywords', id, type),
   saveVideoKeywords: (id: number, keywords: string[]) => ipcRenderer.invoke('save-video-keywords', id, keywords),
   getTmdbReleaseInfo: (id: number, type: 'movie' | 'series') => ipcRenderer.invoke('get-tmdb-release-info', id, type),
@@ -133,6 +136,8 @@ const api = {
     ipcRenderer.invoke('get-playable-video-for-download', downloadId),
   getDetailMediaForDownload: (downloadId: string) =>
     ipcRenderer.invoke('get-detail-media-for-download', downloadId),
+  extractDownloadArchive: (downloadId: string) =>
+    ipcRenderer.invoke('extract-download-archive', downloadId),
   prepareTorrentStream: (id: string) =>
     ipcRenderer.invoke('prepare-torrent-stream', id),
   startTempStream: (magnetUrl: string, title?: string, options?: { fileIndex?: number; season?: number; episode?: number }) =>
@@ -184,7 +189,12 @@ const api = {
     ipcRenderer.on('thumbar-command', handler)
     return () => ipcRenderer.removeListener('thumbar-command', handler)
   },
-  openWebPopup: (url: string, title?: string, autoSearch?: string) => ipcRenderer.invoke('open-web-popup', url, title, autoSearch),
+  openWebPopup: (
+    url: string,
+    title?: string,
+    autoSearch?: string,
+    mediaContext?: { title?: string; tmdbId?: number; mediaType?: 'movie' | 'series'; year?: number | string }
+  ) => ipcRenderer.invoke('open-web-popup', url, title, autoSearch, mediaContext),
   openExternalUrl: (url: string) => ipcRenderer.invoke('open-external-url', url),
   openExternal: (url: string) => ipcRenderer.invoke('open-external-url', url),
   getDownloadSites: () => ipcRenderer.invoke('get-download-sites'),
@@ -217,8 +227,7 @@ const api = {
   setShowDownloadTray: (enabled: boolean) => ipcRenderer.invoke('set-show-download-tray', enabled),
   setNotifyNewEpisodes: (enabled: boolean) => ipcRenderer.invoke('set-notify-new-episodes', enabled),
   setFocusTubeEnabled: (enabled: boolean) => ipcRenderer.invoke('set-focus-tube-enabled', enabled),
-  setHardwareVideoDecoding: (enabled: boolean) => ipcRenderer.invoke('set-hardware-video-decoding', enabled),
-  relaunchApp: () => ipcRenderer.invoke('relaunch-app'),
+  setMoviePlayerEngine: (engine: 'mpv' | 'chromium') => ipcRenderer.invoke('set-movie-player-engine', engine),
   followSeries: (input: { tmdb_id: number; title?: string; poster_path?: string | null; backdrop_path?: string | null; overview?: string | null; season?: number | null; episode?: number | null }) =>
     ipcRenderer.invoke('follow-series', input),
   unfollowSeries: (tmdbId: number) => ipcRenderer.invoke('unfollow-series', tmdbId),
@@ -359,6 +368,40 @@ const api = {
     const handler = (_event: any, state: any) => callback(state)
     ipcRenderer.on('ft-pip-closed', handler)
     return () => ipcRenderer.removeListener('ft-pip-closed', handler)
+  },
+  // ─── Embedded MPV Player Engine ───────────────────────────────────────────
+  isMpvAvailable: () => ipcRenderer.invoke('mpv-is-available'),
+  openMpvPlayer: (video: any) => ipcRenderer.invoke('mpv-open-player', video),
+  closeMpvPlayer: (payload?: { streamId?: string | null }) => ipcRenderer.invoke('mpv-close-player', payload),
+  getMpvInitialVideo: () => ipcRenderer.invoke('mpv-get-initial-video'),
+  mpvLoadFile: (filePath: string, opts?: { startSeconds?: number; paused?: boolean }) =>
+    ipcRenderer.invoke('mpv-load-file', filePath, opts),
+  mpvCommand: (cmd: string, ...args: any[]) => ipcRenderer.invoke('mpv-command', cmd, ...args),
+  mpvSetMinimizedDock: (minimized: boolean) => ipcRenderer.invoke('mpv-set-minimized-dock', minimized),
+  mpvSetPipMode: (enabled: boolean) => ipcRenderer.invoke('mpv-set-pip-mode', enabled),
+  mpvGetPipBounds: () => ipcRenderer.invoke('mpv-get-pip-bounds'),
+  mpvSetPipBounds: (bounds: { x: number; y: number; width: number; height: number }, immediate?: boolean) =>
+    ipcRenderer.send('mpv-set-pip-bounds', bounds, Boolean(immediate)),
+  mpvSyncStreamId: (streamId: string | null) => ipcRenderer.invoke('mpv-sync-stream-id', streamId),
+  onMpvEvent: (callback: (event: any) => void) => {
+    const handler = (_event: any, payload: any) => callback(payload)
+    ipcRenderer.on('mpv-event', handler)
+    return () => ipcRenderer.removeListener('mpv-event', handler)
+  },
+  onMpvLoadVideo: (callback: (video: any) => void) => {
+    const handler = (_event: any, video: any) => callback(video)
+    ipcRenderer.on('mpv-load-video', handler)
+    return () => ipcRenderer.removeListener('mpv-load-video', handler)
+  },
+  onMpvPlayerClosed: (callback: (payload: { streamId?: string | null }) => void) => {
+    const handler = (_event: any, payload: { streamId?: string | null }) => callback(payload)
+    ipcRenderer.on('mpv-player-closed', handler)
+    return () => ipcRenderer.removeListener('mpv-player-closed', handler)
+  },
+  onMpvStreamChanged: (callback: (streamId: string | null) => void) => {
+    const handler = (_event: any, streamId: string | null) => callback(streamId)
+    ipcRenderer.on('mpv-stream-changed', handler)
+    return () => ipcRenderer.removeListener('mpv-stream-changed', handler)
   },
   log: (message: string) => ipcRenderer.send('log-to-main', message),
 }

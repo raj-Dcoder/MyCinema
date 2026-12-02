@@ -1728,7 +1728,7 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
                 </button>
 
                 {/* Ambient-friendly Floating Tooltip */}
-                <div className="pointer-events-none absolute right-0 top-full mt-2 z-50 whitespace-nowrap rounded-xl border border-white/15 bg-[#070a0f]/95 px-3 py-1.5 text-[11px] font-bold text-white opacity-0 shadow-[0_12px_30px_rgba(0,0,0,0.85)] backdrop-blur-xl transition-opacity duration-200 group-hover:opacity-100">
+                <div className="pointer-events-none absolute right-0 top-full mt-2 z-50 whitespace-nowrap rounded-xl border border-slate-200 bg-white/95 px-3 py-1.5 text-[11px] font-bold text-slate-800 opacity-0 shadow-[0_12px_30px_rgba(15,23,42,0.18)] backdrop-blur-xl transition-opacity duration-200 group-hover:opacity-100 dark:border-white/15 dark:bg-[#070a0f]/95 dark:text-white dark:shadow-[0_12px_30px_rgba(0,0,0,0.85)]">
                   {refreshSuccess
                     ? 'Discovery up to date!'
                     : isRefreshingDiscovery
@@ -1751,7 +1751,7 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
                   isActive={isActive}
                 />
               ) : showLocalEmptyState ? (
-                <div className="hero-carousel-canvas keep-dark dark relative flex min-h-[500px] h-[64vh] max-h-[720px] flex-col items-start justify-end overflow-hidden px-8 pb-14 pt-20 md:px-14">
+                <div className="hero-carousel-canvas keep-dark dark relative flex min-h-[500px] h-[70vh] max-h-[720px] flex-col items-start justify-end overflow-hidden px-8 pb-14 pt-20 md:px-14">
                   <div className="absolute inset-0 bg-[linear-gradient(120deg,rgba(220,38,38,0.16),transparent_38%),linear-gradient(180deg,rgba(255,255,255,0.06),transparent_32%)]" />
                   <div className="hero-overlay-left absolute inset-0" />
                   <div className="relative max-w-xl space-y-4">
@@ -1779,7 +1779,7 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
                   </div>
                 </div>
               ) : (
-                <div className="flex min-h-[500px] h-[64vh] max-h-[720px] items-center justify-center bg-black/40">
+                <div className="flex min-h-[500px] h-[70vh] max-h-[720px] items-center justify-center bg-black/40">
                   <div className="text-3xl font-black uppercase italic text-white/10">Loading Library...</div>
                 </div>
               )}

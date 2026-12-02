@@ -1027,8 +1027,8 @@ export function getFeed(options: FtFeedOptions): FtVideo[] {
       EXISTS (SELECT 1 FROM ft_playlist_videos pv JOIN ft_playlists p ON p.playlist_id = pv.playlist_id WHERE pv.video_id = v.video_id)
     )`)
 
-    playlistTitleSelect = `(SELECT p.title FROM ft_playlist_videos pv JOIN ft_playlists p ON p.playlist_id = pv.playlist_id LIMIT 1) AS playlist_title,
-       (SELECT pv.playlist_id FROM ft_playlist_videos pv LIMIT 1) AS playlist_id`
+    playlistTitleSelect = `(SELECT p.title FROM ft_playlist_videos pv JOIN ft_playlists p ON p.playlist_id = pv.playlist_id WHERE pv.video_id = v.video_id LIMIT 1) AS playlist_title,
+       (SELECT pv.playlist_id FROM ft_playlist_videos pv WHERE pv.video_id = v.video_id LIMIT 1) AS playlist_id`
   }
 
   if (options.includeSavedOnly) {

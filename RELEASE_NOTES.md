@@ -1,3 +1,18 @@
+# MyCinema v2.3.0
+
+Focus Tube, browsing, and playback controls receive a round of focused refinements.
+
+### Focus Tube
+- **Correct Playlist Details**: Playlist feeds now show the title and playlist name that belong to each video.
+- **Clearer Focus Tube Styling**: The Focus Tube icon and title now follow the app's selected theme and accent color.
+- **More Reliable Playback Toggle**: Play and pause controls keep working while the YouTube player reconnects.
+
+### Browsing & Playback
+- **Smoother Featured Carousel**: Carousel navigation now resets its progress cleanly, with clearer controls and a taller Home banner.
+- **Roomier Episode Cards**: Episode lists have more space, and playback resume notices disappear sooner.
+
+***
+
 # MyCinema v2.2.0
 
 Play HDCP-protected videos without toggling video decoding modes, powered by a dedicated movie playback engine alongside automatic archive extraction, smarter download matching, and player refinements.

@@ -36,7 +36,6 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
   const [currentIndex, setCurrentIndex] = useState(0)
   const [isAutoPlaying, setIsAutoPlaying] = useState(true)
   const [isHovered, setIsHovered] = useState(false)
-  const [isFocusedWithin, setIsFocusedWithin] = useState(false)
   const [progressCycle, setProgressCycle] = useState(0)
   const [resolvedLogoPaths, setResolvedLogoPaths] = useState<Record<string, string | null>>({})
   const [failedLogoKeys, setFailedLogoKeys] = useState<Set<string>>(() => new Set())
@@ -44,7 +43,7 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
   const remainingMsRef = useRef<number>(HERO_AUTO_ADVANCE_MS)
   const startedAtRef = useRef<number | null>(null)
 
-  const isAutoPaused = !isAutoPlaying || !isActive || items.length <= 1 || isHovered || isFocusedWithin
+  const isAutoPaused = !isAutoPlaying || !isActive || items.length <= 1 || isHovered
 
   // Reset countdown cleanly when changing slide or leaving the Home view
   useEffect(() => {
@@ -147,7 +146,7 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
 
   if (items.length === 0) {
     return (
-      <div className="hero-carousel-canvas keep-dark dark relative w-full min-h-[500px] h-[64vh] max-h-[720px] overflow-hidden skeleton">
+      <div className="hero-carousel-canvas keep-dark dark relative w-full min-h-[500px] h-[70vh] max-h-[720px] overflow-hidden skeleton">
         <div className="hero-overlay-left absolute inset-0">
           <div className="absolute bottom-0 left-0 right-0 p-8 md:p-14 max-w-4xl space-y-6">
             <div className="h-16 w-3/4 max-w-sm rounded-lg bg-white/10 skeleton" />
@@ -200,28 +199,30 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
       : 'Movie'
 
   const next = () => {
-    setIsAutoPlaying(false)
+    remainingMsRef.current = HERO_AUTO_ADVANCE_MS
+    startedAtRef.current = null
+    setProgressCycle((prev) => prev + 1)
     setCurrentIndex((prev) => (prev + 1) % items.length)
   }
 
   const prev = () => {
-    setIsAutoPlaying(false)
+    remainingMsRef.current = HERO_AUTO_ADVANCE_MS
+    startedAtRef.current = null
+    setProgressCycle((prev) => prev + 1)
     setCurrentIndex((prev) => (prev - 1 + items.length) % items.length)
   }
 
   return (
     <div
-      className="hero-carousel-canvas keep-dark dark relative w-full min-h-[500px] h-[64vh] max-h-[720px] overflow-hidden group cursor-pointer"
-      onMouseEnter={() => setIsHovered(true)}
+      className="hero-carousel-canvas keep-dark dark relative w-full min-h-[500px] h-[70vh] max-h-[720px] overflow-hidden group cursor-pointer"
+      onMouseEnter={() => {
+        setIsHovered(true)
+      }}
       onMouseMove={() => {
         if (!isHovered) setIsHovered(true)
       }}
-      onMouseLeave={() => setIsHovered(false)}
-      onFocus={() => setIsFocusedWithin(true)}
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-          setIsFocusedWithin(false)
-        }
+      onMouseLeave={() => {
+        setIsHovered(false)
       }}
       onClick={() => onShowDetail(current)}
       role="button"
@@ -412,14 +413,15 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
             e.stopPropagation()
             prev()
           }}
-          className="hero-nav-btn p-3 rounded-full bg-white/10 hover:bg-white/20 text-white/60 hover:text-white transition-all border border-white/10 hover:scale-110"
+          aria-label="Previous featured title"
+          className="hero-nav-btn p-3 rounded-full bg-gradient-to-br from-white/30 via-white/10 to-black/40 hover:from-white/40 hover:via-white/15 hover:to-black/50 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] transition-all border border-white/40 ring-1 ring-inset ring-white/15 shadow-[inset_0_1px_1px_rgba(255,255,255,0.38),0_8px_24px_rgba(0,0,0,0.4)] backdrop-blur-xl backdrop-saturate-150 hover:scale-110 active:scale-95"
         >
           <ChevronLeft size={24} />
         </button>
         <div className="flex gap-2 items-center">
           {items.map((_, idx) => {
             const isActiveDot = idx === currentIndex
-            const hasProgressFill = isActiveDot && isAutoPlaying && items.length > 1
+            const hasProgressFill = isActiveDot && items.length > 1
             return (
               <button
                 key={idx}
@@ -427,15 +429,15 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
                 aria-label={`Go to slide ${idx + 1}`}
                 onClick={(e) => {
                   e.stopPropagation()
-                  setIsAutoPlaying(false)
+                  remainingMsRef.current = HERO_AUTO_ADVANCE_MS
+                  startedAtRef.current = null
+                  setProgressCycle((prev) => prev + 1)
                   setCurrentIndex(idx)
                 }}
                 className={`relative h-1.5 overflow-hidden rounded-full transition-[width,background-color,transform] duration-300 ease-out cursor-pointer ${
                   isActiveDot
-                    ? hasProgressFill
-                      ? 'w-8 bg-white/20'
-                      : 'w-8 bg-red-600'
-                    : 'hero-nav-dot w-1.5 bg-white/30 hover:bg-white/60 hover:scale-125'
+                    ? 'w-8 bg-white/35 ring-1 ring-inset ring-white/30 shadow-[inset_0_1px_1px_rgba(255,255,255,0.3)]'
+                    : 'hero-nav-dot w-1.5 bg-white/75 hover:bg-white hover:scale-125 ring-1 ring-inset ring-white/35 shadow-[0_1px_5px_rgba(0,0,0,0.7)]'
                 }`}
               >
                 {hasProgressFill && (
@@ -460,7 +462,8 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
             e.stopPropagation()
             next()
           }}
-          className="hero-nav-btn p-3 rounded-full bg-white/10 hover:bg-white/20 text-white/60 hover:text-white transition-all border border-white/10 hover:scale-110"
+          aria-label="Next featured title"
+          className="hero-nav-btn p-3 rounded-full bg-gradient-to-br from-white/30 via-white/10 to-black/40 hover:from-white/40 hover:via-white/15 hover:to-black/50 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] transition-all border border-white/40 ring-1 ring-inset ring-white/15 shadow-[inset_0_1px_1px_rgba(255,255,255,0.38),0_8px_24px_rgba(0,0,0,0.4)] backdrop-blur-xl backdrop-saturate-150 hover:scale-110 active:scale-95"
         >
           <ChevronRight size={24} />
         </button>

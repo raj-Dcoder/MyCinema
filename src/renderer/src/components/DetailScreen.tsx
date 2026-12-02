@@ -254,8 +254,7 @@ const seriesSeasonCountCache = new Map<number, number>()
 
 const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource, onClose, onPlay, onWatchlistChange, onShowDetail }) => {
   const { theme } = useTheme()
-  // Detail screen always stays in pure classic black cinema mode (#080d16) across all themes
-  const isLight = false
+  const isLight = theme === 'light'
   const isAmbientShadeActive = false
   const [episodes, setEpisodes] = useState<Video[]>([])
   const [localVersions, setLocalVersions] = useState<Video[]>([])
@@ -2569,7 +2568,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
 
                 if (displayYearOrDate) {
                   elements.push(
-                    <span key="year" className={`font-bold text-xs tracking-wide ${isLight ? 'text-slate-950' : 'text-white drop-shadow-sm'}`}>
+                    <span key="year" className="font-bold text-xs tracking-wide text-white drop-shadow-sm">
                       {displayYearOrDate}
                     </span>
                   )
@@ -2578,9 +2577,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                 if (contentRating) {
                   elements.push(
                     <span key="cert" className={`px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide ${
-                      isLight
-                        ? 'border border-slate-300 bg-slate-900/5 text-slate-800'
-                        : 'border border-white/20 bg-white/10 text-white/90 drop-shadow-sm'
+                      'border border-white/20 bg-white/10 text-white/90 drop-shadow-sm'
                     }`}>
                       {contentRating}
                     </span>
@@ -2596,7 +2593,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
 
                   if (seasonCount && seasonCount > 0) {
                     elements.push(
-                      <span key="series-info" className={`text-xs font-semibold ${isLight ? 'text-slate-700' : 'text-white/85 drop-shadow-sm'}`}>
+                      <span key="series-info" className="text-xs font-semibold text-white/85 drop-shadow-sm">
                         {seasonCount} {seasonCount === 1 ? 'Season' : 'Seasons'}
                       </span>
                     )
@@ -2604,24 +2601,24 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                     elements.push(
                       <span
                         key="series-loading"
-                        className={`inline-block h-3.5 w-16 rounded animate-pulse align-middle ${isLight ? 'bg-slate-200' : 'bg-white/10'}`}
+                        className="inline-block h-3.5 w-16 rounded animate-pulse align-middle bg-white/10"
                       />
                     )
                   } else if (video.season && video.season > 1) {
                     elements.push(
-                      <span key="series-info" className={`text-xs font-semibold ${isLight ? 'text-slate-700' : 'text-white/85 drop-shadow-sm'}`}>
+                      <span key="series-info" className="text-xs font-semibold text-white/85 drop-shadow-sm">
                         Season {video.season}
                       </span>
                     )
                   } else if (video.episode_count) {
                     elements.push(
-                      <span key="series-info" className={`text-xs font-semibold ${isLight ? 'text-slate-700' : 'text-white/85 drop-shadow-sm'}`}>
+                      <span key="series-info" className="text-xs font-semibold text-white/85 drop-shadow-sm">
                         {video.episode_count} Episodes
                       </span>
                     )
                   } else {
                     elements.push(
-                      <span key="series-info" className={`text-xs font-semibold ${isLight ? 'text-slate-700' : 'text-white/85 drop-shadow-sm'}`}>
+                      <span key="series-info" className="text-xs font-semibold text-white/85 drop-shadow-sm">
                         TV Series
                       </span>
                     )
@@ -2630,7 +2627,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                   const dur = formatDuration(video.duration)
                   if (dur) {
                     elements.push(
-                      <span key="duration" className={`text-xs font-semibold ${isLight ? 'text-slate-700' : 'text-white/85 drop-shadow-sm'}`}>
+                      <span key="duration" className="text-xs font-semibold text-white/85 drop-shadow-sm">
                         {dur}
                       </span>
                     )
@@ -2640,9 +2637,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                 if (detectedQuality) {
                   elements.push(
                     <span key="quality" className={`px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide ${
-                      isLight
-                        ? 'border border-slate-300 bg-slate-900/5 text-slate-800'
-                        : 'border border-white/20 bg-white/10 text-white/90 drop-shadow-sm'
+                      'border border-white/20 bg-white/10 text-white/90 drop-shadow-sm'
                     }`}>
                       {detectedQuality}
                     </span>
@@ -2653,7 +2648,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                   const genreList = video.genres.split(',').map(g => g.trim()).filter(Boolean).slice(0, 2)
                   if (genreList.length > 0) {
                     elements.push(
-                      <span key="genres" className={`text-xs font-medium ${isLight ? 'text-slate-600' : 'text-white/75 drop-shadow-sm'}`}>
+                      <span key="genres" className="text-xs font-medium text-white/75 drop-shadow-sm">
                         {genreList.join(' / ')}
                       </span>
                     )
@@ -2663,7 +2658,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                 return elements.map((item, idx) => (
                   <React.Fragment key={idx}>
                     {idx > 0 && (
-                      <span className={`select-none font-bold text-xs ${isLight ? 'text-slate-400' : 'text-white/30'}`}>·</span>
+                      <span className="select-none font-bold text-xs text-white/30">·</span>
                     )}
                     {item}
                   </React.Fragment>
@@ -3890,7 +3885,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                   <div className="cinema-accordion-inner">
                     <div className={`cinema-accordion-content border-t ${
                       isLight ? 'border-slate-200/80 bg-slate-50/60' : 'border-white/[0.08] bg-black/35'
-                    } p-2.5 sm:p-3 space-y-2.5 w-full min-w-[min(100%,38rem)]`}>
+                    } p-3 sm:p-4 space-y-3 w-full min-w-[min(100%,38rem)]`}>
                       {/* Season Segmented Switcher (if multi-season) */}
                       {seasons.length > 1 && (
                         <div className={`flex items-center gap-1 overflow-x-auto p-1 rounded-xl border scrollbar-none ${
@@ -3919,7 +3914,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                       )}
 
                       {/* Compact Episodes 2-Column Grid */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2 sm:gap-2.5 max-h-[380px] overflow-y-auto pr-1 scrollbar-thin">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[440px] overflow-y-auto pr-1.5 scrollbar-thin">
                         {loading || catalogLoading ? (
                           <div className="col-span-full py-10 text-center">
                             <div className="inline-block w-5 h-5 border-2 border-primary/30 border-t-primary rounded-full animate-spin mb-2" />
@@ -3970,7 +3965,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                   else if (isMissing || isDownloading) void handleOpenEpisodeSources(ep.season, ep.episode)
                                 }}
                                 disabled={isUpcoming}
-                                className={`group relative flex items-center gap-2.5 p-2 rounded-xl border text-left transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] overflow-hidden ${
+                                className={`group relative flex items-center gap-3 p-2.5 rounded-xl border text-left transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] overflow-hidden ${
                                   isCurrentEpisode
                                     ? isLight
                                       ? 'bg-red-500/[0.06] border-primary/50 ring-1 ring-primary/20 shadow-[0_2px_10px_rgba(229,9,20,0.08)]'
@@ -3993,7 +3988,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                 )}
 
                                 {/* Compact 16:9 Thumbnail */}
-                                <div className={`relative aspect-video w-20 sm:w-22 shrink-0 rounded-lg overflow-hidden shadow-sm ring-1 z-10 ${
+                                <div className={`relative aspect-video w-24 sm:w-28 shrink-0 rounded-lg overflow-hidden shadow-sm ring-1 z-10 ${
                                   isLight ? 'bg-slate-100 ring-slate-200/70' : 'bg-black/70 ring-white/10'
                                 }`}>
                                   {ep.stillPath ? (
@@ -4010,11 +4005,6 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                       {String(ep.episode).padStart(2, '0')}
                                     </div>
                                   )}
-
-                                  {/* Top-left micro EP badge */}
-                                  <span className="absolute top-1 left-1 px-1 py-0.2 rounded bg-black/80 backdrop-blur-sm text-[8px] font-black uppercase tracking-wider text-white ring-1 ring-white/15">
-                                    EP {ep.episode}
-                                  </span>
 
                                   {/* Hover Play Button Overlay */}
                                   {!isUpcoming && (
@@ -4169,7 +4159,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
             className="fixed inset-0 z-[1000] bg-black/70 backdrop-blur-sm animate-in fade-in duration-150"
             onClick={handleCloseDownloadOptions}
           />
-          <aside className="fixed inset-y-0 right-0 z-[1010] flex w-full max-w-[580px] flex-col border-l border-white/10 bg-[#0C1017] shadow-[-32px_0_80px_rgba(0,0,0,0.65)] animate-in slide-in-from-right duration-300 detail-source-drawer">
+          <aside className="fixed inset-y-0 right-0 z-[1010] flex w-full max-w-[580px] flex-col border-l border-white/10 bg-[#0C1017] shadow-[-32px_0_80px_rgba(0,0,0,0.65)] animate-in slide-in-from-right duration-300 detail-source-drawer keep-dark dark">
             <div className="relative border-b border-white/10 bg-[#0C1017] detail-source-header">
               {/* scan progress */}
               <div className="absolute inset-x-0 top-0 h-[2px] bg-white/5">

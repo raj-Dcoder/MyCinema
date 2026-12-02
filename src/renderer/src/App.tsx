@@ -689,7 +689,7 @@ const App: React.FC = () => {
     { id: 'home' as const,     label: 'Home',         icon: <HomeIcon size={20} /> },
     // Hidden entirely while the feature is off in Settings.
     ...(focusTubeEnabled
-      ? [{ id: 'focustube' as const, label: 'Focus Tube', icon: <FocusTubeIcon size={22} />, badge: 'Beta' }]
+      ? [{ id: 'focustube' as const, label: 'Focus Tube', icon: <FocusTubeIcon size={22} /> }]
       : []),
     { id: 'movies' as const,   label: 'Movies',       icon: <Film size={20} /> },
     { id: 'series' as const,   label: 'Web Series',   icon: <Tv size={20} /> },

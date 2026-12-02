@@ -2276,8 +2276,14 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
       handleBarSeek(0)
       return
     }
-    withBridge(() => cmd(stateRef.current === STATE_PLAYING ? 'pauseVideo' : 'playVideo', []))
-  }, [cmd, withBridge, pokeBottom, handleBarSeek])
+    // YouTube state can briefly be unknown while its iframe bridge is
+    // reconnecting. The last observed playback state remains more reliable
+    // than treating that gap as paused (which would send playVideo).
+    const isPlaying = stateRef.current === STATE_PLAYING ||
+      (stateRef.current === null && playerState === STATE_PLAYING)
+    const command = isPlaying ? 'pauseVideo' : 'playVideo'
+    withBridge(() => cmd(command, []))
+  }, [cmd, withBridge, pokeBottom, handleBarSeek, playerState])
 
   const handleVolume = useCallback((next: number) => {
     const clamped = Math.min(100, Math.max(0, Math.round(next)))

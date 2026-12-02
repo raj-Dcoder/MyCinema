@@ -794,8 +794,19 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
     }
   }, [activeCategoryId, loadFeed, search])
 
-  const { theme, ftBrandLock } = useTheme()
+  const { theme, ftBrandLock, atmosphericStudioEnabled, currentAccent } = useTheme()
   const isLight = theme === 'light'
+  // Keep the signature YouTube red in classic mode or when FocusTube's brand
+  // lock is enabled. When ambient colors are active and unlocked, follow the
+  // selected ambient palette instead of the independent button accent.
+  const focusTubeBrandColor = atmosphericStudioEnabled && !ftBrandLock
+    ? currentAccent.hex
+    : '#e50914'
+  const focusTubeIconColor = atmosphericStudioEnabled && !ftBrandLock
+    ? currentAccent.hex
+    : isLight
+      ? '#0f172a'
+      : '#ffffff'
 
   return (
     <div className={`space-y-5 focustube-container ${ftBrandLock ? 'ft-brand-locked' : ''}`}>
@@ -812,30 +823,21 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
           <div
             className={`flex h-10 w-10 items-center justify-center rounded-xl transition-all ${
               isLight
-                ? 'border border-red-500/20 bg-gradient-to-br from-red-500/10 via-red-50/50 to-white text-slate-900 shadow-sm shadow-red-500/10 hover:border-red-500/35 hover:shadow-md hover:shadow-red-500/15'
-                : 'border border-red-500/30 bg-gradient-to-br from-red-600/20 via-[#181016] to-[#0d0f17] text-white shadow-[0_0_20px_rgba(255,26,64,0.25)] hover:border-red-500/50'
+                ? 'border border-slate-200 bg-slate-50 shadow-sm shadow-slate-900/5 hover:border-slate-300 hover:shadow-md'
+                : 'border border-white/10 bg-white/[0.04] hover:border-white/20'
             }`}
+            style={{ color: focusTubeIconColor }}
           >
-            <FocusTubeIcon size={28} variant="wireframe" pulse />
+            <FocusTubeIcon size={26} variant="wireframe" />
           </div>
-          <div className="flex items-center gap-2">
+          <div>
             <h1
               className={`text-base font-black tracking-tight sm:text-lg ${
                 isLight ? 'text-slate-900' : 'text-white'
               }`}
             >
-              FocusTube
+              <span>Focus</span><span style={{ color: focusTubeBrandColor }}>Tube</span>
             </h1>
-            <span
-              title="Focus Tube — distraction-free subscriptions"
-              className={`rounded-md px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${
-                isLight
-                  ? 'border border-amber-500/30 bg-amber-500/10 text-amber-800'
-                  : 'border border-amber-300/20 bg-amber-400/10 text-amber-200/90'
-              }`}
-            >
-              Beta
-            </span>
           </div>
         </div>
 

@@ -109,38 +109,38 @@ const UPDATE_ICONS: Record<UpdateIconKey, { icon: React.ReactNode; tile: string 
 }
 
 export const LATEST_RELEASE: ReleaseNotes = {
-  version: '2.2.0',
-  title: 'Watch protected movies without extra toggles.',
-  highlight: 'protected movies',
+  version: '2.3.0',
+  title: 'A clearer Focus Tube.',
+  highlight: 'clearer',
   description:
-    'Protected and high-resolution videos now play smoothly right away, alongside automatic archive unpacking and cleaner downloads.',
+    'Playlist details and playback controls are more reliable, with a few refinements across browsing and playback.',
   tourId: null,
   video: null,
   updates: [
     {
+      icon: 'layers',
+      title: 'Correct playlist details',
+      description: 'See the right playlist name for each video in Focus Tube.',
+    },
+    {
       icon: 'play',
-      title: 'Play HDCP content right away',
-      description: 'Play HDCP content without toggling hardware or software video decoding.',
-    },
-    {
-      icon: 'audio',
-      title: 'Upgraded movie and audio playback',
-      description: 'Enjoy 10-bit movies and surround audio tracks, configurable under Settings.',
-    },
-    {
-      icon: 'download',
-      title: 'Automatic zipped download unpacking',
-      description: 'ZIP, RAR, and 7Z downloads unpack automatically in the Downloads tab.',
+      title: 'Steadier playback controls',
+      description: 'Play and pause keep working while the Focus Tube player reconnects.',
     },
     {
       icon: 'sparkles',
-      title: 'Cleaner download titles and details',
-      description: 'Downloads match posters automatically, with Media Info now available for streams.',
+      title: 'Refined Focus Tube styling',
+      description: 'The icon and title follow your selected theme and accent color.',
     },
     {
       icon: 'layers',
-      title: 'In-player Ambient Mode and smoother browsing',
-      description: 'Toggle Ambient Mode inside player settings and enjoy hover-paused carousel dots.',
+      title: 'Roomier episode lists',
+      description: 'Episode cards have more space on the detail screen.',
+    },
+    {
+      icon: 'fix',
+      title: 'Smoother featured carousel',
+      description: 'The Home banner is taller, with clearer navigation and reset progress.',
     },
   ],
 }

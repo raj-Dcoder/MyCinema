@@ -56,6 +56,37 @@ export function normalizeUpdate(item: UpdateInput, defaultCategory = 'General'):
 
 export const APP_UPDATES: AppRelease[] = [
   {
+    "version": "v2.3.0",
+    "summary": "Focus Tube, browsing, and playback controls receive a round of focused refinements.",
+    "updates": [
+      {
+        "title": "Correct Playlist Details",
+        "description": "Playlist feeds now show the title and playlist name that belong to each video.",
+        "category": "Focus Tube"
+      },
+      {
+        "title": "Clearer Focus Tube Styling",
+        "description": "The Focus Tube icon and title now follow the app's selected theme and accent color.",
+        "category": "Focus Tube"
+      },
+      {
+        "title": "More Reliable Playback Toggle",
+        "description": "Play and pause controls keep working while the YouTube player reconnects.",
+        "category": "Focus Tube"
+      },
+      {
+        "title": "Smoother Featured Carousel",
+        "description": "Carousel navigation now resets its progress cleanly, with clearer controls and a taller Home banner.",
+        "category": "Browsing & Playback"
+      },
+      {
+        "title": "Roomier Episode Cards",
+        "description": "Episode lists have more space, and playback resume notices disappear sooner.",
+        "category": "Browsing & Playback"
+      }
+    ]
+  },
+  {
     "version": "v2.2.0",
     "summary": "Play HDCP-protected videos without toggling video decoding modes, powered by a dedicated movie playback engine alongside automatic archive extraction, smarter download matching, and player refinements.",
     "updates": [

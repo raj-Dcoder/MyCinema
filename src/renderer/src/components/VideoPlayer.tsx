@@ -364,7 +364,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   )
   useEffect(() => {
     if (!resumeNotice) return
-    const t = setTimeout(() => setResumeNotice(null), 7000)
+    const t = setTimeout(() => setResumeNotice(null), 3000)
     return () => clearTimeout(t)
   }, [resumeNotice])
   const [subtitlePath, setSubtitlePath] = useState<string | null>(null)

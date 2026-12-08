@@ -3,7 +3,7 @@ import { FolderOpen, Trash2, Plus, HardDrive, AlertTriangle, Check, X as CloseIc
 import FocusTubeIcon from '../components/focus/FocusTubeIcon'
 import ProfilePictureModal from '../components/ProfilePictureModal'
 import { normalizeProfileImage, resolveProfileImageUrl } from '../utils/profileImage'
-import { useTheme, ACCENT_PALETTE, HALO_INTENSITY_PRESETS, ButtonAccentMode } from '../theme/ThemeContext'
+import { useTheme, ACCENT_PALETTE, HALO_INTENSITY_PRESETS, FLUID_AMBIENT_STYLES, ButtonAccentMode } from '../theme/ThemeContext'
 import { ONLINE_PROGRESS_STORAGE_KEY, setOnlineProgressEnabledLocal, NOTIFY_NEW_EPISODES_KEY, setNewEpisodeNotifyLocal } from '../utils/streamResume'
 import { cleanIpcError } from '../utils/ipcError'
 
@@ -65,6 +65,8 @@ const Settings: React.FC = () => {
     setHaloBreathing,
     fluidAmbient,
     setFluidAmbient,
+    fluidAmbientStyle,
+    setFluidAmbientStyle,
     resetToDefaults,
   } = useTheme()
   const [folders, setFolders] = useState<any[]>([])
@@ -1073,6 +1075,56 @@ const Settings: React.FC = () => {
                       />
                     </button>
                   </div>
+
+                  {/* 1.4.1 Dynamic Fluid Light Style Selector */}
+                  {fluidAmbient && (
+                    <div className="p-4 rounded-2xl border border-white/5 bg-white/[0.015]">
+                      <div className="flex items-center justify-between mb-3">
+                        <span className="text-[11px] font-black uppercase tracking-wider text-white/60">
+                          Fluid Shader Style
+                        </span>
+                        <span className="text-[10px] font-medium text-white/35">
+                          Instant live preview
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                        {FLUID_AMBIENT_STYLES.map((styleOpt) => {
+                          const isSelected = fluidAmbientStyle === styleOpt.id
+                          return (
+                            <button
+                              key={styleOpt.id}
+                              type="button"
+                              onClick={() => setFluidAmbientStyle(styleOpt.id)}
+                              className={`text-left px-3 py-2.5 rounded-xl border transition-all duration-200 ${
+                                isSelected
+                                  ? 'border-primary/60 bg-primary/15 shadow-sm'
+                                  : 'border-white/5 bg-white/[0.02] hover:bg-white/[0.05] hover:border-white/15'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span
+                                  className={`text-[11px] font-bold tracking-tight truncate ${
+                                    isSelected ? 'text-white' : 'text-white/75'
+                                  }`}
+                                >
+                                  {styleOpt.name}
+                                </span>
+                                {isSelected && (
+                                  <span
+                                    className="h-1.5 w-1.5 rounded-full flex-shrink-0"
+                                    style={{ backgroundColor: contrastAccentHex }}
+                                  />
+                                )}
+                              </div>
+                              <p className="mt-0.5 text-[10px] leading-3.5 text-white/40 truncate">
+                                {styleOpt.subtitle}
+                              </p>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {/* 1.5 Organic Breathing Pulse */}
                   <div className="flex items-center justify-between gap-6 p-4 rounded-2xl border border-white/5 bg-white/[0.02]">

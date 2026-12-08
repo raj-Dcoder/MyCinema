@@ -1,3 +1,27 @@
+# MyCinema v2.4.0
+
+In-app bug reporting from the Updates tab, seven live-preview fluid ambient shaders, end-screen trivia, multi-select quality filters, and quieter background updates.
+
+### Bug Reporting & Feedback
+- **In-App Bug Reporter**: Open **Updates > Report a Bug** anytime to describe an issue, attach up to 5 screenshots, recordings, documents, or logs (up to 8 MB combined via file picker, drag-and-drop, or Ctrl+V paste), and send it straight to the developer.
+- **New Feature Indicator**: A subtle New badge on the **Updates** tab and **Report a Bug** button highlights where you can report bugs until you open it.
+
+### Appearance & Themes
+- **Seven Fluid Shader Styles**: Switch between Liquid Silk, Mesh Orbs, Aurora Mist, Horizon Eclipse, Liquid Caustics, Velvet Film Grain, and Zen Ripples with instant live preview under **Settings > Appearance**.
+
+### Playback & Discovery
+- **End-Screen Fun Facts**: Toggle optional **Fun Facts** on the video player end screen to view production, award, and box-office trivia from Wikipedia and TMDB, alongside cleaner end-of-season episode handling.
+- **Multi-Select Quality Filters**: Filter multiple resolutions (2160p, 1080p, 720p, 480p) at once on movie and series detail pages with refined season and episode filter menus.
+- **Sleep & Wake Player Recovery**: The MPV player overlay automatically recovers window stacking and bounds after system sleep, screen unlock, or display changes.
+
+### Updates & Downloads
+- **Background Update Flow & One-Click Installer**: App updates download quietly in the background and show a compact **Restart & Install** control in the sidebar when ready, paired with one-click Windows installation and clean download pausing on exit.
+
+### Security & Privacy
+- **Opt-In Diagnostics & Safe Attachments**: Basic system diagnostics (app version, OS, runtime versions, and memory) are opt-in with no personal files or watch history sent; attachments are validated by extension, filename, and size limit, with an email-app fallback if delivery is unavailable.
+
+***
+
 # MyCinema v2.3.0
 
 Focus Tube, browsing, and playback controls receive a round of focused refinements.

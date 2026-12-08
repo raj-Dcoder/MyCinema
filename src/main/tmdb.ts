@@ -3140,3 +3140,69 @@ export async function fetchTmdbFranchise(movieId: number): Promise<TmdbFranchise
   }
 }
 
+export interface TmdbEndScreenContext {
+  title: string
+  year: number | null
+  wikidataId: string | null
+  imdbId: string | null
+  budget: number
+  revenue: number
+  director: string | null
+  composer: string | null
+  collectionName: string | null
+}
+
+const tmdbEndScreenContextCache = new Map<string, TmdbEndScreenContext | null>()
+
+export async function fetchTmdbEndScreenContext(
+  tmdbId: number,
+  type: 'movie' | 'series'
+): Promise<TmdbEndScreenContext | null> {
+  if (!tmdbId) return null
+  const cacheKey = `${type}:${tmdbId}`
+  if (tmdbEndScreenContextCache.has(cacheKey)) {
+    return tmdbEndScreenContextCache.get(cacheKey) || null
+  }
+  const apiKey = getTmdbApiKey()
+  if (!apiKey) return null
+
+  try {
+    if (!cachedTmdbIp) {
+      await resolveDnsDoH('api.themoviedb.org')
+    }
+    const endpoint = type === 'series' ? 'tv' : 'movie'
+    const url = `${TMDB_BASE}/${endpoint}/${tmdbId}?api_key=${apiKey}&append_to_response=external_ids,credits`
+    const data = await fetchTmdbJson(url, apiKey, `end screen context ${endpoint}/${tmdbId}`)
+    if (!data) {
+      tmdbEndScreenContextCache.set(cacheKey, null)
+      return null
+    }
+
+    const rawDate = type === 'series' ? data.first_air_date : data.release_date
+    const year = rawDate ? parseInt(String(rawDate).slice(0, 4), 10) || null : null
+    const crew: any[] = Array.isArray(data.credits?.crew) ? data.credits.crew : []
+    const director =
+      type === 'movie'
+        ? (crew.find((c) => c.job === 'Director')?.name || null)
+        : (Array.isArray(data.created_by) && data.created_by[0]?.name ? data.created_by[0].name : null)
+    const composer =
+      crew.find((c) => c.job === 'Original Music Composer' || c.job === 'Music')?.name || null
+
+    const ctx: TmdbEndScreenContext = {
+      title: String(data.title || data.name || '').trim(),
+      year,
+      wikidataId: data.external_ids?.wikidata_id || null,
+      imdbId: data.external_ids?.imdb_id || null,
+      budget: Number(data.budget) || 0,
+      revenue: Number(data.revenue) || 0,
+      director,
+      composer,
+      collectionName: data.belongs_to_collection?.name || null,
+    }
+    tmdbEndScreenContextCache.set(cacheKey, ctx)
+    return ctx
+  } catch {
+    return null
+  }
+}
+

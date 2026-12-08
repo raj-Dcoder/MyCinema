@@ -138,13 +138,12 @@ interface Api {
   removeCollectionExternal: (externalId: number) => Promise<boolean>
   exportCollection: (collectionId: number) => Promise<{ exported: boolean; canceled?: boolean; filePath?: string; items?: number; error?: string }>
   importCollection: () => Promise<{ imported: boolean; canceled?: boolean; filePath?: string; id?: number; matched?: number; addedOnline?: number; total?: number; error?: string }>
-  onUpdateAvailable: (callback: (info: { version: string }) => void) => void
-  onUpdateProgress: (callback: (info: { percent: number }) => void) => void
-  onUpdateDownloaded: (callback: () => void) => void
-  startUpdateDownload: () => Promise<any>
+  onUpdateDownloaded: (callback: (info: { version?: string }) => void) => () => void
+  getUpdateStatus: () => Promise<{ ready: boolean; version?: string }>
   installUpdate: () => void
   // Torrent download APIs
   searchTMDB: (query: string) => Promise<any[]>
+  getEndScreenFacts: (params: { title: string; type: 'movie' | 'series'; year?: number | null; tmdbId?: number | null }) => Promise<{ facts: string[]; sourceTitle: string } | null>
   searchTorrentSources: (title: string, year: string, mediaType: string, tmdbId: number, requestId?: string) => Promise<any[]>
   cancelTorrentSourceSearch: (requestId: string) => Promise<boolean>
   onTorrentSourcesProgress: (callback: (data: any) => void) => () => void
@@ -362,6 +361,20 @@ interface Api {
   ftSeekFrame?: (input: { seconds: number; play?: boolean } | number, play?: boolean) => Promise<{ ok: boolean; error?: string }>
   ftGetAmbientFrame?: (bounds?: { x: number; y: number; width: number; height: number }) => Promise<{ dataUrl: string | null }>
   ftRequestImportAccess: (input: { name: string; email: string }) => Promise<{ ok?: boolean; message?: string; error?: string }>
+  getAppVersion?: () => Promise<string>
+  openBugReportEmailDraft?: (input: {
+    category: string
+    title?: string
+    description: string
+  }) => Promise<{ ok?: boolean; error?: string }>
+  submitBugReport: (input: {
+    category: string
+    title?: string
+    description: string
+    contactEmail?: string
+    includeDiagnostics?: boolean
+    attachments?: Array<{ name: string; type?: string; size?: number; bytes: Uint8Array }>
+  }) => Promise<{ ok?: boolean; message?: string; error?: string }>
   onFeedUpdated: (callback: (payload: { added: number; channelIds: string[] }) => void) => () => void
   ftOpenPip: (payload: any) => Promise<boolean>
   ftClosePip: () => Promise<void>

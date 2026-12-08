@@ -693,6 +693,14 @@ export function cancelHttpDownload(id: string, deleteFile = false): boolean {
   return true
 }
 
+export function pauseAllActiveHttpDownloads(): void {
+  for (const [id, item] of activeHttpDownloads.entries()) {
+    if (item.status === 'downloading' || item.status === 'connecting') {
+      pauseHttpDownload(id, 'paused')
+    }
+  }
+}
+
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0 || !Number.isFinite(bytes)) return '0 B'
   const k = 1024

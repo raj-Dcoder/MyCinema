@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
-import { Home as HomeIcon, Film, Tv, Settings as SettingsIcon, Video as VideoIcon, Download as DownloadIcon, Menu, Bookmark, Settings, RefreshCw, Maximize2, Minimize2, Loader2, PauseCircle, AlertCircle, X, Minus, ArrowUpRight, Image as ImageIcon, ChevronLeft, ChevronRight, Layers, Compass, Megaphone } from 'lucide-react'
+import { Home as HomeIcon, Film, Tv, Settings as SettingsIcon, Video as VideoIcon, Download as DownloadIcon, Menu, Bookmark, Settings, Maximize2, Minimize2, Loader2, PauseCircle, AlertCircle, X, Minus, ArrowUpRight, Image as ImageIcon, ChevronLeft, ChevronRight, Layers, Compass, Megaphone } from 'lucide-react'
 import { Video } from './types'
 import Home from './pages/Home'
 import Videos from './pages/Videos'
@@ -89,6 +89,13 @@ const App: React.FC = () => {
   const [showWhatsNew, setShowWhatsNew] = useState(() => {
     return localStorage.getItem(getWhatsNewStorageKey(LATEST_RELEASE.version)) !== 'true'
   })
+  const [showUpdatesNewBadge, setShowUpdatesNewBadge] = useState(() => {
+    try {
+      return localStorage.getItem('mycinema_updates_bug_badge_seen_v1') !== 'true'
+    } catch {
+      return false
+    }
+  })
   // Spotlight product tour. Starts chained after What's New closes (when the
   // release defines LATEST_RELEASE.tourId), or via ?tour=<id> preview.
   const [activeTourId, setActiveTourId] = useState<string | null>(null)
@@ -138,6 +145,15 @@ const App: React.FC = () => {
   const navigateToTab = useCallback((tab: AppTab) => {
     setSelectedVideo(null)
     setSharedSource(null)
+
+    if (tab === 'updates') {
+      setShowUpdatesNewBadge(false)
+      try {
+        localStorage.setItem('mycinema_updates_bug_badge_seen_v1', 'true')
+      } catch {
+        // ignore storage errors
+      }
+    }
 
     if (tab === activeTabRef.current) {
       if (tab === 'home') {
@@ -567,15 +583,22 @@ const App: React.FC = () => {
   }, [])
 
   const [updateState, setUpdateState] = useState<{
-    status: 'idle' | 'available' | 'downloading' | 'ready'
+    status: 'idle' | 'ready'
     version?: string
-    percent?: number
+    isRestarting?: boolean
   }>({ status: 'idle' })
 
   useEffect(() => {
-    window.api.onUpdateAvailable((info) => setUpdateState({ status: 'available', version: info.version }))
-    window.api.onUpdateProgress((info) => setUpdateState(prev => ({ ...prev, status: 'downloading', percent: info.percent })))
-    window.api.onUpdateDownloaded(() => setUpdateState(prev => ({ ...prev, status: 'ready' })))
+    let active = true
+    window.api.getUpdateStatus?.().then((status) => {
+      if (active && status?.ready) {
+        setUpdateState({ status: 'ready', version: status.version })
+      }
+    }).catch(() => {})
+
+    const unsubscribeUpdateDownloaded = window.api.onUpdateDownloaded((info) => {
+      setUpdateState({ status: 'ready', version: info?.version })
+    })
 
     const playExternalFile = (filePath: string) => {
       const fakeVideo: Video = {
@@ -608,6 +631,8 @@ const App: React.FC = () => {
     })
 
     return () => {
+      active = false
+      unsubscribeUpdateDownloaded()
       cleanupOpenExternal()
     }
   }, [])
@@ -630,14 +655,7 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!window.api?.setTaskbarProgress) return
 
-    // 1. In-app update downloading takes priority
-    if (updateState.status === 'downloading' && typeof updateState.percent === 'number') {
-      const progress = Math.max(0.01, Math.min(1, updateState.percent / 100))
-      window.api.setTaskbarProgress(progress, 'normal').catch(() => {})
-      return
-    }
-
-    // 2. Active media downloads (Torrents / Direct HTTP)
+    // 1. Active media downloads (Torrents / Direct HTTP)
     if (dlActiveCount > 0) {
       const progress = Math.max(0.01, Math.min(1, dlAvgProgress / 100))
       window.api.setTaskbarProgress(progress, 'normal').catch(() => {})
@@ -679,8 +697,6 @@ const App: React.FC = () => {
     dlActiveCount,
     dlQueuedCount,
     Math.round(dlAvgProgress),
-    updateState.status,
-    updateState.percent,
     activeDownloads.length,
     activeDownloads.map(d => `${d.id}:${d.status}`).join(',')
   ])
@@ -747,14 +763,10 @@ const App: React.FC = () => {
     setPlayingVideo(video)
   }, [])
 
-  const handleStartUpdateDownload = async () => {
-    setUpdateState(prev => ({ ...prev, status: 'downloading', percent: 0 }))
-    try {
-      await window.api.startUpdateDownload()
-    } catch (err) {
-      console.error('Update download failed:', err)
-      setUpdateState(prev => ({ ...prev, status: 'available' }))
-    }
+  const handleRestartToUpdate = () => {
+    if (updateState.status !== 'ready' || updateState.isRestarting) return
+    setUpdateState(prev => ({ ...prev, isRestarting: true }))
+    window.api.installUpdate()
   }
 
   const clearWindowControlsHideTimer = () => {
@@ -1122,122 +1134,39 @@ const App: React.FC = () => {
 
         </div>
 
-        <div className={`overflow-hidden px-4 transition-all duration-300 ${!isSidebarExpanded && updateState.status !== 'idle' ? 'max-h-16 pb-3 opacity-100' : 'max-h-0 pb-0 opacity-0'}`}>
+        <div className={`overflow-hidden px-4 transition-all duration-300 ${!isSidebarExpanded && updateState.status === 'ready' ? 'max-h-16 pb-3 opacity-100' : 'max-h-0 pb-0 opacity-0'}`}>
           <button
-            className={`relative mx-auto flex h-10 w-10 items-center justify-center rounded-full border transition-all ${
-              updateState.status === 'ready'
-                ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
-                : updateState.status === 'downloading'
-                  ? 'border-white/10 text-primary'
-                  : 'border-primary/25 bg-primary/10 text-primary hover:bg-primary/20'
-            }`}
-            title={
-              updateState.status === 'ready'
-                ? 'Update ready to install'
-                : updateState.status === 'downloading'
-                  ? `Downloading update ${updateState.percent ?? 0}%`
-                  : `New update available${updateState.version ? `: v${updateState.version}` : ''}`
-            }
-            onClick={() => {
-              if (updateState.status === 'available') handleStartUpdateDownload()
-              if (updateState.status === 'ready') window.api.installUpdate()
-            }}
+            className="relative mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-emerald-500/25 bg-emerald-500/10 text-emerald-400 transition-all hover:bg-emerald-500/20 disabled:opacity-60"
+            title={updateState.version ? `Restart to install v${updateState.version}` : 'Restart & install update'}
+            disabled={updateState.isRestarting}
+            onClick={handleRestartToUpdate}
           >
-            {updateState.status === 'downloading' ? (
-              <span className="relative flex h-9 w-9 items-center justify-center">
-                <svg viewBox="0 0 36 36" className="absolute inset-0 h-9 w-9 -rotate-90">
-                  <circle cx="18" cy="18" r="15.5" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="2.5" />
-                  <circle
-                    cx="18"
-                    cy="18"
-                    r="15.5"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    strokeDasharray={2 * Math.PI * 15.5}
-                    strokeDashoffset={2 * Math.PI * 15.5 * (1 - (updateState.percent ?? 0) / 100)}
-                    className="transition-all duration-300"
-                  />
-                </svg>
-                <RefreshCw size={14} className="animate-spin shrink-0" />
-              </span>
-            ) : (
-              <DownloadIcon size={15} className="shrink-0" />
-            )}
-            {updateState.status === 'available' && (
-              <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-primary shadow-[0_0_8px_rgba(229,9,20,0.7)] ring-2 ring-black/60" />
-            )}
-            {updateState.status === 'ready' && (
-              <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)] ring-2 ring-black/60" />
-            )}
+            <DownloadIcon size={15} className="shrink-0" />
+            <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)] ring-2 ring-black/60" />
           </button>
         </div>
 
-        <div className={`overflow-hidden px-4 transition-all duration-300 ${isSidebarExpanded && updateState.status !== 'idle' ? 'max-h-60 pb-3 opacity-100' : 'max-h-0 pb-0 opacity-0'}`}>
-          {updateState.status === 'available' && (
-            <div className="rounded-xl border border-white/5 bg-white/[0.03] p-4">
-              <div className="flex items-center gap-2.5 mb-3">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10">
-                  <DownloadIcon size={15} className="text-primary" />
-                </div>
-                <div>
-                  <p className="text-sm font-semibold text-white">Update Available</p>
-                  {updateState.version && (
-                    <p className="text-xs text-white/40">v{updateState.version} is ready to download</p>
-                  )}
-                </div>
+        <div className={`overflow-hidden px-4 transition-all duration-300 ${isSidebarExpanded && updateState.status === 'ready' ? 'max-h-60 pb-3 opacity-100' : 'max-h-0 pb-0 opacity-0'}`}>
+          <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/[0.04] p-4">
+            <div className="flex items-center gap-2.5 mb-3">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10">
+                <DownloadIcon size={15} className="text-emerald-400" />
               </div>
-              <button
-                onClick={handleStartUpdateDownload}
-                className="w-full rounded-lg bg-primary py-2 text-xs font-semibold text-white hover:bg-[#c40812] transition-colors"
-              >
-                Download Update
-              </button>
-            </div>
-          )}
-
-          {updateState.status === 'downloading' && (
-            <div className="rounded-xl border border-white/5 bg-white/[0.03] p-4">
-              <div className="flex items-center gap-2.5 mb-3">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10">
-                  <RefreshCw size={15} className="text-primary animate-spin" />
-                </div>
-                <div>
-                  <p className="text-sm font-semibold text-white">Downloading</p>
-                  <p className="text-xs text-white/40">{updateState.percent ?? 0}% complete</p>
-                </div>
-              </div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-white/10">
-                <div
-                  className="h-full rounded-full bg-primary transition-all duration-300"
-                  style={{ width: `${updateState.percent ?? 0}%` }}
-                />
+              <div>
+                <p className="text-sm font-semibold text-white">Update Ready</p>
+                {updateState.version && (
+                  <p className="text-xs text-white/40">v{updateState.version} ready to install</p>
+                )}
               </div>
             </div>
-          )}
-
-          {updateState.status === 'ready' && (
-            <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/[0.04] p-4">
-              <div className="flex items-center gap-2.5 mb-3">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10">
-                  <DownloadIcon size={15} className="text-emerald-400" />
-                </div>
-                <div>
-                  <p className="text-sm font-semibold text-white">Update Ready</p>
-                  {updateState.version && (
-                    <p className="text-xs text-white/40">v{updateState.version} installed</p>
-                  )}
-                </div>
-              </div>
-              <button
-                onClick={() => window.api.installUpdate()}
-                className="w-full rounded-lg bg-emerald-500 py-2 text-xs font-semibold text-white hover:bg-emerald-400 transition-colors"
-              >
-                Restart & Install
-              </button>
-            </div>
-          )}
+            <button
+              onClick={handleRestartToUpdate}
+              disabled={updateState.isRestarting}
+              className="w-full rounded-lg bg-emerald-500 py-2 text-xs font-semibold text-white hover:bg-emerald-400 transition-colors disabled:opacity-60"
+            >
+              {updateState.isRestarting ? 'Restarting...' : 'Restart & Install'}
+            </button>
+          </div>
         </div>
 
         {/* User Profile */}
@@ -1254,11 +1183,24 @@ const App: React.FC = () => {
           >
             <div className="w-12 h-12 flex items-center justify-center text-current relative z-10 flex-shrink-0">
               <Megaphone size={19} strokeWidth={2.2} />
+              {showUpdatesNewBadge && !isSidebarExpanded && (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-2.5 top-2.5 h-2 w-2 rounded-full bg-primary shadow-[0_0_8px_rgba(229,9,20,0.9)]"
+                />
+              )}
             </div>
             <div className={`w-[176px] flex-shrink-0 flex items-center justify-between whitespace-nowrap overflow-hidden transition-opacity duration-200 ${
               isSidebarExpanded ? 'opacity-100 pr-3' : 'opacity-0 pr-0 pointer-events-none'
             }`}>
-              <span className="text-sm font-bold truncate">Updates</span>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-sm font-bold truncate">Updates</span>
+                {showUpdatesNewBadge && (
+                  <span className="rounded-full bg-primary px-1.5 py-0.5 text-[8px] font-black uppercase tracking-wider text-white shadow-sm shrink-0">
+                    New
+                  </span>
+                )}
+              </div>
               <span className="rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[9px] font-black uppercase text-primary shrink-0 ml-1.5">
                 v{LATEST_RELEASE.version}
               </span>

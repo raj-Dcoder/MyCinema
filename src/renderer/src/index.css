@@ -3490,6 +3490,75 @@
   border-color: rgba(255, 255, 255, 0.07) !important;
 }
 
+/* Report Bug Modal in Light / Crystal Light Themes */
+.light .report-bug-modal h3,
+.light .report-bug-modal h4,
+.glass-light .report-bug-modal h3,
+.glass-light .report-bug-modal h4 {
+  color: #111827 !important;
+}
+.light .report-bug-modal .report-bug-version,
+.light .report-bug-modal .report-bug-hint,
+.light .report-bug-modal .report-bug-diag-toggle,
+.glass-light .report-bug-modal .report-bug-version,
+.glass-light .report-bug-modal .report-bug-hint,
+.glass-light .report-bug-modal .report-bug-diag-toggle {
+  color: #6b7280 !important;
+}
+.light .report-bug-modal .report-bug-version,
+.glass-light .report-bug-modal .report-bug-version {
+  background-color: #f3f4f6 !important;
+}
+.light .report-bug-modal .report-bug-close,
+.glass-light .report-bug-modal .report-bug-close {
+  color: #6b7280 !important;
+}
+.light .report-bug-modal .report-bug-close:hover,
+.glass-light .report-bug-modal .report-bug-close:hover {
+  background-color: #f3f4f6 !important;
+  color: #111827 !important;
+}
+.light .report-bug-modal .report-bug-pill:not(.is-active),
+.glass-light .report-bug-modal .report-bug-pill:not(.is-active) {
+  background-color: #f3f4f6 !important;
+  color: #4b5563 !important;
+}
+.light .report-bug-modal .report-bug-pill:not(.is-active):hover,
+.glass-light .report-bug-modal .report-bug-pill:not(.is-active):hover {
+  background-color: #e5e7eb !important;
+  color: #111827 !important;
+}
+.light .report-bug-modal textarea,
+.light .report-bug-modal input[type="email"],
+.glass-light .report-bug-modal textarea,
+.glass-light .report-bug-modal input[type="email"] {
+  background-color: #f9fafb !important;
+  border: 1px solid #d1d5db !important;
+  color: #111827 !important;
+}
+.light .report-bug-modal textarea::placeholder,
+.light .report-bug-modal input[type="email"]::placeholder,
+.glass-light .report-bug-modal textarea::placeholder,
+.glass-light .report-bug-modal input[type="email"]::placeholder {
+  color: #9ca3af !important;
+}
+.light .report-bug-modal .report-bug-attach-bar,
+.light .report-bug-modal .report-bug-file-chip,
+.light .report-bug-modal .report-bug-secondary-btn,
+.glass-light .report-bug-modal .report-bug-attach-bar,
+.glass-light .report-bug-modal .report-bug-file-chip,
+.glass-light .report-bug-modal .report-bug-secondary-btn {
+  background-color: #f8fafc !important;
+  border-color: #d1d5db !important;
+  color: #374151 !important;
+}
+.light .report-bug-modal .report-bug-attach-bar button,
+.light .report-bug-modal .report-bug-file-chip span,
+.glass-light .report-bug-modal .report-bug-attach-bar button,
+.glass-light .report-bug-modal .report-bug-file-chip span {
+  color: #111827 !important;
+}
+
 
 /* ------------------------------------------------------------------ */
 /* 11. SETTINGS PAGE — Crisp, Modern Light Theme                      */

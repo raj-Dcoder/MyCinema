@@ -2,6 +2,33 @@ import React, { createContext, useCallback, useContext, useEffect, useLayoutEffe
 
 export type AppTheme = 'dark' | 'light'
 
+export type FluidAmbientStyle =
+  | 'liquid-silk'
+  | 'mesh-orbs'
+  | 'aurora-mist'
+  | 'horizon-eclipse'
+  | 'liquid-caustics'
+  | 'velvet-grain'
+  | 'zen-ripples'
+
+export interface FluidStylePreset {
+  id: FluidAmbientStyle
+  name: string
+  subtitle: string
+  modeIndex: number
+  blurPx: number
+}
+
+export const FLUID_AMBIENT_STYLES: FluidStylePreset[] = [
+  { id: 'liquid-silk', name: 'Liquid Silk', subtitle: 'Classic domain-warped ribbons', modeIndex: 0, blurPx: 26 },
+  { id: 'mesh-orbs', name: 'Soft Mesh Orbs', subtitle: 'Orbiting radial color fields', modeIndex: 1, blurPx: 20 },
+  { id: 'aurora-mist', name: 'Aurora Mist', subtitle: 'Calm vertical polar ribbons', modeIndex: 2, blurPx: 18 },
+  { id: 'horizon-eclipse', name: 'Horizon Eclipse', subtitle: 'Minimalist breathing rim glow', modeIndex: 3, blurPx: 18 },
+  { id: 'liquid-caustics', name: 'Liquid Caustics', subtitle: 'Subtle water light refraction', modeIndex: 4, blurPx: 10 },
+  { id: 'velvet-grain', name: 'Velvet Film Grain', subtitle: 'Matte waves + cinema dither', modeIndex: 5, blurPx: 0 },
+  { id: 'zen-ripples', name: 'Zen Ripples', subtitle: 'Concentric mouse-reactive waves', modeIndex: 6, blurPx: 4 },
+]
+
 export type AccentKey =
   | 'crimson'
   | 'azure'
@@ -175,6 +202,7 @@ const PLAYER_AMBILIGHT_MODE_KEY = 'mycinema_player_ambilight_mode'
 const HALO_BREATHING_KEY = 'mycinema_halo_breathing'
 const DETAIL_AMBIENT_SHADE_KEY = 'mycinema_detail_ambient_shade'
 const FLUID_AMBIENT_STORAGE_KEY = 'mycinema_fluid_ambient_enabled'
+const FLUID_AMBIENT_STYLE_STORAGE_KEY = 'mycinema_fluid_ambient_style'
 const ATMOSPHERIC_STUDIO_STORAGE_KEY = 'mycinema_atmospheric_studio_enabled'
 
 export interface ThemeContextValue {
@@ -228,6 +256,8 @@ export interface ThemeContextValue {
   // Dynamic Fluid Light (Native WebGL 30fps mesh gradient)
   fluidAmbient: boolean
   setFluidAmbient: (enabled: boolean) => void
+  fluidAmbientStyle: FluidAmbientStyle
+  setFluidAmbientStyle: (style: FluidAmbientStyle) => void
 
   resetToDefaults: () => void
 }
@@ -263,6 +293,8 @@ const ThemeContext = createContext<ThemeContextValue>({
   setDetailAmbientShade: () => {},
   fluidAmbient: true,
   setFluidAmbient: () => {},
+  fluidAmbientStyle: 'liquid-silk',
+  setFluidAmbientStyle: () => {},
   resetToDefaults: () => {},
 })
 
@@ -360,6 +392,24 @@ const getInitialFluidAmbient = (): boolean => {
     if (saved !== null) return saved === 'true'
   } catch {}
   return true // Default: ON (Dynamic Fluid Light)
+}
+
+const VALID_FLUID_STYLES: FluidAmbientStyle[] = [
+  'liquid-silk',
+  'mesh-orbs',
+  'aurora-mist',
+  'horizon-eclipse',
+  'liquid-caustics',
+  'velvet-grain',
+  'zen-ripples',
+]
+
+const getInitialFluidAmbientStyle = (): FluidAmbientStyle => {
+  try {
+    const saved = localStorage.getItem(FLUID_AMBIENT_STYLE_STORAGE_KEY) as FluidAmbientStyle
+    if (VALID_FLUID_STYLES.includes(saved)) return saved
+  } catch {}
+  return 'liquid-silk'
 }
 
 const getInitialAtmosphericStudioEnabled = (): boolean => {
@@ -475,6 +525,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [haloBreathing, setHaloBreathingState] = useState<boolean>(getInitialHaloBreathing)
   const [detailAmbientShade, setDetailAmbientShadeState] = useState<boolean>(getInitialDetailAmbientShade)
   const [fluidAmbient, setFluidAmbientState] = useState<boolean>(getInitialFluidAmbient)
+  const [fluidAmbientStyle, setFluidAmbientStyleState] = useState<FluidAmbientStyle>(getInitialFluidAmbientStyle)
 
   const currentAccent = ACCENT_PALETTE.find((a) => a.id === accent) || ACCENT_PALETTE[0]
   const currentHaloPreset =
@@ -601,6 +652,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       localStorage.setItem(HALO_BREATHING_KEY, String(haloBreathing))
       localStorage.setItem(DETAIL_AMBIENT_SHADE_KEY, String(detailAmbientShade))
       localStorage.setItem(FLUID_AMBIENT_STORAGE_KEY, String(fluidAmbient))
+      localStorage.setItem(FLUID_AMBIENT_STYLE_STORAGE_KEY, fluidAmbientStyle)
     } catch {}
 
     window.dispatchEvent(
@@ -618,6 +670,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           haloBreathing,
           detailAmbientShade,
           fluidAmbient,
+          fluidAmbientStyle,
         },
       }),
     )
@@ -638,6 +691,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     haloBreathing,
     detailAmbientShade,
     fluidAmbient,
+    fluidAmbientStyle,
   ])
 
   const setTheme = useCallback((t: AppTheme) => setThemeState(t), [])
@@ -663,6 +717,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const setHaloBreathing = useCallback((b: boolean) => setHaloBreathingState(b), [])
   const setDetailAmbientShade = useCallback((enabled: boolean) => setDetailAmbientShadeState(enabled), [])
   const setFluidAmbient = useCallback((enabled: boolean) => setFluidAmbientState(enabled), [])
+  const setFluidAmbientStyle = useCallback((style: FluidAmbientStyle) => setFluidAmbientStyleState(style), [])
 
   // Keep ThemeProvider state synced across Electron windows (e.g., main window & MPV overlay)
   useEffect(() => {
@@ -706,6 +761,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setHaloBreathingState(false)
     setDetailAmbientShadeState(true)
     setFluidAmbientState(true)
+    setFluidAmbientStyleState('liquid-silk')
   }, [])
 
   return (
@@ -741,6 +797,8 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setDetailAmbientShade,
         fluidAmbient,
         setFluidAmbient,
+        fluidAmbientStyle,
+        setFluidAmbientStyle,
         resetToDefaults,
       }}
     >

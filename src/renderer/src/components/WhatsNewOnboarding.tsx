@@ -109,38 +109,38 @@ const UPDATE_ICONS: Record<UpdateIconKey, { icon: React.ReactNode; tile: string 
 }
 
 export const LATEST_RELEASE: ReleaseNotes = {
-  version: '2.3.0',
-  title: 'A clearer Focus Tube.',
-  highlight: 'clearer',
+  version: '2.4.0',
+  title: 'Report bugs and customize your space.',
+  highlight: 'Report bugs',
   description:
-    'Playlist details and playback controls are more reliable, with a few refinements across browsing and playback.',
+    'Send bug reports with screenshots directly from the Updates tab, pick from seven fluid shaders, and explore fun trivia after playback.',
   tourId: null,
   video: null,
   updates: [
     {
-      icon: 'layers',
-      title: 'Correct playlist details',
-      description: 'See the right playlist name for each video in Focus Tube.',
-    },
-    {
-      icon: 'play',
-      title: 'Steadier playback controls',
-      description: 'Play and pause keep working while the Focus Tube player reconnects.',
+      icon: 'fix',
+      title: 'Report bugs from Updates',
+      description: 'Open the Updates tab and click Report a Bug to send screenshots or files.',
     },
     {
       icon: 'sparkles',
-      title: 'Refined Focus Tube styling',
-      description: 'The icon and title follow your selected theme and accent color.',
+      title: 'Seven fluid shader styles',
+      description: 'Choose live-preview ambient shaders under Settings > Appearance.',
+    },
+    {
+      icon: 'play',
+      title: 'End-screen fun facts',
+      description: 'Reveal optional production and award trivia after finishing playback.',
     },
     {
       icon: 'layers',
-      title: 'Roomier episode lists',
-      description: 'Episode cards have more space on the detail screen.',
+      title: 'Multi-select quality filters',
+      description: 'Filter multiple stream resolutions together on detail pages.',
     },
     {
-      icon: 'fix',
-      title: 'Smoother featured carousel',
-      description: 'The Home banner is taller, with clearer navigation and reset progress.',
+      icon: 'download',
+      title: 'Quieter background updates',
+      description: 'Updates download quietly and show Restart & Install in the sidebar.',
     },
   ],
 }

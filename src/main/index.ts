@@ -11,6 +11,7 @@ import * as downloadSites from './downloadSites'
 import { POPUP_PARTITION, POPUP_COSMETIC_CSS, isBlockedAdUrl, registerPopupAdblock } from './popupAdblock'
 import { scanFolder, getEmbeddedSubtitles, getEmbeddedAudio, extractOfflineThumbnail, isRootOrSystemDirectory } from './scanner'
 import * as tmdb from './tmdb'
+import { fetchEndScreenFacts } from './wikiFacts'
 import * as httpDownloader from './httpDownloader'
 import fs from 'fs'
 import crypto from 'crypto'
@@ -43,6 +44,7 @@ import {
   cleanupStaleExtractionStagingDirs,
   extractDownloadArchive
 } from './archiveExtractor'
+import { BugReportPayload, buildBugReportMailtoUrl, submitBugReport } from './bugReport'
 
 const popupDownloadContextMap = new Map<number, PopupMediaContext>()
 
@@ -2396,11 +2398,14 @@ app.whenReady().then(() => {
 })
 
 app.on('before-quit', () => {
+  clearAutoUpdaterTimers()
   try { mpvPlayerManager?.dispose() } catch {}
   try { closeFtPip() } catch {}
   folderWatchers.forEach(w => w.close())
   folderWatchers.clear()
   stopFocusTubePolling()
+  // Gracefully pause any active HTTP downloads so .part files flush cleanly
+  try { httpDownloader.pauseAllActiveHttpDownloads() } catch {}
   // Gracefully destroy all active torrents
   torrentProgressIntervals.forEach(interval => clearInterval(interval))
   torrentProgressIntervals.clear()
@@ -2418,6 +2423,10 @@ app.on('before-quit', () => {
   // Last-resort synchronous sweep: async cleanup may not have finished by the
   // time Node exits, so forcibly delete any surviving temp stream folders now.
   forceSyncPurgeTempStreamFolder()
+})
+
+app.on('will-quit', () => {
+  try { db.getRawDb().close() } catch {}
 })
 
 app.on('window-all-closed', () => {
@@ -5358,45 +5367,79 @@ ipcMain.handle('clear-all-data', async () => {
 
 // ─── Auto Updater Setup ──────────────────────────────────────────────────────
 
+const UPDATE_STARTUP_DELAY_MS = 15 * 1000
+const UPDATE_CHECK_INTERVAL_MS = 2 * 60 * 60 * 1000
+// Cap the isolated updater session (~512 KB/s) so silent background downloads
+// never saturate the user's connection while streaming or browsing.
+const UPDATE_BACKGROUND_THROUGHPUT_BPS = 512 * 1024
+
 let isInstallingUpdate = false
+let autoUpdaterInitialized = false
+let readyUpdateVersion: string | null = null
+let updateStartupTimer: NodeJS.Timeout | null = null
+let updatePollInterval: NodeJS.Timeout | null = null
+
+function clearAutoUpdaterTimers(): void {
+  if (updateStartupTimer) {
+    clearTimeout(updateStartupTimer)
+    updateStartupTimer = null
+  }
+  if (updatePollInterval) {
+    clearInterval(updatePollInterval)
+    updatePollInterval = null
+  }
+}
+
+ipcMain.handle('get-update-status', () => ({
+  ready: Boolean(readyUpdateVersion),
+  version: readyUpdateVersion ?? undefined
+}))
 
 ipcMain.on('install-update', () => {
+  if (isInstallingUpdate) return
   isInstallingUpdate = true
+  clearAutoUpdaterTimers()
+  // With nsis.oneClick: true, isSilent=false displays NSIS's minimal centered
+  // progress dialog with zero prompts and relaunches the app automatically.
   autoUpdater.quitAndInstall(false, true)
 })
 
-ipcMain.handle('start-update-download', async () => {
-  return await autoUpdater.downloadUpdate()
-})
-
-function setupAutoUpdater(win: BrowserWindow): void {
+function setupAutoUpdater(_win: BrowserWindow): void {
   // Only run auto-update in packaged (production) builds
-  if (!app.isPackaged) return
+  if (!app.isPackaged || autoUpdaterInitialized) return
+  autoUpdaterInitialized = true
 
-  // Keep both download and installation explicit so the user controls when
-  // network download starts and when the app restarts into the new version.
-  autoUpdater.autoDownload = false
+  // Silent background staging, single-click explicit restart:
+  // updates download quietly in the background without forcing quit-install.
+  autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = false
+  autoUpdater.autoRunAppAfterInstall = true
 
-  autoUpdater.on('update-available', (info) => {
-    win.webContents.send('update-available', { version: info.version })
-  })
+  try {
+    autoUpdater.netSession.enableNetworkEmulation({
+      downloadThroughput: UPDATE_BACKGROUND_THROUGHPUT_BPS
+    })
+  } catch (err) {
+    console.warn('[AutoUpdater] Could not apply background bandwidth cap:', err)
+  }
 
-  autoUpdater.on('download-progress', (progress) => {
-    win.webContents.send('update-progress', { percent: Math.round(progress.percent) })
-  })
-
-  autoUpdater.on('update-downloaded', () => {
-    win.webContents.send('update-downloaded')
+  autoUpdater.on('update-downloaded', (info) => {
+    readyUpdateVersion = info?.version ?? null
+    broadcastToWindows('update-downloaded', { version: readyUpdateVersion ?? undefined })
   })
 
   autoUpdater.on('error', (err) => {
     console.error('Auto updater error:', err.message)
   })
 
-  // Check now and every 2 hours afterwards
-  autoUpdater.checkForUpdates().catch(err => console.error('Update check failed:', err))
-  setInterval(() => autoUpdater.checkForUpdates().catch(() => {}), 2 * 60 * 60 * 1000)
+  // Delay initial check past app startup & media warmup so boot stays instant
+  updateStartupTimer = setTimeout(() => {
+    updateStartupTimer = null
+    autoUpdater.checkForUpdates().catch(err => console.error('Update check failed:', err))
+    updatePollInterval = setInterval(() => {
+      autoUpdater.checkForUpdates().catch(() => {})
+    }, UPDATE_CHECK_INTERVAL_MS)
+  }, UPDATE_STARTUP_DELAY_MS)
 }
 
 // ─── WebTorrent Download Engine ──────────────────────────────────────────────
@@ -5917,6 +5960,14 @@ ipcMain.handle('search-tmdb', async (_, query: string) => {
 
 ipcMain.handle('fetch-trending', async (_, type: 'movie' | 'series', forceRefresh?: boolean) => {
   return await tmdb.fetchTrending(type, forceRefresh)
+})
+
+ipcMain.handle('get-end-screen-facts', async (_, params: { title: string; type: 'movie' | 'series'; year?: number | null; tmdbId?: number | null }) => {
+  try {
+    return await fetchEndScreenFacts(params)
+  } catch {
+    return null
+  }
 })
 
 ipcMain.handle('fetch-trending-india', async (_, type: 'movie' | 'series' = 'movie', forceRefresh?: boolean) => {
@@ -10898,6 +10949,62 @@ ipcMain.handle('ft-request-import-access', async (_e, input: { name: string; ema
   } catch (err: any) {
     console.error('[FocusTube] Test user request failed:', err?.message)
     return { error: err?.message || 'Could not submit request. Please check your internet connection.' }
+  }
+})
+
+const BUG_REPORT_NOTIFICATION_EMAIL =
+  process.env.BUG_REPORT_NOTIFICATION_EMAIL || FT_DEVELOPER_NOTIFICATION_EMAIL
+const BUG_REPORT_ENDPOINT =
+  import.meta.env.MAIN_VITE_BUG_REPORT_ENDPOINT || process.env.BUG_REPORT_ENDPOINT || ''
+let lastBugReportSubmittedAt = 0
+
+ipcMain.handle('get-app-version', () => app.getVersion())
+
+ipcMain.handle(
+  'open-bug-report-email-draft',
+  async (_e, input: { category: string; title?: string; description: string }) => {
+    try {
+      const mailtoUrl = buildBugReportMailtoUrl(
+        input,
+        BUG_REPORT_NOTIFICATION_EMAIL,
+        app.getVersion()
+      )
+      await shell.openExternal(mailtoUrl)
+      return { ok: true }
+    } catch (err: any) {
+      return { error: err?.message || 'Could not open your email app.' }
+    }
+  }
+)
+
+ipcMain.handle('submit-bug-report', async (_e, input: BugReportPayload) => {
+  const fetchWithFallback: typeof fetch = async (url, init) => {
+    if (typeof net?.fetch === 'function') {
+      try {
+        return await (net.fetch as unknown as typeof fetch)(url, init)
+      } catch (netErr) {
+        console.warn('[BugReport] net.fetch failed, retrying with Node fetch:', (netErr as any)?.message)
+      }
+    }
+    return fetch(url, init)
+  }
+
+  const result = await submitBugReport(input, {
+    recipientEmail: BUG_REPORT_NOTIFICATION_EMAIL,
+    appVersion: app.getVersion(),
+    endpointUrl: BUG_REPORT_ENDPOINT || undefined,
+    fetchFn: fetchWithFallback,
+    lastSubmittedAt: lastBugReportSubmittedAt
+  })
+
+  if (result.ok && typeof result.submittedAt === 'number') {
+    lastBugReportSubmittedAt = result.submittedAt
+  }
+
+  return {
+    ok: result.ok,
+    message: result.message,
+    error: result.error
   }
 })
 

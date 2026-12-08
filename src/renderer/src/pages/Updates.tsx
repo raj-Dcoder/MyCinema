@@ -1,10 +1,29 @@
 import React, { useState, useMemo } from 'react'
-import { Megaphone, Search, Tag, CheckCircle2, ChevronDown, ChevronUp, Clock, Filter, ArrowUpRight, ShieldCheck, Wrench, Layers } from 'lucide-react'
+import { Megaphone, Search, Tag, CheckCircle2, ChevronDown, ChevronUp, Clock, Filter, ArrowUpRight, ShieldCheck, Wrench, Layers, Bug } from 'lucide-react'
 import { APP_UPDATES, AppRelease, normalizeUpdate, ReleaseUpdateItem } from '../data/updates'
+import { ReportBugModal } from '../components/ReportBugModal'
 
 const Updates: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedVersion, setSelectedVersion] = useState<string>('all')
+  const [isBugModalOpen, setIsBugModalOpen] = useState(false)
+  const [showReportBugNewBadge, setShowReportBugNewBadge] = useState(() => {
+    try {
+      return localStorage.getItem('mycinema_report_bug_badge_seen_v1') !== 'true'
+    } catch {
+      return false
+    }
+  })
+
+  const handleOpenBugModal = () => {
+    setShowReportBugNewBadge(false)
+    try {
+      localStorage.setItem('mycinema_report_bug_badge_seen_v1', 'true')
+    } catch {
+      // ignore storage errors
+    }
+    setIsBugModalOpen(true)
+  }
   const [expandedVersions, setExpandedVersions] = useState<Record<string, boolean>>(() => {
     // Default: expand top 3 versions
     const initial: Record<string, boolean> = {}
@@ -115,7 +134,23 @@ const Updates: React.FC = () => {
         </div>
 
         {/* Quick actions & stats */}
-        <div className="flex items-center gap-2 self-start md:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+          <button
+            type="button"
+            onClick={handleOpenBugModal}
+            className={`updates-report-bug-btn inline-flex items-center gap-1.5 rounded-lg border border-primary/35 bg-primary/15 px-3 py-1.5 text-xs font-bold text-primary hover:bg-primary/25 transition-all ${
+              showReportBugNewBadge ? 'ring-2 ring-primary/25' : ''
+            }`}
+            title="Report a bug or attach screenshots/documents to send to the developer"
+          >
+            <Bug size={14} />
+            <span>Report a Bug</span>
+            {showReportBugNewBadge && (
+              <span className="rounded-full bg-primary px-1.5 py-0.5 text-[8px] font-black uppercase tracking-wider text-white">
+                New
+              </span>
+            )}
+          </button>
           <button
             onClick={expandAll}
             className="updates-action-btn rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-semibold text-white/70 hover:bg-white/10 hover:text-white transition-all"
@@ -305,6 +340,12 @@ const Updates: React.FC = () => {
           })}
         </div>
       )}
+
+      <ReportBugModal
+        isOpen={isBugModalOpen}
+        onClose={() => setIsBugModalOpen(false)}
+        currentVersion={latestVersion}
+      />
     </div>
   )
 }

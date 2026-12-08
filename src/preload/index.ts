@@ -98,13 +98,17 @@ const api = {
   exportCollection: (collectionId: number) => ipcRenderer.invoke('export-collection', collectionId),
   importCollection: () => ipcRenderer.invoke('import-collection'),
   // Auto-update
-  onUpdateAvailable: (callback: (info: { version: string }) => void) => ipcRenderer.on('update-available', (_e, info) => callback(info)),
-  onUpdateProgress: (callback: (info: { percent: number }) => void) => ipcRenderer.on('update-progress', (_e, info) => callback(info)),
-  onUpdateDownloaded: (callback: () => void) => ipcRenderer.on('update-downloaded', () => callback()),
-  startUpdateDownload: () => ipcRenderer.invoke('start-update-download'),
+  onUpdateDownloaded: (callback: (info: { version?: string }) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, info?: { version?: string }) => callback(info ?? {})
+    ipcRenderer.on('update-downloaded', handler)
+    return () => ipcRenderer.removeListener('update-downloaded', handler)
+  },
+  getUpdateStatus: () => ipcRenderer.invoke('get-update-status'),
   installUpdate: () => ipcRenderer.send('install-update'),
   // Torrent download APIs
   searchTMDB: (query: string) => ipcRenderer.invoke('search-tmdb', query),
+  getEndScreenFacts: (params: { title: string; type: 'movie' | 'series'; year?: number | null; tmdbId?: number | null }) =>
+    ipcRenderer.invoke('get-end-screen-facts', params),
   searchTorrentSources: (title: string, year: string, mediaType: string, tmdbId: number, requestId?: string) =>
     ipcRenderer.invoke('search-torrent-sources', title, year, mediaType, tmdbId, requestId),
   cancelTorrentSourceSearch: (requestId: string) =>
@@ -344,6 +348,17 @@ const api = {
     ipcRenderer.invoke('ft-get-ambient-frame', bounds),
   ftRequestImportAccess: (input: { name: string; email: string }) =>
     ipcRenderer.invoke('ft-request-import-access', input),
+  getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+  openBugReportEmailDraft: (input: { category: string; title?: string; description: string }) =>
+    ipcRenderer.invoke('open-bug-report-email-draft', input),
+  submitBugReport: (input: {
+    category: string
+    title?: string
+    description: string
+    contactEmail?: string
+    includeDiagnostics?: boolean
+    attachments?: Array<{ name: string; type?: string; size?: number; bytes: Uint8Array }>
+  }) => ipcRenderer.invoke('submit-bug-report', input),
   onFeedUpdated: (callback: (payload: { added: number; channelIds: string[]; playlistIds?: string[] }) => void) => {
     const handler = (_event: any, payload: { added: number; channelIds: string[]; playlistIds?: string[] }) => callback(payload)
     ipcRenderer.on('ft-feed-updated', handler)

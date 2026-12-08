@@ -4,7 +4,7 @@ import hdHub4uLogo from '../assets/site-logos/hdhub4u.webp'
 import katMovieHdLogo from '../assets/site-logos/katmoviehd.jpg'
 import movies4uLogo from '../assets/site-logos/movies4u.webp'
 import { cleanIpcError } from '../utils/ipcError'
-import { ArrowLeft, X, Play, Info, Calendar, CalendarDays, Clock, Star, FolderOpen, Film, Music, Subtitles, HardDrive, ChevronDown, ChevronUp, Bookmark, Share2, Search, Zap, Users, Download, AlertTriangle, Clapperboard, Loader2, ExternalLink, Languages, CheckCircle2, Copy, MessageCircle, Send, Trash2, Bell, BellRing, Hourglass, Layers, Plus, Tv, AlertCircle, BookOpen, MapPin, Compass, Sparkles } from 'lucide-react'
+import { ArrowLeft, X, Play, Info, Calendar, CalendarDays, Clock, Star, FolderOpen, Film, Music, Subtitles, HardDrive, ChevronDown, ChevronUp, Bookmark, Share2, Search, Zap, Users, Download, AlertTriangle, Clapperboard, Loader2, ExternalLink, Languages, CheckCircle2, Copy, MessageCircle, Send, Trash2, Bell, BellRing, Hourglass, Layers, Plus, Tv, AlertCircle, BookOpen, MapPin, Compass, Sparkles, Check } from 'lucide-react'
 import { Video, WatchlistIntent, TmdbFranchise, TmdbFranchisePart, TmdbProvider } from '../types'
 import { useTheme } from '../theme/ThemeContext'
 import { getWatchlistIntent, normalizeWatchlistIntent, WATCHLIST_INTENT_META } from '../utils/watchlistIntent'
@@ -793,7 +793,9 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
   const [sourcePackSeasonFilter, setSourcePackSeasonFilter] = useState('all')
   const [sourceEpisodeFilter, setSourceEpisodeFilter] = useState('all')
   const [sourceLanguageFilter, setSourceLanguageFilter] = useState<'all' | 'hindi'>('all')
-  const [sourceQualityFilter, setSourceQualityFilter] = useState<'all' | '2160p' | '1080p' | '720p' | '480p'>('all')
+  const [sourceQualityFilters, setSourceQualityFilters] = useState<('2160p' | '1080p' | '720p' | '480p')[]>([])
+  const [openSourceFilterDropdown, setOpenSourceFilterDropdown] = useState<'quality' | 'language' | 'season' | 'sub' | null>(null)
+  const sourceFilterMenuRef = useRef<HTMLDivElement>(null)
   const [showDownloadOptions, setShowDownloadOptions] = useState(false)
   const [startingSourceMagnet, setStartingSourceMagnet] = useState<string | null>(null)
   const [startedSourceMagnet, setStartedSourceMagnet] = useState<string | null>(null)
@@ -1198,7 +1200,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
     setDownloadSiteNotice(null)
     if (!initialSharedSource?.magnet) {
       setSourceLanguageFilter('all')
-      setSourceQualityFilter('all')
+      setSourceQualityFilters([])
       setSourceSeasonFilter('all')
       setSourcePackSeasonFilter('all')
       setSourceEpisodeFilter('all')
@@ -1874,7 +1876,8 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
     setSourcePackSeasonFilter('all')
     setSourceEpisodeFilter('all')
     setSourceLanguageFilter('all')
-    setSourceQualityFilter('all')
+    setSourceQualityFilters([])
+    setOpenSourceFilterDropdown(null)
     setShowDownloadOptions(false)
     setStartingSourceMagnet(null)
     setStartedSourceMagnet(null)
@@ -2172,11 +2175,35 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
 
   const sourceHindiCount = React.useMemo(() => sources.filter(s => s.isHindi).length, [sources])
 
-  const hasActiveSourceFilters = sourceLanguageFilter !== 'all' || sourceQualityFilter !== 'all' || sourceSeasonFilter !== 'all' || sourcePackSeasonFilter !== 'all' || sourceEpisodeFilter !== 'all'
+  const hasActiveSourceFilters = sourceLanguageFilter !== 'all' || sourceQualityFilters.length > 0 || sourceSeasonFilter !== 'all' || sourcePackSeasonFilter !== 'all' || sourceEpisodeFilter !== 'all'
+
+  const toggleQualityFilter = (quality: '2160p' | '1080p' | '720p' | '480p') => {
+    setSourceQualityFilters((prev) =>
+      prev.includes(quality) ? prev.filter((q) => q !== quality) : [...prev, quality]
+    )
+  }
+
+  useEffect(() => {
+    if (!openSourceFilterDropdown) return
+    const handleOutside = (e: MouseEvent) => {
+      if (sourceFilterMenuRef.current && !sourceFilterMenuRef.current.contains(e.target as Node)) {
+        setOpenSourceFilterDropdown(null)
+      }
+    }
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenSourceFilterDropdown(null)
+    }
+    document.addEventListener('mousedown', handleOutside)
+    document.addEventListener('keydown', handleEsc)
+    return () => {
+      document.removeEventListener('mousedown', handleOutside)
+      document.removeEventListener('keydown', handleEsc)
+    }
+  }, [openSourceFilterDropdown])
 
   const clearSourceFilters = () => {
     setSourceLanguageFilter('all')
-    setSourceQualityFilter('all')
+    setSourceQualityFilters([])
     setSourceSeasonFilter('all')
     setSourcePackSeasonFilter('all')
     setSourceEpisodeFilter('all')
@@ -2186,7 +2213,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
     return sources
       .filter(source => {
         if (sourceLanguageFilter === 'hindi' && !source.isHindi) return false
-        if (sourceQualityFilter !== 'all' && normalizeSourceQualityKey(source) !== sourceQualityFilter) return false
+        if (sourceQualityFilters.length > 0 && !sourceQualityFilters.includes(normalizeSourceQualityKey(source))) return false
 
         if (video.type === 'series') {
           if (sourceSeasonFilter === 'packs') {
@@ -2203,7 +2230,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
         return true
       })
       .sort((a, b) => getTorrentSourceHealthScore(b) - getTorrentSourceHealthScore(a))
-  }, [sources, sourceLanguageFilter, sourceQualityFilter, sourceSeasonFilter, sourcePackSeasonFilter, sourceEpisodeFilter, video.type])
+  }, [sources, sourceLanguageFilter, sourceQualityFilters, sourceSeasonFilter, sourcePackSeasonFilter, sourceEpisodeFilter, video.type])
 
   const trailerSeasonOptions = video.type === 'series'
     ? [...new Set([...seasons, ...trailerSeasons])].sort((a, b) => a - b)
@@ -4235,194 +4262,307 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                 </button>
               </div>
 
-              <div className="space-y-2 border-t border-white/[0.07] bg-white/[0.015] px-4 py-2.5">
-                <div className="flex items-center gap-2">
-                  <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-0.5 scrollbar-hide">
-                    {/* Language: fixed two-option segmented control — labels never change, only the active state does */}
-                    <div className="flex h-7 shrink-0 items-center gap-0.5 rounded-full bg-white/5 p-0.5 ring-1 ring-white/10" role="group" aria-label="Language filter">
-                      <button
-                        onClick={() => setSourceLanguageFilter('all')}
-                        title={`Show all languages (${sources.length})`}
-                        className={`flex h-6 items-center gap-1 rounded-full px-2.5 text-[10px] font-bold tracking-wide transition-all ${
-                          sourceLanguageFilter === 'all'
-                            ? 'bg-white text-black'
-                            : 'text-white/55 hover:text-white'
-                        }`}
-                      >
-                        All
-                        <span className={`rounded-full px-1.5 py-px text-[9px] font-black ${sourceLanguageFilter === 'all' ? 'bg-black/10 text-black/70' : 'bg-white/10 text-white/45'}`}>
-                          {sources.length}
-                        </span>
-                      </button>
-                      <button
-                        onClick={() => setSourceLanguageFilter('hindi')}
-                        title="Show Hindi / dual-audio only"
-                        className={`flex h-6 items-center gap-1 rounded-full px-2.5 text-[10px] font-bold tracking-wide transition-all ${
-                          sourceLanguageFilter === 'hindi'
-                            ? 'bg-[#FF9933] text-black'
-                            : 'text-white/55 hover:text-white'
-                        }`}
-                      >
-                        <Languages size={12} />
-                        Hindi
-                        <span className={`rounded-full px-1.5 py-px text-[9px] font-black ${sourceLanguageFilter === 'hindi' ? 'bg-black/10 text-black/70' : 'bg-[#FF9933]/15 text-[#FFB76B]'}`}>
-                          {sourceHindiCount}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {hasActiveSourceFilters && (
-                    <button
-                      onClick={clearSourceFilters}
-                      className="flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-[10px] font-bold tracking-wide text-white/45 transition-colors hover:bg-white/5 hover:text-white"
-                      title="Clear all filters"
-                    >
-                      <X size={12} />
-                      Clear
-                    </button>
-                  )}
-                  <button
-                    onClick={() => handleSearchSources(true)}
-                    disabled={searching || !video.tmdb_id}
-                    className="flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-white/5 px-3 text-[10px] font-bold tracking-wide text-white/60 ring-1 ring-white/10 transition-all hover:bg-white/10 hover:text-white disabled:opacity-50"
-                    title="Refresh sources"
-                  >
-                    {searching ? <Loader2 size={12} className="animate-spin" /> : <Search size={12} />}
-                    Refresh
-                  </button>
-                </div>
-
-                {/* Resolution: desired quality filter with live counts */}
-                <div className="flex items-center gap-1.5 overflow-x-auto py-0.5 scrollbar-hide">
-                  <span className="shrink-0 text-[9px] font-black uppercase tracking-[0.16em] text-white/35">Quality</span>
-                  {(['all', '2160p', '1080p', '720p'] as const).map(quality => {
-                    const isActive = sourceQualityFilter === quality
-                    const count = quality === 'all' ? sources.length : sourceQualityCounts[quality]
-                    const label = quality === 'all' ? 'All' : quality === '2160p' ? '4K' : quality
-                    return (
-                      <button
-                        key={quality}
-                        onClick={() => setSourceQualityFilter(quality)}
-                        title={quality === 'all' ? `All qualities (${sources.length})` : `${quality === '2160p' ? '2160p / 4K' : quality} (${count})`}
-                        className={`flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[10px] font-bold tracking-wide ring-1 transition-all ${
-                          isActive
-                            ? 'bg-white text-black ring-white'
-                            : count === 0 && sources.length > 0
-                              ? 'bg-transparent text-white/25 ring-white/[0.07]'
-                              : 'bg-white/5 text-white/55 ring-white/10 hover:bg-white/10 hover:text-white'
-                        }`}
-                      >
-                        {label}
-                        <span className={`rounded-full px-1 py-px text-[9px] font-black ${isActive ? 'bg-black/10 text-black/70' : 'bg-white/10 text-white/40'}`}>
-                          {count}
-                        </span>
-                      </button>
-                    )
-                  })}
-                </div>
-
-                {video.type === 'series' && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto py-0.5 scrollbar-hide">
-                    <span className="shrink-0 text-[9px] font-black uppercase tracking-[0.16em] text-white/35">Season</span>
+              <div className="border-t border-white/[0.07] px-4 py-2" style={{ backgroundColor: '#0b101b' }} ref={sourceFilterMenuRef}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {(() => {
-                      const packCount = sources.filter(s => isSourceSeasonPack(s)).length
-                      const seasonOptions: { value: string; label: string; count: number }[] = [
-                        { value: 'all', label: 'All', count: sources.length },
-                        { value: 'packs', label: 'Packs', count: packCount },
-                        ...sourceSeasons.map(season => ({
-                          value: season.toString(),
-                          label: `S${season}`,
-                          count: sources.filter(s => !isSourceSeasonPack(s) && s.parsedSeason === season).length
-                        }))
-                      ]
-                      return seasonOptions.map(option => {
-                        const isActive = sourceSeasonFilter === option.value
-                        return (
-                          <button
-                            key={option.value}
-                            onClick={() => {
-                              setSourceSeasonFilter(option.value)
-                              setSourcePackSeasonFilter('all')
-                              setSourceEpisodeFilter('all')
-                            }}
-                            title={option.value === 'all' ? `All seasons (${option.count})` : option.value === 'packs' ? `Season packs (${option.count})` : `Season ${option.value} (${option.count})`}
-                            className={`flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[10px] font-bold tracking-wide ring-1 transition-all ${
-                              isActive
-                                ? 'bg-white text-black ring-white'
-                                : option.count === 0 && sources.length > 0
-                                  ? 'bg-transparent text-white/25 ring-white/[0.07]'
-                                  : 'bg-white/5 text-white/55 ring-white/10 hover:bg-white/10 hover:text-white'
-                            }`}
-                          >
-                            {option.label}
-                            <span className={`rounded-full px-1 py-px text-[9px] font-black ${isActive ? 'bg-black/10 text-black/70' : 'bg-white/10 text-white/40'}`}>
-                              {option.count}
-                            </span>
-                          </button>
-                        )
+                      const triggerStyle = (isOpen: boolean, isFiltered: boolean): React.CSSProperties => ({
+                        backgroundColor: isOpen
+                          ? 'rgba(255, 255, 255, 0.16)'
+                          : isFiltered
+                            ? 'rgba(255, 255, 255, 0.11)'
+                            : 'rgba(255, 255, 255, 0.055)',
+                        borderColor: isOpen
+                          ? 'rgba(255, 255, 255, 0.38)'
+                          : isFiltered
+                            ? 'rgba(255, 255, 255, 0.24)'
+                            : 'rgba(255, 255, 255, 0.1)',
+                        color: isOpen || isFiltered ? '#ffffff' : 'rgba(255, 255, 255, 0.8)',
                       })
+
+                      const menuStyle: React.CSSProperties = {
+                        backgroundColor: '#111824',
+                        borderColor: 'rgba(255, 255, 255, 0.14)',
+                        color: '#ffffff',
+                      }
+
+                      const optionStyle = (isSelected: boolean, isEmpty = false): React.CSSProperties => ({
+                        backgroundColor: isSelected ? 'rgba(255, 255, 255, 0.12)' : 'transparent',
+                        color: isSelected
+                          ? '#ffffff'
+                          : isEmpty
+                            ? 'rgba(255, 255, 255, 0.3)'
+                            : 'rgba(255, 255, 255, 0.78)',
+                      })
+
+                      const qualityLabel =
+                        sourceQualityFilters.length === 0
+                          ? 'All'
+                          : sourceQualityFilters.map((q) => (q === '2160p' ? '4K' : q)).join(', ')
+
+                      const packCount = video.type === 'series' ? sources.filter((s) => isSourceSeasonPack(s)).length : 0
+                      const seasonOptions =
+                        video.type === 'series'
+                          ? [
+                              { value: 'all', label: 'All Seasons', count: sources.length },
+                              { value: 'packs', label: 'Season Packs', count: packCount },
+                              ...sourceSeasons.map((season) => ({
+                                value: season.toString(),
+                                label: `Season ${season}`,
+                                count: sources.filter((s) => !isSourceSeasonPack(s) && s.parsedSeason === season).length,
+                              })),
+                            ]
+                          : []
+
+                      const renderSingleDropdown = (
+                        id: 'language' | 'season' | 'sub',
+                        prefix: string,
+                        displayValue: string,
+                        selectedValue: string,
+                        options: { value: string; label: string; count: number }[],
+                        onSelect: (value: string) => void
+                      ) => {
+                        const isOpen = openSourceFilterDropdown === id
+                        const isFiltered = selectedValue !== 'all'
+                        return (
+                          <div className="relative" key={id}>
+                            <button
+                              type="button"
+                              onClick={() => setOpenSourceFilterDropdown((prev) => (prev === id ? null : id))}
+                              style={triggerStyle(isOpen, isFiltered)}
+                              className="flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors hover:brightness-125"
+                            >
+                              <span style={{ color: 'rgba(255, 255, 255, 0.48)' }}>{prefix}:</span>
+                              <span>{displayValue}</span>
+                              <ChevronDown
+                                size={12}
+                                style={{ color: 'rgba(255, 255, 255, 0.55)' }}
+                                className={`transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}`}
+                              />
+                            </button>
+
+                            {isOpen && (
+                              <div
+                                style={menuStyle}
+                                className="absolute left-0 top-full z-30 mt-1.5 max-h-64 w-44 overflow-y-auto rounded-xl border p-1 shadow-[0_16px_48px_rgba(0,0,0,0.75)]"
+                              >
+                                {options.map((option) => {
+                                  const isActive = selectedValue === option.value
+                                  return (
+                                    <button
+                                      key={option.value}
+                                      type="button"
+                                      onClick={() => {
+                                        onSelect(option.value)
+                                        setOpenSourceFilterDropdown(null)
+                                      }}
+                                      style={optionStyle(isActive, option.count === 0 && sources.length > 0)}
+                                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors hover:bg-white/[0.07]"
+                                    >
+                                      <span className="flex items-center gap-1.5">
+                                        <Check size={11} strokeWidth={3} style={{ opacity: isActive ? 1 : 0 }} />
+                                        {option.label}
+                                      </span>
+                                      <span style={{ color: 'rgba(255, 255, 255, 0.4)' }} className="text-[10px]">
+                                        {option.count}
+                                      </span>
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )
+                      }
+
+                      const languageOptions = [
+                        { value: 'all', label: 'All Languages', count: sources.length },
+                        { value: 'hindi', label: 'Hindi / Dual', count: sourceHindiCount },
+                      ]
+
+                      const packSeasonOptions = ['all', ...sourcePackSeasons.map(String)].map((value) => ({
+                        value,
+                        label: value === 'all' ? 'Any Season' : `Season ${value}`,
+                        count:
+                          value === 'all'
+                            ? packCount
+                            : sources.filter((s) => isSourceSeasonPack(s) && s.parsedSeason === Number(value)).length,
+                      }))
+
+                      const episodeOptions = ['all', ...sourceEpisodes.map(String)].map((value) => ({
+                        value,
+                        label: value === 'all' ? 'All Episodes' : `Episode ${value}`,
+                        count:
+                          value === 'all'
+                            ? sources.filter((s) => !isSourceSeasonPack(s) && s.parsedSeason === Number(sourceSeasonFilter)).length
+                            : sources.filter(
+                                (s) =>
+                                  !isSourceSeasonPack(s) &&
+                                  s.parsedSeason === Number(sourceSeasonFilter) &&
+                                  s.parsedEpisode === Number(value)
+                              ).length,
+                      }))
+
+                      return (
+                        <>
+                          {/* 1. Quality Dropdown (Multi-select) */}
+                          <div className="relative">
+                            <button
+                              type="button"
+                              onClick={() => setOpenSourceFilterDropdown((prev) => (prev === 'quality' ? null : 'quality'))}
+                              style={triggerStyle(openSourceFilterDropdown === 'quality', sourceQualityFilters.length > 0)}
+                              className="flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors hover:brightness-125"
+                            >
+                              <span style={{ color: 'rgba(255, 255, 255, 0.48)' }}>Quality:</span>
+                              <span>{qualityLabel}</span>
+                              <ChevronDown
+                                size={12}
+                                style={{ color: 'rgba(255, 255, 255, 0.55)' }}
+                                className={`transition-transform duration-150 ${openSourceFilterDropdown === 'quality' ? 'rotate-180' : ''}`}
+                              />
+                            </button>
+
+                            {openSourceFilterDropdown === 'quality' && (
+                              <div
+                                style={menuStyle}
+                                className="absolute left-0 top-full z-30 mt-1.5 w-44 rounded-xl border p-1 shadow-[0_16px_48px_rgba(0,0,0,0.75)]"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => setSourceQualityFilters([])}
+                                  style={optionStyle(sourceQualityFilters.length === 0)}
+                                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors hover:bg-white/[0.07]"
+                                >
+                                  <span className="flex items-center gap-1.5">
+                                    <Check size={11} strokeWidth={3} style={{ opacity: sourceQualityFilters.length === 0 ? 1 : 0 }} />
+                                    All Qualities
+                                  </span>
+                                  <span style={{ color: 'rgba(255, 255, 255, 0.4)' }} className="text-[10px]">
+                                    {sources.length}
+                                  </span>
+                                </button>
+                                <div className="my-1 border-t" style={{ borderColor: 'rgba(255, 255, 255, 0.08)' }} />
+                                {(['2160p', '1080p', '720p', '480p'] as const).map((quality) => {
+                                  const isSelected = sourceQualityFilters.includes(quality)
+                                  const count = sourceQualityCounts[quality]
+                                  const label = quality === '2160p' ? '4K (2160p)' : quality
+                                  return (
+                                    <button
+                                      key={quality}
+                                      type="button"
+                                      onClick={() => toggleQualityFilter(quality)}
+                                      style={optionStyle(isSelected, count === 0 && sources.length > 0)}
+                                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors hover:bg-white/[0.07]"
+                                    >
+                                      <span className="flex items-center gap-1.5">
+                                        <span
+                                          style={{
+                                            borderColor: isSelected ? '#ffffff' : 'rgba(255, 255, 255, 0.28)',
+                                            backgroundColor: isSelected ? '#ffffff' : 'transparent',
+                                            color: '#0b101b',
+                                          }}
+                                          className="flex h-3.5 w-3.5 items-center justify-center rounded border"
+                                        >
+                                          {isSelected && <Check size={9} strokeWidth={3.5} />}
+                                        </span>
+                                        {label}
+                                      </span>
+                                      <span style={{ color: 'rgba(255, 255, 255, 0.4)' }} className="text-[10px]">
+                                        {count}
+                                      </span>
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* 2. Language Dropdown */}
+                          {renderSingleDropdown(
+                            'language',
+                            'Lang',
+                            sourceLanguageFilter === 'hindi' ? 'Hindi' : 'All',
+                            sourceLanguageFilter,
+                            languageOptions,
+                            (val) => setSourceLanguageFilter(val as 'all' | 'hindi')
+                          )}
+
+                          {/* 3. Season Dropdown (for series) */}
+                          {video.type === 'series' &&
+                            renderSingleDropdown(
+                              'season',
+                              'Season',
+                              sourceSeasonFilter === 'all' ? 'All' : sourceSeasonFilter === 'packs' ? 'Packs' : `S${sourceSeasonFilter}`,
+                              sourceSeasonFilter,
+                              seasonOptions,
+                              (val) => {
+                                setSourceSeasonFilter(val)
+                                setSourcePackSeasonFilter('all')
+                                setSourceEpisodeFilter('all')
+                              }
+                            )}
+
+                          {/* 4a. Pack Season Dropdown */}
+                          {video.type === 'series' &&
+                            sourceSeasonFilter === 'packs' &&
+                            sourcePackSeasons.length > 0 &&
+                            renderSingleDropdown(
+                              'sub',
+                              'Pack',
+                              sourcePackSeasonFilter === 'all' ? 'Any' : `S${sourcePackSeasonFilter}`,
+                              sourcePackSeasonFilter,
+                              packSeasonOptions,
+                              setSourcePackSeasonFilter
+                            )}
+
+                          {/* 4b. Episode Dropdown */}
+                          {video.type === 'series' &&
+                            sourceSeasonFilter !== 'all' &&
+                            sourceSeasonFilter !== 'packs' &&
+                            sourceEpisodes.length > 0 &&
+                            renderSingleDropdown(
+                              'sub',
+                              'Ep',
+                              sourceEpisodeFilter === 'all' ? 'All' : `E${sourceEpisodeFilter}`,
+                              sourceEpisodeFilter,
+                              episodeOptions,
+                              setSourceEpisodeFilter
+                            )}
+                        </>
+                      )
                     })()}
                   </div>
-                )}
 
-                {video.type === 'series' && sourceSeasonFilter === 'packs' && sourcePackSeasons.length > 0 && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto py-0.5 scrollbar-hide">
-                    <span className="shrink-0 text-[9px] font-black uppercase tracking-[0.16em] text-white/35">Pack</span>
-                    {['all', ...sourcePackSeasons.map(String)].map(value => {
-                      const isActive = sourcePackSeasonFilter === value
-                      const count = value === 'all'
-                        ? sources.filter(s => isSourceSeasonPack(s)).length
-                        : sources.filter(s => isSourceSeasonPack(s) && s.parsedSeason === Number(value)).length
-                      return (
-                        <button
-                          key={value}
-                          onClick={() => setSourcePackSeasonFilter(value)}
-                          title={value === 'all' ? `Any pack (${count})` : `Season ${value} pack (${count})`}
-                          className={`flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[10px] font-bold tracking-wide ring-1 transition-all ${
-                            isActive
-                              ? 'bg-white text-black ring-white'
-                              : 'bg-white/5 text-white/55 ring-white/10 hover:bg-white/10 hover:text-white'
-                          }`}
-                        >
-                          {value === 'all' ? 'Any' : `S${value}`}
-                          <span className={`rounded-full px-1 py-px text-[9px] font-black ${isActive ? 'bg-black/10 text-black/70' : 'bg-white/10 text-white/40'}`}>
-                            {count}
-                          </span>
-                        </button>
-                      )
-                    })}
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {hasActiveSourceFilters && (
+                      <button
+                        type="button"
+                        onClick={clearSourceFilters}
+                        style={{ color: 'rgba(255, 255, 255, 0.55)' }}
+                        className="flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-semibold transition-colors hover:bg-white/[0.06] hover:text-white"
+                        title="Reset all filters"
+                      >
+                        <X size={12} />
+                        Reset
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleSearchSources(true)}
+                      disabled={searching || !video.tmdb_id}
+                      style={{
+                        backgroundColor: 'rgba(255, 255, 255, 0.055)',
+                        borderColor: 'rgba(255, 255, 255, 0.1)',
+                        color: 'rgba(255, 255, 255, 0.78)',
+                      }}
+                      className="flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors hover:brightness-125 disabled:opacity-50"
+                      title="Refresh sources"
+                    >
+                      {searching ? <Loader2 size={12} className="animate-spin" /> : <Search size={12} />}
+                      Refresh
+                    </button>
                   </div>
-                )}
-
-                {video.type === 'series' && sourceSeasonFilter !== 'all' && sourceSeasonFilter !== 'packs' && sourceEpisodes.length > 0 && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto py-0.5 scrollbar-hide">
-                    <span className="shrink-0 text-[9px] font-black uppercase tracking-[0.16em] text-white/35">Episode</span>
-                    {['all', ...sourceEpisodes.map(String)].map(value => {
-                      const isActive = sourceEpisodeFilter === value
-                      const count = value === 'all'
-                        ? sources.filter(s => !isSourceSeasonPack(s) && s.parsedSeason === Number(sourceSeasonFilter)).length
-                        : sources.filter(s => !isSourceSeasonPack(s) && s.parsedSeason === Number(sourceSeasonFilter) && s.parsedEpisode === Number(value)).length
-                      return (
-                        <button
-                          key={value}
-                          onClick={() => setSourceEpisodeFilter(value)}
-                          title={value === 'all' ? `All episodes (${count})` : `Episode ${value} (${count})`}
-                          className={`flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[10px] font-bold tracking-wide ring-1 transition-all ${
-                            isActive
-                              ? 'bg-white text-black ring-white'
-                              : 'bg-white/5 text-white/55 ring-white/10 hover:bg-white/10 hover:text-white'
-                          }`}
-                        >
-                          {value === 'all' ? 'All' : `E${value}`}
-                          <span className={`rounded-full px-1 py-px text-[9px] font-black ${isActive ? 'bg-black/10 text-black/70' : 'bg-white/10 text-white/40'}`}>
-                            {count}
-                          </span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
+                </div>
               </div>
             </div>
 

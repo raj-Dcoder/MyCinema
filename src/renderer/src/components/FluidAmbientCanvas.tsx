@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useMemo } from 'react'
-import { useTheme } from '../theme/ThemeContext'
+import { useTheme, FLUID_AMBIENT_STYLES } from '../theme/ThemeContext'
 
 interface FluidAmbientCanvasProps {
   isPlaybackActive?: boolean
@@ -33,6 +33,8 @@ uniform vec3 u_color_tertiary;
 uniform vec3 u_color_sheen;
 uniform float u_is_light;
 uniform float u_intensity;
+uniform int u_mode;
+uniform vec2 u_mouse;
 
 varying vec2 v_uv;
 
@@ -63,61 +65,167 @@ float snoise(vec2 v) {
   return 130.0 * dot(m, g);
 }
 
-void main() {
-  vec2 uv = v_uv;
-  vec2 p = uv;
-  p.x *= (u_resolution.x / u_resolution.y);
+float hash21(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
 
-  // Calm, graceful liquid silk motion
-  float t = u_time * 0.24;
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash21(i + vec2(0.0, 0.0)), hash21(i + vec2(1.0, 0.0)), u.x),
+    mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
 
-  // Flow vectors for organic morphing
+vec3 renderLiquidSilk(vec2 p, float t) {
   vec2 q = vec2(
     sin(p.x * 1.4 + t * 0.20) + cos(p.y * 1.2 - t * 0.15),
     cos(p.x * 1.1 - t * 0.16) + sin(p.y * 1.5 + t * 0.18)
   );
-
-  // Simplex domain warping
   vec2 r = vec2(
     snoise(p * 1.05 + q * 0.5 + vec2(t * 0.12, -t * 0.09)),
     snoise(p * 1.05 + q * 0.5 + vec2(-t * 0.10, t * 0.14) + vec2(4.2, 1.9))
   );
-
-  // Dual wave interference for rich silk folds
   float wave1 = snoise(p * 1.2 + r * 1.0 + vec2(t * 0.07, t * 0.09));
   float wave2 = sin((p.x + r.x * 0.6) * 2.5 + t * 0.16) * cos((p.y + r.y * 0.6) * 2.0 - t * 0.13);
   float ribbon = wave1 * 0.65 + wave2 * 0.35;
-
-  // Normalize ribbon to 0..1
   float normRibbon = clamp(0.5 + 0.5 * ribbon, 0.0, 1.0);
-
-  // Soft, velvety sheen (smooth, not harsh or shiny)
   float ridge = 1.0 - abs(ribbon - 0.15);
   float sheen = pow(clamp(ridge, 0.0, 1.0), 3.0) * 0.18;
-
-  // Secondary gentle ambient glow
   float softSheen = pow(clamp(1.0 - abs(ribbon + 0.35), 0.0, 1.0), 2.2) * 0.12;
 
-  vec3 col;
   if (u_is_light > 0.5) {
-    // High-visibility, soft fluid silk ribbons in Light Mode:
     vec3 ribbonCol = mix(u_color_secondary, u_color_primary, smoothstep(0.20, 0.70, normRibbon));
     ribbonCol = mix(ribbonCol, u_color_tertiary, smoothstep(0.15, 0.65, length(r) * 0.55));
-    col = mix(u_color_bg, ribbonCol, 0.28 + 0.34 * normRibbon);
+    vec3 col = mix(u_color_bg, ribbonCol, 0.28 + 0.34 * normRibbon);
     col += u_color_sheen * (sheen * 0.12 + softSheen * 0.08);
-    col = clamp(col, 0.0, 1.0);
+    return clamp(col, 0.0, 1.0);
+  }
+  vec3 ribbonCol = mix(u_color_secondary * 0.58, u_color_primary * 0.65, smoothstep(0.20, 0.75, normRibbon));
+  ribbonCol = mix(ribbonCol, u_color_tertiary * 0.52, smoothstep(0.12, 0.65, length(r) * 0.50));
+  vec3 col = mix(u_color_bg, ribbonCol, 0.18 + 0.44 * normRibbon);
+  col += u_color_sheen * (sheen * 0.04 + softSheen * 0.05) * u_intensity;
+  return col;
+}
+
+vec3 renderMeshOrbs(vec2 uv, float aspect, float t) {
+  vec2 c1 = vec2(0.5 + 0.35 * sin(t * 0.25), 0.55 + 0.28 * cos(t * 0.19));
+  vec2 c2 = vec2(0.5 + 0.40 * cos(t * 0.17 + 1.2), 0.45 + 0.32 * sin(t * 0.23));
+  vec2 c3 = vec2(0.5 + 0.30 * sin(t * 0.21 + 2.4), 0.50 + 0.30 * cos(t * 0.15 + 1.0));
+
+  float d1 = length((uv - c1) * vec2(aspect, 1.0));
+  float d2 = length((uv - c2) * vec2(aspect, 1.0));
+  float d3 = length((uv - c3) * vec2(aspect, 1.0));
+
+  float w1 = exp(-d1 * d1 * 2.2);
+  float w2 = exp(-d2 * d2 * 2.4);
+  float w3 = exp(-d3 * d3 * 2.6);
+
+  float strength = (u_is_light > 0.5 ? 0.32 : 0.44) * clamp(u_intensity, 0.35, 1.3);
+  vec3 col = u_color_bg;
+  col = mix(col, u_color_primary, w1 * strength);
+  col = mix(col, u_color_secondary, w2 * strength * 0.9);
+  col = mix(col, u_color_tertiary, w3 * strength * 0.75);
+  return col;
+}
+
+vec3 renderAuroraMist(vec2 uv, vec2 p, float t) {
+  float wave = sin(p.x * 2.2 + t * 0.22) * 0.18 + sin(p.x * 4.1 - t * 0.15) * 0.08;
+  float n = vnoise(vec2(p.x * 2.0 + t * 0.08, p.y * 0.8 - t * 0.05));
+  float band1 = exp(-pow((uv.y - (0.62 + wave + n * 0.12)) * 3.2, 2.0));
+  float band2 = exp(-pow((uv.y - (0.45 - wave * 0.7 + n * 0.10)) * 3.8, 2.0));
+  float curtain = 0.65 + 0.35 * sin(p.x * 6.0 + n * 4.0 + t * 0.3);
+
+  float s = (u_is_light > 0.5 ? 0.28 : 0.42) * clamp(u_intensity, 0.35, 1.3);
+  vec3 col = u_color_bg;
+  col = mix(col, u_color_primary, band1 * curtain * s);
+  col = mix(col, u_color_tertiary, band2 * curtain * s * 0.75);
+  return col;
+}
+
+vec3 renderHorizonEclipse(vec2 uv, float aspect, float t) {
+  float breath = 0.92 + 0.08 * sin(t * 0.45);
+  vec2 center = vec2(0.5, 1.18);
+  float d = length((uv - center) * vec2(aspect * 0.68, 1.0));
+  float arc = exp(-pow((d - 0.52) * 4.2, 2.0)) * breath;
+  float softWash = exp(-d * 1.9) * breath;
+
+  float s = (u_is_light > 0.5 ? 0.30 : 0.52) * clamp(u_intensity, 0.35, 1.3);
+  vec3 col = u_color_bg;
+  col = mix(col, u_color_secondary, softWash * s * 0.65);
+  col = mix(col, u_color_primary, arc * s);
+  col = mix(col, u_color_tertiary, pow(arc, 2.2) * s * 0.5);
+  return col;
+}
+
+vec3 renderLiquidCaustics(vec2 uv, vec2 p, float t) {
+  vec2 q = p * 2.6;
+  float v1 = sin(q.x + sin(q.y + t * 0.25));
+  float v2 = sin(q.y + sin(q.x - t * 0.22));
+  float v3 = sin(q.x * 0.7 - q.y * 0.8 + t * 0.18);
+  float caustic = pow(clamp(1.0 - abs(v1 + v2 + v3) * 0.35, 0.0, 1.0), 4.5);
+
+  float vignette = smoothstep(1.35, 0.2, length(uv - 0.5));
+  float s = (u_is_light > 0.5 ? 0.18 : 0.30) * clamp(u_intensity, 0.35, 1.3);
+  vec3 col = u_color_bg;
+  col = mix(col, mix(u_color_primary, u_color_tertiary, 0.5 + 0.5 * sin(t * 0.2 + p.x)), caustic * vignette * s);
+  return col;
+}
+
+vec3 renderVelvetGrain(vec2 p, float t) {
+  float n1 = vnoise(p * 1.4 + vec2(t * 0.08, -t * 0.06));
+  float n2 = vnoise(p * 2.2 - vec2(t * 0.05, t * 0.09) + n1);
+  float wave = smoothstep(0.15, 0.85, n2);
+
+  float s = (u_is_light > 0.5 ? 0.24 : 0.38) * clamp(u_intensity, 0.35, 1.3);
+  vec3 tone = mix(u_color_secondary, u_color_primary, wave);
+  vec3 col = mix(u_color_bg, tone, (0.25 + 0.55 * wave) * s);
+  float grain = (hash21(gl_FragCoord.xy + fract(t) * 100.0) - 0.5) * 0.026;
+  return clamp(col + grain, 0.0, 1.0);
+}
+
+vec3 renderZenRipples(vec2 uv, float aspect, float t) {
+  float d = length((uv - u_mouse) * vec2(aspect, 1.0));
+  float r1 = sin(d * 10.0 - t * 0.9) * 0.5 + 0.5;
+  float r2 = sin(d * 5.0 - t * 0.5 + 1.5) * 0.5 + 0.5;
+  float falloff = exp(-d * 2.1);
+
+  float ring = pow(r1 * 0.55 + r2 * 0.45, 2.2) * falloff;
+  float s = (u_is_light > 0.5 ? 0.24 : 0.44) * clamp(u_intensity, 0.35, 1.3);
+  vec3 col = u_color_bg;
+  col = mix(col, mix(u_color_secondary, u_color_primary, falloff), ring * s);
+  return col;
+}
+
+void main() {
+  vec2 uv = v_uv;
+  vec2 p = uv;
+  float aspect = u_resolution.x / max(u_resolution.y, 1.0);
+  p.x *= aspect;
+
+  vec3 col = u_color_bg;
+  if (u_mode == 0) {
+    col = renderLiquidSilk(p, u_time * 0.24);
+  } else if (u_mode == 1) {
+    col = renderMeshOrbs(uv, aspect, u_time);
+  } else if (u_mode == 2) {
+    col = renderAuroraMist(uv, p, u_time);
+  } else if (u_mode == 3) {
+    col = renderHorizonEclipse(uv, aspect, u_time);
+  } else if (u_mode == 4) {
+    col = renderLiquidCaustics(uv, p, u_time);
+  } else if (u_mode == 5) {
+    col = renderVelvetGrain(p, u_time);
   } else {
-    // Velvety, matte, atmospheric dark mode (comfortably luminous, zero harsh plastic shine)
-    vec3 ribbonCol = mix(u_color_secondary * 0.58, u_color_primary * 0.65, smoothstep(0.20, 0.75, normRibbon));
-    ribbonCol = mix(ribbonCol, u_color_tertiary * 0.52, smoothstep(0.12, 0.65, length(r) * 0.50));
-    
-    // Smooth, comfortably luminous ambient wash (lifted slightly so it is not pitch black)
-    col = mix(u_color_bg, ribbonCol, 0.18 + 0.44 * normRibbon);
-    // Subtle diffuse glow without harsh specular glints
-    col += u_color_sheen * (sheen * 0.04 + softSheen * 0.05) * u_intensity;
+    col = renderZenRipples(uv, aspect, u_time);
   }
 
-  gl_FragColor = vec4(col, 1.0);
+  // Subtle dither to eliminate 8-bit gradient banding
+  col += (hash21(gl_FragCoord.xy) - 0.5) * 0.005;
+  gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 `
 
@@ -250,7 +358,13 @@ export const FluidAmbientCanvas: React.FC<FluidAmbientCanvasProps> = ({
     currentHaloPreset,
     haloChroma,
     theme,
+    fluidAmbientStyle,
   } = useTheme()
+
+  const activeStylePreset = useMemo(
+    () => FLUID_AMBIENT_STYLES.find((s) => s.id === fluidAmbientStyle) || FLUID_AMBIENT_STYLES[0],
+    [fluidAmbientStyle],
+  )
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [webGLError, setWebGLError] = useState(false)
@@ -309,6 +423,17 @@ export const FluidAmbientCanvas: React.FC<FluidAmbientCanvasProps> = ({
   }, [isStealth, currentHaloPreset, haloChroma])
 
   // Mutable refs for animation loop
+  const mouseRef = useRef({ x: 0.5, y: 0.5, tx: 0.5, ty: 0.5 })
+
+  useEffect(() => {
+    const onMouseMove = (e: MouseEvent) => {
+      mouseRef.current.tx = e.clientX / Math.max(window.innerWidth, 1)
+      mouseRef.current.ty = 1.0 - e.clientY / Math.max(window.innerHeight, 1)
+    }
+    window.addEventListener('mousemove', onMouseMove, { passive: true })
+    return () => window.removeEventListener('mousemove', onMouseMove)
+  }, [])
+
   const uniformsRef = useRef({
     bg: palette.bg,
     primary: palette.p,
@@ -317,6 +442,7 @@ export const FluidAmbientCanvas: React.FC<FluidAmbientCanvasProps> = ({
     sheen: palette.sheen,
     isLight: theme === 'light' ? 1.0 : 0.0,
     intensity: intensityVal,
+    modeIndex: activeStylePreset.modeIndex,
   })
 
   useEffect(() => {
@@ -328,8 +454,9 @@ export const FluidAmbientCanvas: React.FC<FluidAmbientCanvasProps> = ({
       sheen: palette.sheen,
       isLight: theme === 'light' ? 1.0 : 0.0,
       intensity: intensityVal,
+      modeIndex: activeStylePreset.modeIndex,
     }
-  }, [palette, theme, intensityVal])
+  }, [palette, theme, intensityVal, activeStylePreset.modeIndex])
 
   // Setup WebGL Shader & Loop
   useEffect(() => {
@@ -419,6 +546,8 @@ export const FluidAmbientCanvas: React.FC<FluidAmbientCanvasProps> = ({
     const uSheenLoc = gl.getUniformLocation(program, 'u_color_sheen')
     const uLightLoc = gl.getUniformLocation(program, 'u_is_light')
     const uIntensityLoc = gl.getUniformLocation(program, 'u_intensity')
+    const uModeLoc = gl.getUniformLocation(program, 'u_mode')
+    const uMouseLoc = gl.getUniformLocation(program, 'u_mouse')
 
     const updateCanvasDimensions = () => {
       const targetWidth = 640
@@ -463,6 +592,11 @@ export const FluidAmbientCanvas: React.FC<FluidAmbientCanvasProps> = ({
         // Advance time smoothly
         accumulatedTime += (delta / 1000)
 
+        // Smooth mouse interpolation for interactive modes
+        const m = mouseRef.current
+        m.x += (m.tx - m.x) * 0.06
+        m.y += (m.ty - m.y) * 0.06
+
         // Upload uniforms on every frame for immediate color responsiveness
         gl.uniform1f(uTimeLoc, accumulatedTime)
         gl.uniform2f(uResolutionLoc, canvas.width, canvas.height)
@@ -475,6 +609,8 @@ export const FluidAmbientCanvas: React.FC<FluidAmbientCanvasProps> = ({
         gl.uniform3fv(uSheenLoc, u.sheen)
         gl.uniform1f(uLightLoc, u.isLight)
         gl.uniform1f(uIntensityLoc, u.intensity)
+        gl.uniform1i(uModeLoc, u.modeIndex)
+        gl.uniform2f(uMouseLoc, m.x, m.y)
 
         gl.drawArrays(gl.TRIANGLES, 0, 6)
       }
@@ -528,8 +664,8 @@ export const FluidAmbientCanvas: React.FC<FluidAmbientCanvasProps> = ({
         ref={canvasRef}
         className="pointer-events-none absolute inset-0 h-full w-full object-cover transition-all duration-700 ease-out will-change-transform"
         style={{
-          filter: 'blur(26px)',
-          transform: 'scale(1.05) translate3d(0,0,0)',
+          filter: activeStylePreset.blurPx > 0 ? `blur(${activeStylePreset.blurPx}px)` : 'none',
+          transform: `scale(${activeStylePreset.blurPx > 0 ? 1.05 : 1.0}) translate3d(0,0,0)`,
         }}
       />
     </div>

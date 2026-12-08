@@ -769,6 +769,12 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     if (wanted.length > 0) safePrioritizeTempFiles(sid, wanted)
   }
   const [seriesCatalog, setSeriesCatalog] = useState<{ seasonNumber: number; episodeNumber: number; name?: string }[]>([])
+  const [resolvedLogoPath, setResolvedLogoPath] = useState<string | null>(null)
+  const [showEndScreenFacts, setShowEndScreenFacts] = useState(false)
+  const [endScreenFacts, setEndScreenFacts] = useState<string[]>([])
+  const [endScreenFactSource, setEndScreenFactSource] = useState<string>('')
+  const [endScreenFactIdx, setEndScreenFactIdx] = useState(0)
+  const [endScreenFactsStatus, setEndScreenFactsStatus] = useState<'idle' | 'loading' | 'ready' | 'empty'>('idle')
   const [episodeSwitchState, setEpisodeSwitchState] = useState<{ status: 'searching' | 'error'; label?: string } | null>(null)
 
   // In-player magnet sources panel
@@ -1300,6 +1306,69 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     }).catch(() => {})
     return () => { cancelled = true }
   }, [currentVideo.tmdb_id, currentVideo.type])
+
+  // Fetch TMDB title logo on demand when not stored on the local video entry
+  useEffect(() => {
+    setResolvedLogoPath(null)
+    if (currentVideo.logo_path || !currentVideo.tmdb_id) return
+    if (currentVideo.type !== 'series' && currentVideo.type !== 'movie') return
+    let cancelled = false
+    window.api.getTmdbTitleLogo(currentVideo.type === 'series' ? 'series' : 'movie', currentVideo.tmdb_id)
+      .then((logoPath) => {
+        if (!cancelled) setResolvedLogoPath(logoPath || null)
+      })
+      .catch(() => {
+        if (!cancelled) setResolvedLogoPath(null)
+      })
+    return () => { cancelled = true }
+  }, [currentVideo.tmdb_id, currentVideo.type, currentVideo.logo_path])
+
+  // Pre-fetch short Wikipedia trivia/facts as soon as the End Screen opens
+  // so clicking "Fun Facts" reveals them instantly (never stuck loading).
+  useEffect(() => {
+    setShowEndScreenFacts(false)
+    setEndScreenFacts([])
+    setEndScreenFactSource('')
+    setEndScreenFactIdx(0)
+    if (!hasEnded) {
+      setEndScreenFactsStatus('idle')
+      return
+    }
+    if (currentVideo.type !== 'movie' && currentVideo.type !== 'series') {
+      setEndScreenFactsStatus('empty')
+      return
+    }
+    const factTitle = currentVideo.type === 'series' && currentVideo.series_name
+      ? currentVideo.series_name
+      : currentVideo.title
+    if ((!factTitle && !currentVideo.tmdb_id) || !window.api.getEndScreenFacts) {
+      setEndScreenFactsStatus('empty')
+      return
+    }
+    let cancelled = false
+    setEndScreenFactsStatus('loading')
+    window.api.getEndScreenFacts({
+      title: factTitle || '',
+      type: currentVideo.type,
+      year: currentVideo.release_year ?? null,
+      tmdbId: currentVideo.tmdb_id ?? null,
+    })
+      .then((res) => {
+        if (cancelled) return
+        if (res?.facts?.length) {
+          setEndScreenFacts(res.facts)
+          setEndScreenFactSource(res.sourceTitle || '')
+          setEndScreenFactIdx(0)
+          setEndScreenFactsStatus('ready')
+        } else {
+          setEndScreenFactsStatus('empty')
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setEndScreenFactsStatus('empty')
+      })
+    return () => { cancelled = true }
+  }, [hasEnded, currentVideo.title, currentVideo.series_name, currentVideo.type, currentVideo.release_year, currentVideo.tmdb_id])
 
   // Measure card dimensions for the border progress SVG
   useEffect(() => {
@@ -3743,7 +3812,9 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       Number(ep.season || 1) === targetSeason && Number(ep.episode) === targetEpisode
     )
     if (local) return local
-    // 3. Source search + new temp stream (single-episode magnets)
+    // 3. Source search + new temp stream (only when already in a streaming context)
+    const isStreamingContext = Boolean(currentVideo.streamSourceId) || isTorrentStreamPath(currentVideo.file_path)
+    if (!isStreamingContext) return null
     return searchAndStreamEpisode(targetSeason, targetEpisode)
   }
 
@@ -3900,18 +3971,22 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       if (episodeTransitionGuardRef.current) return
       episodeTransitionGuardRef.current = true
 
+      const isStreamingContext = Boolean(currentVideo.streamSourceId) || isTorrentStreamPath(currentVideo.file_path)
       const currentSeason = Number(currentVideo.season || 1)
       const currentEpisode = Number(currentVideo.episode || 0)
       let target: { season: number; episode: number } | null = null
 
       // Check mergedEpisodeList first so season boundaries (e.g. S1E10 -> S2E01) transition correctly
-      const rosterIndex = mergedEpisodeList.findIndex(entry => 
+      // and the true last episode of a local series or TMDB-synced catalog never invents a non-existent episode.
+      const rosterIndex = mergedEpisodeList.findIndex(entry =>
         entry.season === currentSeason && entry.episode === currentEpisode
       )
-      if (rosterIndex !== -1 && rosterIndex < mergedEpisodeList.length - 1) {
-        const next = mergedEpisodeList[rosterIndex + 1]
-        target = { season: next.season, episode: next.episode }
-      } else if (currentEpisode > 0) {
+      if (rosterIndex !== -1) {
+        if (rosterIndex < mergedEpisodeList.length - 1) {
+          const next = mergedEpisodeList[rosterIndex + 1]
+          target = { season: next.season, episode: next.episode }
+        }
+      } else if (isStreamingContext && seriesCatalog.length === 0 && currentEpisode > 0) {
         target = { season: currentSeason, episode: currentEpisode + 1 }
       }
 
@@ -3991,10 +4066,9 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
         }
       }
 
-      // No next-episode candidate — never close the player for series; surface it instead.
-      console.warn('[VideoPlayer] playNextEpisode: no next-episode candidate for series')
-      setEpisodeSwitchState({ status: 'error', label: 'Could not determine the next episode' })
+      // No next-episode candidate (last episode of the season/series) — show the finished end screen cleanly.
       episodeTransitionGuardRef.current = false
+      showPlaybackFinished()
     } else {
       const isStream = Boolean(currentVideo.streamSourceId) || isTorrentStreamPath(currentVideo.file_path)
       if (isStream) {
@@ -4044,21 +4118,16 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     const currentEpisode = Number(currentVideo.episode || 0)
     let target: { season: number; episode: number } | null = null
 
-    if (currentEpisode > 0) {
-      target = { season: currentSeason, episode: currentEpisode + 1 }
-    } else {
-      const rosterIndex = mergedEpisodeList.findIndex(entry => {
-        const epVideo: Video = {
-          ...currentVideo,
-          season: entry.season,
-          episode: entry.episode
-        }
-        return getMediaUnitIdentity(epVideo) === getMediaUnitIdentity(currentVideo)
-      })
-      if (rosterIndex !== -1 && rosterIndex < mergedEpisodeList.length - 1) {
+    const rosterIndex = mergedEpisodeList.findIndex(entry =>
+      entry.season === currentSeason && entry.episode === currentEpisode
+    )
+    if (rosterIndex !== -1) {
+      if (rosterIndex < mergedEpisodeList.length - 1) {
         const next = mergedEpisodeList[rosterIndex + 1]
         target = { season: next.season, episode: next.episode }
       }
+    } else if (seriesCatalog.length === 0 && currentEpisode > 0) {
+      target = { season: currentSeason, episode: currentEpisode + 1 }
     }
     if (!target || target.episode <= 0) return
 
@@ -6469,67 +6538,289 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       {/* Buffering Indicator (rendered inside video container when in compact/PiP mode) */}
       {!isCompactOverlay && bufferingOverlayNode}
 
-      {/* Playback-finished end screen — stays in the player instead of
-          dropping to Home (VLC / YouTube style). Seek bar + controls stay
-          interactive underneath (z-38 < controls z-40); the card is the
-          only pointer-capturing element so seeking dismisses this screen. */}
-      {hasEnded && (
-        <div className="absolute inset-0 z-[38] flex items-center justify-center pointer-events-none">
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-[2px] pointer-events-none" />
-          <div
-            role="dialog"
-            aria-label="Playback finished"
-            className="pointer-events-auto relative mx-4 w-[min(420px,92vw)] rounded-2xl border border-white/10 bg-[#0b1018]/95 p-6 text-center shadow-[0_24px_80px_rgba(0,0,0,0.6)] backdrop-blur-2xl animate-in fade-in zoom-in duration-200"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-400/25">
-              <Check size={22} strokeWidth={3} />
-            </div>
-            <h2 className="mt-4 text-lg font-black text-white">Playback finished</h2>
-            <p className="mt-1 truncate text-sm font-semibold text-white/60" title={currentVideo.title}>
-              {currentVideo.title}
-            </p>
-            {currentVideo.id === -1 && (
-              <p className="mt-1 text-[11px] font-medium text-white/35">
-                Opened from your files — it stays here so you can replay it.
-              </p>
+      {/* Playback-finished end screen — Cinematic Glass Card (Option A).
+          Seek bar + controls stay interactive underneath (z-38 < controls z-40);
+          the card is the only pointer-capturing element so seeking dismisses it. */}
+      {hasEnded && (() => {
+        const isSeries = currentVideo.type === 'series'
+        const curSeason = Number(currentVideo.season || 1)
+        const curEpisode = Number(currentVideo.episode || 0)
+        const backdropSource =
+          currentVideo.backdrop_path ||
+          seriesEpisodes.find((ep) => ep.backdrop_path)?.backdrop_path ||
+          currentVideo.poster_path
+        const backdropUrl = getArtworkUrl(backdropSource, 'w1280')
+
+        const logoSource =
+          currentVideo.logo_path ||
+          seriesEpisodes.find((ep) => ep.logo_path)?.logo_path ||
+          resolvedLogoPath ||
+          null
+        const logoUrl = getArtworkUrl(logoSource, 'original')
+
+        const hasLaterSeasonInCatalog = isSeries && seriesCatalog.some(ep => Number(ep.seasonNumber || 1) > curSeason)
+        const seasonEpCount = isSeries
+          ? (seriesCatalog.filter(ep => Number(ep.seasonNumber || 1) === curSeason).length ||
+             mergedEpisodeList.filter(ep => ep.season === curSeason).length)
+          : 0
+
+        const badgeLabel = isSeries
+          ? (seriesCatalog.length > 0 && !hasLaterSeasonInCatalog
+              ? "Series Complete · That's a Wrap"
+              : `Season ${curSeason} · That's a Wrap`)
+          : "That's a Wrap"
+
+        const primaryTitle = isSeries && currentVideo.series_name
+          ? currentVideo.series_name
+          : currentVideo.title
+
+        const episodeCode = isSeries && curEpisode > 0
+          ? `S${String(curSeason).padStart(2, '0')} · E${String(curEpisode).padStart(2, '0')}`
+          : null
+        const catalogEpName = isSeries && curEpisode > 0
+          ? episodeNameMapRef.current[`${curSeason}-${curEpisode}`]
+          : null
+        const epTitle = catalogEpName || (isSeries && currentVideo.title !== primaryTitle ? currentVideo.title : null)
+
+        return (
+          <div className="player-end-screen absolute inset-0 z-[38] flex items-center justify-center bg-black pointer-events-none overflow-hidden">
+            {/* TMDB backdrop over pure black base with dark cinematic vignette */}
+            {backdropUrl && (
+              <img
+                src={backdropUrl}
+                alt=""
+                aria-hidden="true"
+                className="absolute inset-0 h-full w-full object-cover opacity-40 blur-[2px] scale-[1.02] pointer-events-none select-none"
+              />
             )}
-            <div className="mt-5 flex items-center justify-center gap-2.5">
-              <button
-                type="button"
-                autoFocus
-                onClick={(e) => { e.stopPropagation(); handleReplay() }}
-                className="flex h-10 items-center gap-2 rounded-xl bg-primary px-5 text-sm font-black text-white transition-all hover:bg-[#c40812] active:scale-95"
+            <div className="absolute inset-0 bg-gradient-to-t from-black via-black/70 to-black/55 pointer-events-none" />
+
+            <div
+              role="dialog"
+              aria-label={badgeLabel}
+              style={{
+                backgroundColor: 'rgba(10, 14, 22, 0.88)',
+                borderColor: 'rgba(255, 255, 255, 0.14)',
+                color: '#ffffff',
+              }}
+              className="pointer-events-auto relative mx-4 w-[min(450px,92vw)] rounded-3xl border p-7 text-center shadow-[0_28px_90px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Status pill */}
+              <div
+                style={{
+                  backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                  borderColor: 'rgba(52, 211, 153, 0.28)',
+                  color: '#6ee7b7',
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold uppercase tracking-[0.14em]"
               >
-                <RotateCcw size={16} strokeWidth={2.5} />
-                Replay
-              </button>
-              {!isTorrentStream && (
+                <Check size={12} strokeWidth={3} />
+                <span>{badgeLabel}</span>
+              </div>
+
+              {/* Title Logo (TMDB) with clean text fallback */}
+              {logoUrl ? (
+                <div className="mt-4 flex items-center justify-center bg-transparent">
+                  <img
+                    src={logoUrl}
+                    alt={primaryTitle}
+                    title={primaryTitle}
+                    style={{ backgroundColor: 'transparent' }}
+                    className="max-h-[72px] max-w-[300px] w-auto object-contain mx-auto drop-shadow-[0_4px_20px_rgba(0,0,0,0.65)] select-none"
+                  />
+                </div>
+              ) : (
+                <h2
+                  style={{ color: '#ffffff' }}
+                  className="mt-4 text-xl font-black tracking-tight line-clamp-2"
+                  title={primaryTitle}
+                >
+                  {primaryTitle}
+                </h2>
+              )}
+
+              {/* Contextual subtitle */}
+              {isSeries ? (
+                <p
+                  style={{ color: 'rgba(255, 255, 255, 0.65)' }}
+                  className="mt-2 text-sm font-medium truncate"
+                >
+                  {[episodeCode, epTitle].filter(Boolean).join(' — ') || 'All episodes finished'}
+                  {seasonEpCount > 0 ? ` · ${seasonEpCount} ep${seasonEpCount === 1 ? '' : 's'}` : ''}
+                </p>
+              ) : (
+                (currentVideo.release_year || duration > 0) && (
+                  <p
+                    style={{ color: 'rgba(255, 255, 255, 0.6)' }}
+                    className="mt-2 text-sm font-medium"
+                  >
+                    {[
+                      currentVideo.release_year ? String(currentVideo.release_year) : null,
+                      duration > 0 ? `${Math.round(duration / 60)} min` : null
+                    ].filter(Boolean).join(' · ')}
+                  </p>
+                )
+              )}
+
+              {currentVideo.id === -1 && (
+                <p
+                  style={{ color: 'rgba(255, 255, 255, 0.4)' }}
+                  className="mt-2 text-[11px] font-medium"
+                >
+                  Opened from your files — stays here so you can replay anytime.
+                </p>
+              )}
+
+              {/* Opt-in Fun Facts Toggle & Expandable Box */}
+              {(currentVideo.type === 'movie' || currentVideo.type === 'series') && (
+                <div className="mt-4 flex flex-col items-center bg-transparent">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setShowEndScreenFacts((prev) => !prev)
+                    }}
+                    style={{
+                      backgroundColor: showEndScreenFacts
+                        ? 'rgba(255, 255, 255, 0.12)'
+                        : 'rgba(255, 255, 255, 0.05)',
+                      borderColor: showEndScreenFacts
+                        ? 'rgba(255, 255, 255, 0.22)'
+                        : 'rgba(255, 255, 255, 0.12)',
+                      color: 'rgba(255, 255, 255, 0.85)',
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1 text-[11px] font-semibold transition-all hover:brightness-125 active:scale-95"
+                  >
+                    <Sparkles size={12} className="text-primary" />
+                    <span>{showEndScreenFacts ? 'Hide Fun Facts' : 'Fun Facts'}</span>
+                  </button>
+
+                  {showEndScreenFacts && (
+                    <div
+                      style={{
+                        backgroundColor: 'rgba(255, 255, 255, 0.04)',
+                        borderColor: 'rgba(255, 255, 255, 0.1)',
+                      }}
+                      className="mt-3 w-full rounded-2xl border px-4 py-3 text-left"
+                    >
+                      {endScreenFactsStatus === 'loading' ? (
+                        <div
+                          style={{ color: 'rgba(255, 255, 255, 0.55)' }}
+                          className="flex items-center justify-center gap-2 py-1 text-xs font-medium"
+                        >
+                          <Loader2 size={13} className="animate-spin" />
+                          <span>Finding interesting facts…</span>
+                        </div>
+                      ) : endScreenFactsStatus === 'ready' && endScreenFacts.length > 0 ? (
+                        <>
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              style={{ color: 'rgba(255, 255, 255, 0.5)' }}
+                              className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.14em]"
+                            >
+                              <Sparkles size={11} className="text-primary" />
+                              Did you know?
+                            </span>
+                            {endScreenFacts.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setEndScreenFactIdx((prev) => (prev + 1) % endScreenFacts.length)
+                                }}
+                                style={{
+                                  backgroundColor: 'rgba(255, 255, 255, 0.06)',
+                                  color: 'rgba(255, 255, 255, 0.7)',
+                                }}
+                                className="rounded-full px-2 py-0.5 text-[10px] font-semibold transition-all hover:brightness-125"
+                                title="Next fact"
+                              >
+                                {endScreenFactIdx + 1}/{endScreenFacts.length} · Next
+                              </button>
+                            )}
+                          </div>
+                          <p
+                            style={{ color: 'rgba(255, 255, 255, 0.84)' }}
+                            className="mt-1.5 text-xs leading-relaxed"
+                          >
+                            {endScreenFacts[endScreenFactIdx] || endScreenFacts[0]}
+                          </p>
+                          {endScreenFactSource && (
+                            <p
+                              style={{ color: 'rgba(255, 255, 255, 0.35)' }}
+                              className="mt-2 truncate text-[10px] font-medium"
+                            >
+                              Verified · {endScreenFactSource}
+                            </p>
+                          )}
+                        </>
+                      ) : (
+                        <p
+                          style={{ color: 'rgba(255, 255, 255, 0.5)' }}
+                          className="py-1 text-center text-xs font-medium"
+                        >
+                          No trivia found for this title.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Actions */}
+              <div className="mt-6 flex items-center justify-center gap-2.5 bg-transparent">
                 <button
                   type="button"
-                  onClick={(e) => { e.stopPropagation(); handleOpenFolder() }}
-                  title="Show in folder"
-                  className="flex h-10 items-center gap-2 rounded-xl bg-white/8 px-4 text-sm font-bold text-white/75 ring-1 ring-white/10 transition-all hover:bg-white/15 hover:text-white active:scale-95"
+                  autoFocus
+                  onClick={(e) => { e.stopPropagation(); handleReplay() }}
+                  style={{ color: '#ffffff' }}
+                  className="flex h-10 items-center gap-2 rounded-xl bg-primary px-5 text-sm font-bold shadow-lg shadow-primary/20 transition-all hover:brightness-110 active:scale-95"
                 >
-                  <FolderOpen size={16} />
-                  Folder
+                  <RotateCcw size={15} strokeWidth={2.5} />
+                  Replay
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={(e) => { e.stopPropagation(); onClose() }}
-                className="flex h-10 items-center gap-2 rounded-xl bg-white/8 px-4 text-sm font-bold text-white/75 ring-1 ring-white/10 transition-all hover:bg-white/15 hover:text-white active:scale-95"
+                {!isTorrentStream && (
+                  <button
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); handleOpenFolder() }}
+                    title="Show in folder"
+                    style={{
+                      backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                      borderColor: 'rgba(255, 255, 255, 0.14)',
+                      color: 'rgba(255, 255, 255, 0.85)',
+                    }}
+                    className="flex h-10 items-center gap-2 rounded-xl border px-4 text-sm font-semibold transition-all hover:brightness-125 active:scale-95"
+                  >
+                    <FolderOpen size={15} />
+                    Folder
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); onClose() }}
+                  style={{
+                    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                    borderColor: 'rgba(255, 255, 255, 0.14)',
+                    color: 'rgba(255, 255, 255, 0.85)',
+                  }}
+                  className="flex h-10 items-center gap-2 rounded-xl border px-4 text-sm font-semibold transition-all hover:brightness-125 active:scale-95"
+                >
+                  <X size={15} />
+                  Close
+                </button>
+              </div>
+
+              <p
+                style={{ color: 'rgba(255, 255, 255, 0.35)' }}
+                className="mt-5 text-[10px] font-bold uppercase tracking-[0.18em]"
               >
-                <X size={16} />
-                Close
-              </button>
+                Enter to replay · Esc to close
+              </p>
             </div>
-            <p className="mt-4 text-[10px] font-bold uppercase tracking-[0.18em] text-white/30">
-              Press Enter to replay · Esc to close
-            </p>
           </div>
-        </div>
-      )}
+        )
+      })()}
 
       {autoSkipTransition?.show && (
         <div

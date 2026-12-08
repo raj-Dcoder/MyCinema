@@ -27,13 +27,18 @@ const getHeroLogoUrl = (path?: string | null) => {
 
 const HERO_AUTO_ADVANCE_MS = 5000
 
-const getHeroItemKey = (video: Video) => `${video.type}:${video.tmdb_id || video.id}`
+const getHeroItemKey = (video?: Video | null) => (video ? `${video.type}:${video.tmdb_id || video.id}` : 'unknown:0')
 const hasOwnLogoResolution = (logoPaths: Record<string, string | null>, key: string) => (
   Object.prototype.hasOwnProperty.call(logoPaths, key)
 )
 
 const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail, resumingKey, isActive = true }) => {
+  const safeItems = React.useMemo(
+    () => (items || []).filter((item): item is Video => Boolean(item && item.type)),
+    [items]
+  )
   const [currentIndex, setCurrentIndex] = useState(0)
+  const activeIndex = safeItems.length > 0 ? Math.min(currentIndex, safeItems.length - 1) : 0
   const [isAutoPlaying, setIsAutoPlaying] = useState(true)
   const [isHovered, setIsHovered] = useState(false)
   const [progressCycle, setProgressCycle] = useState(0)
@@ -43,7 +48,15 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
   const remainingMsRef = useRef<number>(HERO_AUTO_ADVANCE_MS)
   const startedAtRef = useRef<number | null>(null)
 
-  const isAutoPaused = !isAutoPlaying || !isActive || items.length <= 1 || isHovered
+  useEffect(() => {
+    if (safeItems.length === 0 && currentIndex !== 0) {
+      setCurrentIndex(0)
+    } else if (safeItems.length > 0 && currentIndex >= safeItems.length) {
+      setCurrentIndex(0)
+    }
+  }, [safeItems.length, currentIndex])
+
+  const isAutoPaused = !isAutoPlaying || !isActive || safeItems.length <= 1 || isHovered
 
   // Reset countdown cleanly when changing slide or leaving the Home view
   useEffect(() => {
@@ -52,7 +65,7 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
     if (!isActive) {
       setProgressCycle((prev) => prev + 1)
     }
-  }, [currentIndex, items.length, isActive])
+  }, [activeIndex, safeItems.length, isActive])
 
   useEffect(() => {
     if (isAutoPaused) return
@@ -61,7 +74,7 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
     const timer = setTimeout(() => {
       remainingMsRef.current = HERO_AUTO_ADVANCE_MS
       startedAtRef.current = null
-      setCurrentIndex((prev) => (prev + 1) % items.length)
+      setCurrentIndex((prev) => (prev + 1) % safeItems.length)
     }, waitMs)
     return () => {
       clearTimeout(timer)
@@ -71,11 +84,11 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
         startedAtRef.current = null
       }
     }
-  }, [isAutoPaused, items.length, currentIndex])
+  }, [isAutoPaused, safeItems.length, activeIndex])
 
   useEffect(() => {
     const candidateMap = new Map<string, Video>()
-    items.forEach(item => {
+    safeItems.forEach(item => {
       const key = getHeroItemKey(item)
       if (
         item.type !== 'video' &&
@@ -117,9 +130,9 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
     return () => {
       cancelled = true
     }
-  }, [items, resolvedLogoPaths])
+  }, [safeItems, resolvedLogoPaths])
 
-  const logoWaitItem = items[currentIndex]
+  const logoWaitItem = safeItems[activeIndex]
   const logoWaitKey = logoWaitItem ? getHeroItemKey(logoWaitItem) : ''
   const shouldWaitForLogo = Boolean(
     logoWaitItem &&
@@ -144,7 +157,7 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
     return () => window.clearTimeout(timer)
   }, [shouldWaitForLogo, logoWaitKey])
 
-  if (items.length === 0) {
+  if (safeItems.length === 0) {
     return (
       <div className="hero-carousel-canvas keep-dark dark relative w-full min-h-[500px] h-[70vh] max-h-[720px] overflow-hidden skeleton">
         <div className="hero-overlay-left absolute inset-0">
@@ -170,7 +183,7 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
     )
   }
 
-  const current = items[currentIndex]
+  const current = safeItems[activeIndex]
   const currentKey = getHeroItemKey(current)
   const displayTitle = current.type === 'series' && current.series_name ? current.series_name : current.title
   const canResolveTmdbLogo = current.type !== 'video' && Boolean(current.tmdb_id)
@@ -202,14 +215,14 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
     remainingMsRef.current = HERO_AUTO_ADVANCE_MS
     startedAtRef.current = null
     setProgressCycle((prev) => prev + 1)
-    setCurrentIndex((prev) => (prev + 1) % items.length)
+    setCurrentIndex((prev) => (prev + 1) % safeItems.length)
   }
 
   const prev = () => {
     remainingMsRef.current = HERO_AUTO_ADVANCE_MS
     startedAtRef.current = null
     setProgressCycle((prev) => prev + 1)
-    setCurrentIndex((prev) => (prev - 1 + items.length) % items.length)
+    setCurrentIndex((prev) => (prev - 1 + safeItems.length) % safeItems.length)
   }
 
   return (
@@ -235,17 +248,17 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
       }}
     >
       {/* Background Backdrops */}
-      {items.map((item, idx) => {
-        const previousIndex = (currentIndex - 1 + items.length) % items.length
-        const nextIndex = (currentIndex + 1) % items.length
-        const shouldRenderVisuals = idx === currentIndex || idx === previousIndex || idx === nextIndex
+      {safeItems.map((item, idx) => {
+        const previousIndex = (activeIndex - 1 + safeItems.length) % safeItems.length
+        const nextIndex = (activeIndex + 1) % safeItems.length
+        const shouldRenderVisuals = idx === activeIndex || idx === previousIndex || idx === nextIndex
         const imageUrl = shouldRenderVisuals ? getHeroImageUrl(item.backdrop_path || item.poster_path) : ''
 
         return (
           <div
             key={item.tmdb_id || item.id}
             className={`absolute inset-0 transition-all duration-1000 ease-in-out ${
-              idx === currentIndex ? 'opacity-100 scale-100' : 'opacity-0 scale-110'
+              idx === activeIndex ? 'opacity-100 scale-100' : 'opacity-0 scale-110'
             }`}
           >
             {shouldRenderVisuals && (
@@ -254,17 +267,17 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
                   src={imageUrl}
                   className="hero-backdrop-blur absolute inset-0 h-full w-full scale-125 object-cover object-center blur-[80px] saturate-[2] opacity-80"
                   alt=""
-                  loading={idx === currentIndex ? 'eager' : 'lazy'}
+                  loading={idx === activeIndex ? 'eager' : 'lazy'}
                   decoding="async"
-                  fetchPriority={idx === currentIndex ? 'high' : 'auto'}
+                  fetchPriority={idx === activeIndex ? 'high' : 'auto'}
                 />
                 <img
                   src={imageUrl}
                   className="hero-backdrop-img relative z-10 h-full w-full object-cover object-[center_28%]"
                   alt=""
-                  loading={idx === currentIndex ? 'eager' : 'lazy'}
+                  loading={idx === activeIndex ? 'eager' : 'lazy'}
                   decoding="async"
-                  fetchPriority={idx === currentIndex ? 'high' : 'auto'}
+                  fetchPriority={idx === activeIndex ? 'high' : 'auto'}
                 />
                 {/* Focused Content Scrim (No unnecessary top, right, or radial vignettes) */}
                 <div className="hero-overlay-left absolute inset-y-0 left-0 w-3/5 z-20 pointer-events-none" />
@@ -419,9 +432,9 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
           <ChevronLeft size={24} />
         </button>
         <div className="flex gap-2 items-center">
-          {items.map((_, idx) => {
-            const isActiveDot = idx === currentIndex
-            const hasProgressFill = isActiveDot && items.length > 1
+          {safeItems.map((_, idx) => {
+            const isActiveDot = idx === activeIndex
+            const hasProgressFill = isActiveDot && safeItems.length > 1
             return (
               <button
                 key={idx}
@@ -442,7 +455,7 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
               >
                 {hasProgressFill && (
                   <span
-                    key={`hero-progress-${currentIndex}-${progressCycle}`}
+                    key={`hero-progress-${activeIndex}-${progressCycle}`}
                     aria-hidden="true"
                     className="absolute inset-y-0 left-0 w-full origin-left rounded-full bg-red-600 transition-opacity duration-200"
                     style={{

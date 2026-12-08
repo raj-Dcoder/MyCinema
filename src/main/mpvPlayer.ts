@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, screen } from 'electron'
+import { app, BrowserWindow, ipcMain, powerMonitor, screen } from 'electron'
 import { ChildProcess, ChildProcessByStdio, execFile, spawn } from 'child_process'
 import type { Writable } from 'stream'
 import crypto from 'crypto'
@@ -145,6 +145,9 @@ export class MpvPlayerManager {
   private pipEnteredAt = 0
   private wasMainFullscreenBeforePip = false
   private pipVerifyTimers: Array<ReturnType<typeof setTimeout>> = []
+  private wakeRecoveryTimers: Array<ReturnType<typeof setTimeout>> = []
+  private lastOverlayFocusAttemptAt = 0
+  private systemListenersAttached = false
 
   constructor(deps: MpvPlayerDeps) {
     this.deps = deps
@@ -458,6 +461,20 @@ export class MpvPlayerManager {
     return bounds
   }
 
+  private focusOverlaySafely(): void {
+    const overlayWin = this.overlayWindow
+    if (!overlayWin || overlayWin.isDestroyed() || !overlayWin.isVisible()) return
+    const now = Date.now()
+    if (now - this.lastOverlayFocusAttemptAt < 300) return
+    this.lastOverlayFocusAttemptAt = now
+    try {
+      overlayWin.moveTop()
+      overlayWin.focus()
+    } catch {
+      // Ignore transient focus errors
+    }
+  }
+
   private ensureOverlayAboveMpv(): void {
     if (this.isPipMode) {
       if (this.overlayWindow && !this.overlayWindow.isDestroyed() && this.overlayWindow.isVisible()) {
@@ -470,9 +487,9 @@ export class MpvPlayerManager {
     const mainWin = this.deps.getMainWindow()
     if (!mainWin || mainWin.isDestroyed() || mainWin.isMinimized() || !mainWin.isVisible()) return
     const appFocused = mainWin.isFocused() || Boolean(this.overlayWindow && !this.overlayWindow.isDestroyed() && this.overlayWindow.isFocused())
-    if (appFocused && this.overlayWindow && !this.overlayWindow.isDestroyed() && this.overlayWindow.isVisible()) {
-      this.overlayWindow.moveTop()
-      this.overlayWindow.focus()
+    if (appFocused && this.overlayWindow && !this.overlayWindow.isDestroyed()) {
+      if (!this.overlayWindow.isVisible()) this.overlayWindow.showInactive()
+      this.focusOverlaySafely()
     }
   }
 
@@ -487,9 +504,17 @@ export class MpvPlayerManager {
       if (!mainWin || mainWin.isDestroyed()) return
       if (mainWin.isMinimized() || !mainWin.isVisible()) return
 
-      const appFocused = mainWin.isFocused() || Boolean(this.overlayWindow && !this.overlayWindow.isDestroyed() && this.overlayWindow.isFocused())
-      if (this.overlayWindow && !this.overlayWindow.isDestroyed() && appFocused && this.overlayWindow.isVisible()) {
+      const overlayFocused = Boolean(this.overlayWindow && !this.overlayWindow.isDestroyed() && this.overlayWindow.isFocused())
+      const mainFocused = mainWin.isFocused()
+      const appFocused = mainFocused || overlayFocused
+      if (this.overlayWindow && !this.overlayWindow.isDestroyed() && appFocused) {
+        if (!this.overlayWindow.isVisible()) {
+          this.overlayWindow.showInactive()
+        }
         this.overlayWindow.moveTop()
+        if (mainFocused && !overlayFocused) {
+          this.focusOverlaySafely()
+        }
       }
       this.syncMpvBoundsViaWin32(false)
       void this.sendMpvCommand(['set_property', 'ontop', false])
@@ -1007,6 +1032,90 @@ public class MyCinemaMpvWin {
     this.syncWindowZOrder()
   }
 
+  private clearWakeRecoveryTimers(): void {
+    while (this.wakeRecoveryTimers.length > 0) {
+      const t = this.wakeRecoveryTimers.pop()
+      if (t) clearTimeout(t)
+    }
+  }
+
+  private recoverOverlayStackAfterWake = (reason: string): void => {
+    if (!this.isActiveSession || this.isClosing || this.isDisposing) return
+    this.clearWakeRecoveryTimers()
+    console.log(`[MPV] Recovering overlay/z-order after ${reason}`)
+
+    const runPass = (rebindChain: boolean) => {
+      if (!this.isActiveSession || this.isClosing || this.isDisposing) return
+      if (this.isPipMode) {
+        this.ensureOverlayAboveMpv()
+        return
+      }
+      const mainWin = this.deps.getMainWindow()
+      if (!mainWin || mainWin.isDestroyed() || mainWin.isMinimized() || !mainWin.isVisible()) return
+
+      this.syncWindowBounds()
+      this.ensureOverlayAboveMpv()
+
+      if (rebindChain && this.mpvProcess?.pid && this.overlayWindow && !this.overlayWindow.isDestroyed()) {
+        const mH = this.readNativeHwndDecimal(mainWin)
+        const oH = this.readNativeHwndDecimal(this.overlayWindow)
+        if (mH && oH) {
+          void this.runWin32ModeBind(this.mpvProcess.pid, mH, oH, 'bind').then((ok) => {
+            if (ok && this.isActiveSession && !this.isPipMode && !this.isClosing) {
+              this.syncWindowBounds()
+              this.ensureOverlayAboveMpv()
+            }
+          })
+        }
+      }
+    }
+
+    runPass(true)
+    for (const delay of [180, 550]) {
+      this.wakeRecoveryTimers.push(setTimeout(() => runPass(false), delay))
+    }
+  }
+
+  private onSystemResume = (): void => {
+    this.recoverOverlayStackAfterWake('powerMonitor:resume')
+  }
+
+  private onSystemUnlock = (): void => {
+    this.recoverOverlayStackAfterWake('powerMonitor:unlock-screen')
+  }
+
+  private onDisplayChange = (): void => {
+    this.recoverOverlayStackAfterWake('screen:display-change')
+  }
+
+  private attachSystemListeners(): void {
+    if (this.systemListenersAttached) return
+    this.systemListenersAttached = true
+    try {
+      powerMonitor.on('resume', this.onSystemResume)
+      powerMonitor.on('unlock-screen', this.onSystemUnlock)
+    } catch {}
+    try {
+      screen.on('display-metrics-changed', this.onDisplayChange)
+      screen.on('display-added', this.onDisplayChange)
+      screen.on('display-removed', this.onDisplayChange)
+    } catch {}
+  }
+
+  private detachSystemListeners(): void {
+    if (!this.systemListenersAttached) return
+    this.systemListenersAttached = false
+    try {
+      powerMonitor.removeListener('resume', this.onSystemResume)
+      powerMonitor.removeListener('unlock-screen', this.onSystemUnlock)
+    } catch {}
+    try {
+      screen.removeListener('display-metrics-changed', this.onDisplayChange)
+      screen.removeListener('display-added', this.onDisplayChange)
+      screen.removeListener('display-removed', this.onDisplayChange)
+    } catch {}
+  }
+
   private clearPipVerifyTimers(): void {
     while (this.pipVerifyTimers.length > 0) {
       const t = this.pipVerifyTimers.pop()
@@ -1014,11 +1123,11 @@ public class MyCinemaMpvWin {
     }
   }
 
-  private ensureWin32SyncDaemon(): void {
-    if (process.platform !== 'win32' || this.isDisposing) return
-    if (this.win32SyncProc && !this.win32SyncProc.killed) return
+  private ensureWin32SyncDaemon(): ChildProcessByStdio<Writable, null, null> | null {
+    if (process.platform !== 'win32' || this.isDisposing) return null
+    if (this.win32SyncProc && !this.win32SyncProc.killed) return this.win32SyncProc
     const exePath = this.win32HelperExePath
-    if (!exePath || !fs.existsSync(exePath)) return
+    if (!exePath || !fs.existsSync(exePath)) return null
     try {
       const proc = spawn(exePath, ['--daemon'], {
         stdio: ['pipe', 'ignore', 'ignore'],
@@ -1035,8 +1144,10 @@ public class MyCinemaMpvWin {
         }
       })
       this.win32SyncProc = proc
+      return proc
     } catch {
       this.win32SyncProc = null
+      return null
     }
   }
 
@@ -1061,13 +1172,21 @@ public class MyCinemaMpvWin {
     if (!oH) return
     const mainWin = this.deps.getMainWindow()
     const mH = !topmost && mainWin && !mainWin.isDestroyed() ? (this.readNativeHwndDecimal(mainWin) || '0') : '0'
-    this.ensureWin32SyncDaemon()
-    const proc = this.win32SyncProc
+    const proc = this.ensureWin32SyncDaemon()
     if (proc && proc.stdin && !proc.stdin.destroyed && proc.stdin.writable) {
       try {
-        proc.stdin.write(`sync ${this.mpvProcess.pid} ${oH} ${topmost ? 1 : 0} ${mH}\n`)
+        const ok = proc.stdin.write(`sync ${this.mpvProcess.pid} ${oH} ${topmost ? 1 : 0} ${mH}\n`)
+        if (ok) return
       } catch {
-        // Ignore transient daemon pipe write error
+        // Fall through to restart daemon
+      }
+      try { proc.kill() } catch {}
+      this.win32SyncProc = null
+      const retryProc = this.ensureWin32SyncDaemon()
+      if (retryProc && retryProc.stdin && !retryProc.stdin.destroyed && retryProc.stdin.writable) {
+        try {
+          retryProc.stdin.write(`sync ${this.mpvProcess.pid} ${oH} ${topmost ? 1 : 0} ${mH}\n`)
+        } catch {}
       }
     }
   }
@@ -1877,6 +1996,7 @@ public class MyCinemaMpvWin {
     }
     this.overlayWindow.moveTop()
     this.overlayWindow.focus()
+    this.attachSystemListeners()
     this.attachMainWindowListeners()
     this.syncWindowBounds()
     setTimeout(() => {
@@ -1922,6 +2042,7 @@ public class MyCinemaMpvWin {
       this.win32BindTimer = null
     }
     this.clearPipVerifyTimers()
+    this.clearWakeRecoveryTimers()
     this.win32ChainBound = false
     this.detachMainWindowListeners()
     this.commandQueue = []
@@ -2058,6 +2179,8 @@ public class MyCinemaMpvWin {
   public dispose(): void {
     this.isDisposing = true
     this.clearPipVerifyTimers()
+    this.clearWakeRecoveryTimers()
+    this.detachSystemListeners()
     this.stopWin32SyncDaemon()
     void this.closePlayer({ silent: true, fromMainWindowClose: true, forceDispose: true })
     // Synchronous fallback in case closePlayer() was already mid-flight and returned early.

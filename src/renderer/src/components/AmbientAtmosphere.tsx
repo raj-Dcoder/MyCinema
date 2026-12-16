@@ -25,19 +25,10 @@ export const AmbientAtmosphere: React.FC<AmbientAtmosphereProps> = ({
 
   const isStealth = !atmosphericStudioEnabled || haloIntensity === 'stealth' || isPlaybackActive
 
-  // If stealth or active playback, render nothing
-  if (isStealth) {
-    return null
-  }
-
-  // When Dynamic Fluid Light is enabled, render the high-performance WebGL shader
-  if (fluidAmbient) {
-    return <FluidAmbientCanvas isPlaybackActive={isPlaybackActive} className={className} />
-  }
-
-  // Calculate dynamic intense opacity and blur parameters
+  // Calculate dynamic intense opacity and blur parameters before any early return
+  // so React hook order remains consistent across playback/shader toggles.
   const computedStyle = useMemo(() => {
-    if (isStealth) {
+    if (isStealth || fluidAmbient) {
       return {
         topWashOpacity: 0,
         leftOrbOpacity: 0,
@@ -75,10 +66,16 @@ export const AmbientAtmosphere: React.FC<AmbientAtmosphereProps> = ({
       blurPx,
       scale,
     }
-  }, [isStealth, currentHaloPreset, haloChroma, haloDiffusion, theme])
+  }, [isStealth, fluidAmbient, currentHaloPreset, haloChroma, haloDiffusion, theme])
 
+  // If stealth or active playback, render nothing
   if (isStealth) {
     return null
+  }
+
+  // When Dynamic Fluid Light is enabled, render the high-performance WebGL shader
+  if (fluidAmbient) {
+    return <FluidAmbientCanvas isPlaybackActive={isPlaybackActive} className={className} />
   }
 
   return (
@@ -131,4 +128,4 @@ export const AmbientAtmosphere: React.FC<AmbientAtmosphereProps> = ({
   )
 }
 
-export default AmbientAtmosphere
+export default React.memo(AmbientAtmosphere)

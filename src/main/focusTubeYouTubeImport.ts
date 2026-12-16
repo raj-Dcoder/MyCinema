@@ -462,6 +462,9 @@ export async function getStatus(): Promise<ImportStatus> {
     if (tokens && tokens.clientId !== googleClientId()) {
       return { configured, secureStorage, connected: false, hasSavedCredentials: true, error: 'Google OAuth configuration changed. Remove the saved connection and connect again.' }
     }
+    if (tokens && !tokens.refreshToken && tokens.expiresAt <= Date.now()) {
+      return { configured, secureStorage, connected: false, hasSavedCredentials: true, error: 'Google authorization expired. Reconnect and try again.' }
+    }
     return { configured, secureStorage, connected: Boolean(tokens), hasSavedCredentials: Boolean(tokens) }
   } catch (error: any) {
     return { configured, secureStorage, connected: false, hasSavedCredentials, error: error?.message || 'Could not read the saved Google connection.' }

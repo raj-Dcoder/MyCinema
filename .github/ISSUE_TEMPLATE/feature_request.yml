@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest a new feature or improvement for MyCinema
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Summary
+      description: Describe what you would like to see added or improved.
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Why is this useful?
+      description: Explain how this would help your media workflow.

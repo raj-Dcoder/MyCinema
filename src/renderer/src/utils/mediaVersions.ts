@@ -14,7 +14,7 @@ export const getEpisodeIdentity = (video: Video) => {
   const seriesIdentity = video.tmdb_id
     ? `tmdb:${video.tmdb_id}:${seriesNamePart}`
     : `series:${seriesNamePart}`
-  return `${seriesIdentity}:s${Number(video.season || 1)}:e${Number(video.episode || 0)}`
+  return `${seriesIdentity}:s${Number(video.season ?? 1)}:e${Number(video.episode ?? 0)}`
 }
 
 export const getMediaUnitIdentity = (video: Video) => {
@@ -63,10 +63,16 @@ export const groupMediaVersions = (videos: Video[]): MediaVersionGroup[] => {
 }
 
 export const groupMovieCards = (videos: Video[]) => (
-  groupMediaVersions(videos.filter(video => video.type === 'movie')).map(group => ({
-    ...group.representative,
-    version_count: group.versions.length
-  }))
+  groupMediaVersions(videos.filter(video => video.type === 'movie')).map(group => {
+    const isWatchlist = group.versions.some(version => Boolean(version.is_watchlist))
+    const maxId = group.versions.reduce((max, version) => Math.max(max, version.id || 0), group.representative.id || 0)
+    return {
+      ...group.representative,
+      id: group.representative.id || maxId,
+      is_watchlist: isWatchlist || group.representative.is_watchlist,
+      version_count: group.versions.length
+    }
+  })
 )
 
 export const getVersionLabel = (video: Video) => {

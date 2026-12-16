@@ -336,39 +336,53 @@ export function registerPopupAdblock(target?: Electron.Session): void {
   if (wiredSessions.has(ses)) return
   wiredSessions.add(ses)
 
-  // Layer 1 (always on): curated host list — works offline from first launch.
-  ses.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
-    // Never block the page itself — only its ad sub-resources. Main-frame
-    // navigations always pass here (the navigation guards below handle those),
-    // so site flows can't break.
-    if (details.resourceType !== 'mainFrame' && isBlockedAdUrl(details.url)) {
-      callback({ cancel: true })
-      return
-    }
-    // Strict script policy on download-site pages (kills rotating ad loaders).
-    if (details.resourceType === 'script') {
-      let pageRef = details.referrer
-      if (!pageRef && details.webContentsId) {
-        try {
-          const wc = webContents.fromId(details.webContentsId)
-          if (wc && !wc.isDestroyed()) pageRef = wc.getURL()
-        } catch {}
-      }
-      if (isStrictScriptBlock(details.url, pageRef)) {
+  let activeEngine: ElectronBlocker | null = null
+
+  // Electron allows only one webRequest.onBeforeRequest listener per session,
+  // and ElectronBlocker.enableBlockingInSession overrides any prior listener.
+  // Keep a single unified handler that always runs Layer 1 strict rules first
+  // and delegates remaining sub-resources to the Ghostery engine once ready.
+  const installUnifiedBeforeRequest = () => {
+    ses.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+      // Never block main-frame navigation here (handled by window/nav guards).
+      if (details.resourceType !== 'mainFrame' && isBlockedAdUrl(details.url)) {
         callback({ cancel: true })
         return
       }
-    }
-    callback({})
-  })
+      // Strict script policy on download-site pages (kills rotating ad loaders).
+      if (details.resourceType === 'script') {
+        let pageRef = details.referrer
+        if (!pageRef && details.webContentsId) {
+          try {
+            const wc = webContents.fromId(details.webContentsId)
+            if (wc && !wc.isDestroyed()) pageRef = wc.getURL()
+          } catch {}
+        }
+        if (isStrictScriptBlock(details.url, pageRef)) {
+          callback({ cancel: true })
+          return
+        }
+      }
+      if (activeEngine) {
+        activeEngine.onBeforeRequest(details, callback)
+        return
+      }
+      callback({})
+    })
+  }
 
-  // Layer 2 (when available): full EasyList-grade engine on the same session.
+  // Layer 1 (always on from first tick).
+  installUnifiedBeforeRequest()
+
+  // Layer 2 (when available): full EasyList-grade engine + cosmetic filters.
   void getEngine()
     .then(engine => {
       if (engine) {
         applyCustomEngineFilters(engine)
         engine.enableBlockingInSession(ses)
-        console.log('[PopupAdblock] Full filter engine active on popup session')
+        activeEngine = engine
+        installUnifiedBeforeRequest()
+        console.log('[PopupAdblock] Full filter engine + strict Layer 1 active on popup session')
       }
     })
     .catch(() => {

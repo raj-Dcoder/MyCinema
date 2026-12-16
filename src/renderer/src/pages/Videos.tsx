@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { 
   Play, 
   Video as VideoIcon, 
@@ -29,6 +30,8 @@ import {
 } from 'lucide-react'
 import { Video } from '../types'
 import HorizontalScrollRow from '../components/HorizontalScrollRow'
+import { VideoCardSkeleton } from '../components/VideoCard'
+import PageHeader from '../components/PageHeader'
 import { useTheme } from '../theme/ThemeContext'
 
 interface VideosProps {
@@ -321,6 +324,11 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
 
   const [videos, setVideos] = useState<Video[]>([])
   const [continueWatching, setContinueWatching] = useState<Video[]>([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [actionNotice, setActionNotice] = useState<{ type: 'info' | 'error'; message: string } | null>(null)
+  const noticeTimerRef = useRef<number | null>(null)
+  const isInitialLoadRef = useRef(true)
   const [searchQuery, setSearchQuery] = useState('')
   const [activeFolder, setActiveFolder] = useState<string>('all')
   const [activeDurationFilter, setActiveDurationFilter] = useState<string>('all')
@@ -359,6 +367,21 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
   const [copyFeedback, setCopyFeedback] = useState(false)
   const [isRegenerating, setIsRegenerating] = useState<number | null>(null)
 
+  const flashNotice = useCallback((type: 'info' | 'error', message: string) => {
+    setActionNotice({ type, message })
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current)
+    noticeTimerRef.current = window.setTimeout(() => {
+      setActionNotice(null)
+      noticeTimerRef.current = null
+    }, 3500)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current)
+    }
+  }, [])
+
   const handleToggleViewMode = (mode: 'grid' | 'table') => {
     setViewMode(mode)
     localStorage.setItem('mycinema_videos_view_mode', mode)
@@ -366,7 +389,11 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
 
   // Fetch and enrich video library
   const fetchVideos = useCallback(async () => {
+    if (isInitialLoadRef.current) {
+      setLoading(true)
+    }
     try {
+      setLoadError(null)
       const allVideos: Video[] = await window.api.getVideos()
       const cwVideos: Video[] = await window.api.getContinueWatching()
 
@@ -398,6 +425,12 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
       })
 
       setVideos(enrichedList)
+      const validIds = new Set(enrichedList.map(v => v.id))
+      setSelectedIds(prev => {
+        if (prev.size === 0) return prev
+        const next = new Set(Array.from(prev).filter(id => validIds.has(id)))
+        return next.size === prev.size ? prev : next
+      })
       setContinueWatching(
         localCw.map(v => {
           const stat = statsMap[v.file_path]
@@ -411,6 +444,10 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
       )
     } catch (err) {
       console.error('[Videos] Fetch error:', err)
+      setLoadError('Could not load local videos.')
+    } finally {
+      setLoading(false)
+      isInitialLoadRef.current = false
     }
   }, [])
 
@@ -444,9 +481,9 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
 
   // Filter & Sort Logic
   const filteredVideos = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
     let result = videos.filter(v => {
-      if (!searchQuery) return true
-      const q = searchQuery.toLowerCase()
+      if (!q) return true
       const titleMatch = (v.title || '').toLowerCase().includes(q)
       const folderMatch = (v.folder_name || '').toLowerCase().includes(q)
       const pathMatch = (v.file_path || '').toLowerCase().includes(q)
@@ -497,7 +534,8 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
   }, [videos, searchQuery, activeFolder, activeDurationFilter, sortBy])
 
   // Play with Continuous Queue
-  const handlePlayWithQueue = (videoToPlay: Video, queueList: Video[] = filteredVideos) => {
+  const handlePlayWithQueue = (videoToPlay?: Video, queueList: Video[] = filteredVideos) => {
+    if (!videoToPlay) return
     const idx = queueList.findIndex(v => v.id === videoToPlay.id)
     const playTarget: Video = {
       ...videoToPlay,
@@ -524,12 +562,36 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
   const handleOpenContextMenu = (e: React.MouseEvent, video: Video) => {
     e.preventDefault()
     e.stopPropagation()
-    const x = Math.min(e.clientX, window.innerWidth - 260)
-    const y = Math.min(e.clientY, window.innerHeight - 340)
+    const x = Math.max(12, Math.min(e.clientX, window.innerWidth - 260))
+    const y = Math.max(12, Math.min(e.clientY, window.innerHeight - 400))
     setContextMenu({ x, y, video })
   }
 
   const closeContextMenu = () => setContextMenu(null)
+
+  useEffect(() => {
+    if (!contextMenu && !inspectorVideo && !renameTarget && !deleteTarget) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (deleteTarget) {
+        setDeleteTarget(null)
+        return
+      }
+      if (renameTarget) {
+        setRenameTarget(null)
+        return
+      }
+      if (inspectorVideo) {
+        setInspectorVideo(null)
+        return
+      }
+      if (contextMenu) {
+        setContextMenu(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [contextMenu, inspectorVideo, renameTarget, deleteTarget])
 
   const handleOpenFolder = (video: Video) => {
     window.api.openFolder(video.file_path)
@@ -565,8 +627,10 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
       }
       setVideos(prev => prev.map(v => v.id === renameTarget.id ? { ...v, title: clean } : v))
       setContinueWatching(prev => prev.map(v => v.id === renameTarget.id ? { ...v, title: clean } : v))
+      flashNotice('info', 'Title updated')
     } catch (e) {
       console.error('[Videos] Rename error:', e)
+      flashNotice('error', 'Failed to rename video title.')
     } finally {
       setRenameTarget(null)
     }
@@ -581,10 +645,14 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
         if (res?.success && res.posterPath) {
           setVideos(prev => prev.map(v => v.id === video.id ? { ...v, poster_path: res.posterPath } : v))
           setContinueWatching(prev => prev.map(v => v.id === video.id ? { ...v, poster_path: res.posterPath } : v))
+          flashNotice('info', 'Poster frame regenerated')
+        } else {
+          flashNotice('error', 'Could not regenerate poster frame.')
         }
       }
     } catch (e) {
       console.error('[Videos] Regenerate thumb error:', e)
+      flashNotice('error', 'Failed to regenerate poster frame.')
     } finally {
       setIsRegenerating(null)
     }
@@ -607,26 +675,47 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return
     const targets = Array.isArray(deleteTarget) ? deleteTarget : [deleteTarget]
+    const deletedIds = new Set<number>()
+    let failedCount = 0
     try {
       for (const item of targets) {
-        await window.api.deleteVideoFile(item)
+        const ok = await window.api.deleteVideoFile(item)
+        if (ok) deletedIds.add(item.id)
+        else failedCount += 1
       }
-      const targetIds = new Set(targets.map(t => t.id))
-      setVideos(prev => prev.filter(v => !targetIds.has(v.id)))
-      setContinueWatching(prev => prev.filter(v => !targetIds.has(v.id)))
-      setSelectedIds(new Set())
+      if (deletedIds.size > 0) {
+        setVideos(prev => prev.filter(v => !deletedIds.has(v.id)))
+        setContinueWatching(prev => prev.filter(v => !deletedIds.has(v.id)))
+        setSelectedIds(prev => {
+          const next = new Set(prev)
+          deletedIds.forEach(id => next.delete(id))
+          return next
+        })
+      }
+      if (failedCount > 0) {
+        flashNotice('error', `Could not delete ${failedCount} video file${failedCount === 1 ? '' : 's'} (file may be in use).`)
+      } else if (deletedIds.size > 0) {
+        flashNotice('info', `Deleted ${deletedIds.size} video${deletedIds.size === 1 ? '' : 's'}`)
+      }
     } catch (e) {
       console.error('[Videos] Delete error:', e)
+      flashNotice('error', 'Failed to delete video file.')
     } finally {
       setDeleteTarget(null)
     }
   }
 
-  const handleCopyPath = (pathString: string) => {
-    navigator.clipboard.writeText(pathString)
-    setCopyFeedback(true)
-    setTimeout(() => setCopyFeedback(false), 2000)
-    closeContextMenu()
+  const handleCopyPath = async (pathString: string) => {
+    try {
+      await navigator.clipboard.writeText(pathString)
+      setCopyFeedback(true)
+      setTimeout(() => setCopyFeedback(false), 2000)
+      flashNotice('info', 'File path copied to clipboard')
+    } catch {
+      flashNotice('error', 'Could not copy file path to clipboard.')
+    } finally {
+      closeContextMenu()
+    }
   }
 
   // Batch Selection Handlers
@@ -639,12 +728,20 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
     })
   }
 
+  const allFilteredSelected = useMemo(() => (
+    filteredVideos.length > 0 && filteredVideos.every(v => selectedIds.has(v.id))
+  ), [filteredVideos, selectedIds])
+
   const handleSelectAllFiltered = () => {
-    if (selectedIds.size === filteredVideos.length) {
-      setSelectedIds(new Set())
-    } else {
-      setSelectedIds(new Set(filteredVideos.map(v => v.id)))
-    }
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (allFilteredSelected) {
+        filteredVideos.forEach(v => next.delete(v.id))
+      } else {
+        filteredVideos.forEach(v => next.add(v.id))
+      }
+      return next
+    })
   }
 
   const selectedClips = useMemo(() => {
@@ -671,94 +768,53 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
   return (
     <div className="space-y-5 animate-in fade-in duration-500 pb-16 select-none">
       
-      {/* ─── Studio Header with Dynamic Metrics & Folders ───────────────────── */}
-      <div className={`relative p-5 rounded-2xl overflow-hidden transition-all duration-300 ${
-        isLight
-          ? 'border border-slate-200/80 bg-gradient-to-br from-white via-slate-50/90 to-slate-100/80 shadow-md shadow-slate-200/50'
-          : 'border border-white/10 bg-gradient-to-br from-[#121824]/90 via-[#0d121c]/90 to-[#080b11]/90 shadow-2xl backdrop-blur-2xl'
-      }`}>
-        <div className={`absolute -right-20 -top-20 w-80 h-80 rounded-full blur-3xl pointer-events-none ${
-          isLight ? 'bg-primary/5' : 'bg-primary/10'
-        }`} />
-
-        <div className="relative z-10 flex flex-wrap items-center justify-between gap-6">
-          <div className="flex items-center gap-4">
-            <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-primary to-rose-400 flex items-center justify-center text-white shadow-xl shadow-primary/30 shrink-0">
-              <VideoIcon size={28} />
-            </div>
-            <div>
-              <div className="flex items-center gap-2.5">
-                <h2 className={`text-3xl font-black uppercase italic tracking-tight ${
-                  isLight ? 'text-slate-900' : 'text-white'
-                }`}>
-                  Local Video Vault
-                </h2>
-                <span className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-widest ${
+      {/* ─── Unified Page Header & Folder Chips ─────────────────────────────── */}
+      <div className="space-y-4">
+        <PageHeader
+          icon={<VideoIcon size={22} />}
+          title="Videos"
+          subtitle={`${totalClips} Recordings · ${formatDuration(totalDurationSeconds)} Total Playtime · ${formatBytes(totalSizeBytes)} Storage Used`}
+          actions={
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                onClick={() => window.api.selectFolder?.()}
+                className={`h-10 px-4 rounded-xl text-xs font-bold uppercase tracking-wider transition-all flex items-center gap-2 ${
                   isLight
-                    ? 'bg-slate-200/70 text-slate-700 border border-slate-300/60'
-                    : 'bg-white/10 text-white/70 border border-white/10'
-                }`}>
-                  Studio
-                </span>
-              </div>
-              <div className={`flex flex-wrap items-center gap-3 mt-1.5 text-xs font-semibold ${
-                isLight ? 'text-slate-500' : 'text-white/50'
-              }`}>
-                <span className={`flex items-center gap-1 font-mono ${isLight ? 'text-slate-700' : 'text-white/80'}`}>
-                  <strong className={isLight ? 'text-slate-950 font-bold' : 'text-white'}>{totalClips}</strong> Recordings
-                </span>
-                <span>•</span>
-                <span className={`flex items-center gap-1 font-mono ${isLight ? 'text-slate-700' : 'text-white/80'}`}>
-                  <strong className={isLight ? 'text-slate-950 font-bold' : 'text-white'}>{formatDuration(totalDurationSeconds)}</strong> Total Playtime
-                </span>
-                <span>•</span>
-                <span className={`flex items-center gap-1 font-mono ${isLight ? 'text-slate-700' : 'text-white/80'}`}>
-                  <strong className={isLight ? 'text-slate-950 font-bold' : 'text-white'}>{formatBytes(totalSizeBytes)}</strong> Storage Used
-                </span>
-              </div>
+                    ? 'border border-slate-200 bg-white hover:bg-slate-100 text-slate-800 shadow-xs hover:border-slate-300'
+                    : 'border border-white/10 bg-white/5 hover:bg-white/10 text-white'
+                }`}
+                title="Add a folder to library"
+              >
+                <FolderOpen size={15} className="text-emerald-500" />
+                Scan Folder
+              </button>
+              <button
+                onClick={handleShuffle}
+                disabled={filteredVideos.length === 0}
+                className={`h-10 px-4 rounded-xl text-xs font-bold uppercase tracking-wider transition-all flex items-center gap-2 disabled:opacity-40 ${
+                  isLight
+                    ? 'border border-slate-200 bg-white hover:bg-slate-100 text-slate-800 shadow-xs hover:border-slate-300'
+                    : 'border border-white/10 bg-white/5 hover:bg-white/10 text-white'
+                }`}
+              >
+                <Shuffle size={14} className="text-primary" />
+                Shuffle
+              </button>
+              <button
+                onClick={handlePlayAll}
+                disabled={filteredVideos.length === 0}
+                className="h-10 px-5 rounded-xl bg-primary hover:bg-primary/90 text-xs font-black uppercase tracking-widest text-white shadow-lg shadow-primary/30 transition-all flex items-center gap-2 disabled:opacity-40"
+              >
+                <CirclePlay size={16} />
+                Play All Queue
+              </button>
             </div>
-          </div>
-
-          {/* Top Action Buttons */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              onClick={() => window.api.selectFolder?.()}
-              className={`h-10 px-4 rounded-xl text-xs font-bold uppercase tracking-wider transition-all flex items-center gap-2 ${
-                isLight
-                  ? 'border border-slate-200 bg-white hover:bg-slate-100 text-slate-800 shadow-xs hover:border-slate-300'
-                  : 'border border-white/10 bg-white/5 hover:bg-white/10 text-white'
-              }`}
-              title="Add a folder to library"
-            >
-              <FolderOpen size={15} className="text-emerald-500" />
-              Scan Folder
-            </button>
-            <button
-              onClick={handleShuffle}
-              disabled={filteredVideos.length === 0}
-              className={`h-10 px-4 rounded-xl text-xs font-bold uppercase tracking-wider transition-all flex items-center gap-2 disabled:opacity-40 ${
-                isLight
-                  ? 'border border-slate-200 bg-white hover:bg-slate-100 text-slate-800 shadow-xs hover:border-slate-300'
-                  : 'border border-white/10 bg-white/5 hover:bg-white/10 text-white'
-              }`}
-            >
-              <Shuffle size={14} className="text-primary" />
-              Shuffle
-            </button>
-            <button
-              onClick={handlePlayAll}
-              disabled={filteredVideos.length === 0}
-              className="h-10 px-5 rounded-xl bg-primary hover:bg-primary/90 text-xs font-black uppercase tracking-widest text-white shadow-lg shadow-primary/30 transition-all flex items-center gap-2 disabled:opacity-40"
-            >
-              <CirclePlay size={16} />
-              Play All Queue
-            </button>
-          </div>
-        </div>
+          }
+        />
 
         {/* Source Folder Navigation Chips */}
         {foldersList.length > 0 && (
-          <div className={`mt-4 pt-3.5 border-t flex items-center gap-2 overflow-x-auto scrollbar-hide pb-0.5 ${
+          <div className={`pt-2 border-t flex items-center gap-2 overflow-x-auto scrollbar-hide pb-0.5 ${
             isLight ? 'border-slate-200/80' : 'border-white/5'
           }`}>
             <span className={`text-[10px] font-black uppercase tracking-widest mr-1 shrink-0 ${
@@ -990,8 +1046,32 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
         </section>
       )}
 
+      {actionNotice && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs font-bold ${
+            actionNotice.type === 'error'
+              ? isLight
+                ? 'border-red-300 bg-red-50 text-red-700'
+                : 'border-red-500/30 bg-red-500/10 text-red-300'
+              : isLight
+                ? 'border-primary/30 bg-primary/10 text-slate-900'
+                : 'border-primary/30 bg-primary/15 text-white'
+          }`}
+        >
+          <span>{actionNotice.message}</span>
+          <button
+            type="button"
+            onClick={() => setActionNotice(null)}
+            className="opacity-60 hover:opacity-100"
+            aria-label="Dismiss notification"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       {/* ─── Batch Selection Floating Bar (Table View) ──────────────────────── */}
-      {viewMode === 'table' && selectedIds.size > 0 && (
+      {viewMode === 'table' && selectedClips.length > 0 && (
         <div className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-4 px-5 py-2.5 rounded-2xl shadow-[0_12px_50px_rgba(0,0,0,0.3)] backdrop-blur-2xl animate-in slide-in-from-bottom duration-200 ${
           isLight
             ? 'border border-slate-300 bg-white/95 text-slate-800'
@@ -999,7 +1079,7 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
         }`}>
           <span className={`text-xs font-bold flex items-center gap-2 ${isLight ? 'text-slate-900' : 'text-white'}`}>
             <span className="w-2 h-2 rounded-full bg-primary" />
-            <strong>{selectedIds.size} clips</strong> selected ({formatBytes(selectedTotalSize)})
+            <strong>{selectedClips.length} clip{selectedClips.length === 1 ? '' : 's'}</strong> selected ({formatBytes(selectedTotalSize)})
           </span>
           <div className={`h-4 w-px ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
           <button
@@ -1019,9 +1099,15 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
             Delete Selected
           </button>
           <button
-            onClick={() => setSelectedIds(new Set())}
+            onClick={() => {
+              setSelectedIds(prev => {
+                const next = new Set(prev)
+                selectedClips.forEach(c => next.delete(c.id))
+                return next
+              })
+            }}
             className={`p-1 ${isLight ? 'text-slate-400 hover:text-slate-700' : 'text-white/40 hover:text-white'}`}
-            title="Deselect all"
+            title="Deselect visible"
           >
             <X size={14} />
           </button>
@@ -1029,7 +1115,36 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
       )}
 
       {/* ─── Main Content Display: Grid vs Table ────────────────────────────── */}
-      {filteredVideos.length === 0 ? (
+      {loading && videos.length === 0 ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
+          {[1, 2, 3, 4, 5, 6, 7, 8].map(i => (
+            <VideoCardSkeleton key={i} variant="landscape" />
+          ))}
+        </div>
+      ) : loadError && videos.length === 0 ? (
+        <div className="flex flex-col items-center justify-center py-20 text-center space-y-3">
+          <AlertTriangle size={40} className="text-amber-400/70" />
+          <h3 className={`text-xl font-bold ${isLight ? 'text-slate-900' : 'text-white'}`}>Failed to load videos</h3>
+          <p className={`text-xs max-w-sm ${isLight ? 'text-slate-500' : 'text-white/50'}`}>{loadError}</p>
+          <button
+            type="button"
+            onClick={() => { void fetchVideos() }}
+            className="mt-2 px-4 py-2 rounded-xl bg-primary/15 border border-primary/30 text-xs font-bold uppercase tracking-wider text-primary hover:bg-primary/25 transition-colors"
+          >
+            Retry
+          </button>
+        </div>
+      ) : videos.length === 0 ? (
+        <div className="flex flex-col items-center justify-center py-20 text-center animate-in fade-in duration-500">
+          <div className="w-20 h-20 rounded-3xl bg-secondary/30 border border-white/10 flex items-center justify-center mb-5 text-white/30">
+            <VideoIcon size={36} />
+          </div>
+          <h3 className={`text-xl font-bold ${isLight ? 'text-slate-900' : 'text-white'}`}>No local videos yet</h3>
+          <p className={`text-xs mt-1 max-w-sm ${isLight ? 'text-slate-500' : 'text-white/50'}`}>
+            Add a media folder in Settings to index your personal clips, recordings, and short videos.
+          </p>
+        </div>
+      ) : filteredVideos.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-20 text-center animate-in fade-in duration-500">
           <div className="w-20 h-20 rounded-3xl bg-secondary/30 border border-white/10 flex items-center justify-center mb-5 text-white/30">
             <VideoIcon size={36} />
@@ -1090,7 +1205,8 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
               ? 'border border-slate-200/90 bg-white shadow-sm'
               : 'border border-white/10 bg-[#0d121c]/90 shadow-2xl backdrop-blur-2xl'
           }`}>
-            <table className="w-full text-left border-collapse">
+            <div className="overflow-x-auto">
+            <table className="w-full min-w-[820px] text-left border-collapse">
               <thead>
                 <tr className={`border-b text-[10px] font-black uppercase tracking-widest ${
                   isLight
@@ -1101,9 +1217,9 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
                     <button
                       onClick={handleSelectAllFiltered}
                       className={isLight ? 'text-slate-400 hover:text-slate-700' : 'text-white/60 hover:text-white'}
-                      title={selectedIds.size === filteredVideos.length ? "Deselect All" : "Select All"}
+                      title={allFilteredSelected ? "Deselect All" : "Select All"}
                     >
-                      {selectedIds.size > 0 && selectedIds.size === filteredVideos.length ? (
+                      {allFilteredSelected ? (
                         <CheckSquare size={16} className="text-primary" />
                       ) : (
                         <Square size={16} />
@@ -1254,21 +1370,23 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
                 })}
               </tbody>
             </table>
+            </div>
           </div>
         </section>
       )}
 
       {/* ─── Floating Context Menu ─────────────────────────────────────────── */}
-      {contextMenu && (
+      {contextMenu && createPortal(
         <>
-          <div className="fixed inset-0 z-50" onClick={closeContextMenu} />
+          <div className="fixed inset-0 z-[1000]" onClick={closeContextMenu} />
           <div
+            data-fullscreen-gesture-ignore="true"
             style={{ 
               left: `${contextMenu.x}px`, 
               top: `${contextMenu.y}px`,
               backgroundColor: isLight ? '#ffffff' : '#121722'
             }}
-            className={`fixed z-50 w-60 rounded-2xl p-1.5 shadow-2xl space-y-0.5 animate-in fade-in duration-150 border ${
+            className={`fixed z-[1001] w-60 rounded-2xl p-1.5 shadow-2xl space-y-0.5 animate-in fade-in duration-150 border ${
               isLight
                 ? 'border-slate-200 text-slate-800'
                 : 'border-white/15 text-white'
@@ -1381,13 +1499,21 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
               Delete Video File
             </button>
           </div>
-        </>
+        </>,
+        document.body
       )}
 
       {/* ─── Media Inspector Modal ─────────────────────────────────────────── */}
-      {inspectorVideo && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-200">
+      {inspectorVideo && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-fullscreen-gesture-ignore="true"
+          onClick={() => setInspectorVideo(null)}
+          className="fixed inset-0 z-[1000] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-200"
+        >
           <div 
+            onClick={(e) => e.stopPropagation()}
             style={{ backgroundColor: isLight ? '#ffffff' : '#0d121c' }}
             className={`relative w-full max-w-2xl rounded-3xl p-6 shadow-2xl space-y-6 border ${
               isLight
@@ -1568,13 +1694,22 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* ─── Rename Dialog Modal ───────────────────────────────────────────── */}
-      {renameTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className={`w-full max-w-md rounded-2xl p-6 shadow-2xl space-y-4 ${
+      {renameTarget && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-fullscreen-gesture-ignore="true"
+          onClick={() => setRenameTarget(null)}
+          className="fixed inset-0 z-[1000] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-200"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md rounded-2xl p-6 shadow-2xl space-y-4 ${
             isLight
               ? 'border border-slate-200 bg-white text-slate-900'
               : 'border border-white/10 bg-[#0e141f] text-white'
@@ -1619,13 +1754,22 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* ─── Delete Confirmation Modal ─────────────────────────────────────── */}
-      {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className={`w-full max-w-md rounded-2xl p-6 shadow-2xl space-y-4 ${
+      {deleteTarget && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-fullscreen-gesture-ignore="true"
+          onClick={() => setDeleteTarget(null)}
+          className="fixed inset-0 z-[1000] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md rounded-2xl p-6 shadow-2xl space-y-4 ${
             isLight
               ? 'border border-red-200 bg-white text-slate-900'
               : 'border border-red-500/30 bg-[#0e141f] text-white'
@@ -1667,7 +1811,8 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
     </div>

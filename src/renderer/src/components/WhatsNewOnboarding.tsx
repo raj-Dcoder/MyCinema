@@ -109,38 +109,38 @@ const UPDATE_ICONS: Record<UpdateIconKey, { icon: React.ReactNode; tile: string 
 }
 
 export const LATEST_RELEASE: ReleaseNotes = {
-  version: '2.4.0',
-  title: 'Report bugs and customize your space.',
-  highlight: 'Report bugs',
+  version: '3.0.0',
+  title: 'A major leap in discovery and control.',
+  highlight: 'discovery',
   description:
-    'Send bug reports with screenshots directly from the Updates tab, pick from seven fluid shaders, and explore fun trivia after playback.',
+    'Explore actor filmographies, customize title backdrops, control download speeds, and switch themes with instant keyboard shortcuts.',
   tourId: null,
   video: null,
   updates: [
     {
-      icon: 'fix',
-      title: 'Report bugs from Updates',
-      description: 'Open the Updates tab and click Report a Bug to send screenshots or files.',
-    },
-    {
       icon: 'sparkles',
-      title: 'Seven fluid shader styles',
-      description: 'Choose live-preview ambient shaders under Settings > Appearance.',
+      title: 'Cast, crew & filmography drawer',
+      description: 'Click any actor or crew member to browse their bio and filmography.',
     },
     {
       icon: 'play',
-      title: 'End-screen fun facts',
-      description: 'Reveal optional production and award trivia after finishing playback.',
-    },
-    {
-      icon: 'layers',
-      title: 'Multi-select quality filters',
-      description: 'Filter multiple stream resolutions together on detail pages.',
+      title: 'Stills gallery & custom backdrops',
+      description: 'Preview title backdrops and posters in full screen and set your favorite.',
     },
     {
       icon: 'download',
-      title: 'Quieter background updates',
-      description: 'Updates download quietly and show Restart & Install in the sidebar.',
+      title: 'Speed limiter & power actions',
+      description: 'Cap download speed, reorder queued items, or schedule sleep after completion.',
+    },
+    {
+      icon: 'layers',
+      title: 'Unified watchlist & vibe discovery',
+      description: 'Browse one unified watchlist grid and click vibe tags to find similar titles.',
+    },
+    {
+      icon: 'fix',
+      title: 'Quick theme & ambient shortcuts',
+      description: 'Press Ctrl+Shift+T for theme or Ctrl+Shift+A to cycle fluid shaders.',
     },
   ],
 }

@@ -82,6 +82,9 @@ export function useIntroSkip({
     localStorage.setItem(INTRODB_AUTO_SKIP_STORAGE_KEY, autoSkipIntroOutroEnabled.toString())
   }, [autoSkipIntroOutroEnabled])
 
+  const durationRef = useRef(duration)
+  durationRef.current = duration
+
   useEffect(() => {
     let isCancelled = false
     setIntroDbSegments([])
@@ -110,7 +113,7 @@ export function useIntroSkip({
       season: currentVideo.season,
       episode: currentVideo.episode,
       filePath: currentVideo.file_path || null,
-      duration: currentVideo.duration || duration || null
+      duration: currentVideo.duration || durationRef.current || null
     })
       .then((result: any) => {
         if (isCancelled) return
@@ -135,8 +138,7 @@ export function useIntroSkip({
     currentVideo.file_path,
     currentVideo.season,
     currentVideo.tmdb_id,
-    currentVideo.type,
-    duration
+    currentVideo.type
   ])
 
   // Computed state for the active segment

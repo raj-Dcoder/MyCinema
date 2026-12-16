@@ -7,6 +7,7 @@ import { DownloadOptionsGuide, ConcurrentDownloadsGuide } from '../components/Fe
 import { getTorrentSourceHealthScore, getTorrentSourceSpeedLabel, isHevcSource } from '../utils/torrentSources'
 import { detectArchiveType, isGenericMediaTitle, parseTorrentTitle } from '../utils/torrentTitleParser'
 import DownloadQueue, { ActiveDownload } from '../components/DownloadQueue'
+import PageHeader from '../components/PageHeader'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 interface TMDBResult {
@@ -153,6 +154,8 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
   const [selectedItem, setSelectedItem] = useState<TMDBResult | null>(null)
   const [sources, setSources] = useState<TorrentSource[]>([])
   const [loadingSources, setLoadingSources] = useState(false)
+  const [sourceSearchError, setSourceSearchError] = useState<string | null>(null)
+  const [actionNotice, setActionNotice] = useState<string | null>(null)
   const [sourceSearchStatus, setSourceSearchStatus] = useState({ found: 0, completed: 0, total: 0, cached: false, done: false })
   const [downloads, setDownloads] = useState<ActiveDownload[]>([])
   const [allVideos, setAllVideos] = useState<Video[]>([])
@@ -490,7 +493,7 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
         })
       }).catch(() => {})
     }
-    const reconcileInterval = setInterval(reconcile, 2000)
+    const reconcileInterval = setInterval(reconcile, 5000)
 
     // Real-time synchronization when library videos or downloads change
     const unsubDl = window.api.onDownloadsChanged?.(() => {
@@ -612,7 +615,6 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
         setSourceSearchStatus(nextStatus)
         if (data.done) {
           setLoadingSources(false)
-          sourceSearchRequestRef.current = null
         }
       })
     }
@@ -649,6 +651,7 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
     }
     setSelectedItem(item)
     setLoadingSources(true)
+    setSourceSearchError(null)
     setSources([])
     pendingSourceProgressRef.current = null
     if (sourceProgressTimerRef.current) {
@@ -675,10 +678,11 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
           setSourceSearchStatus(prev => ({ ...prev, found: (result || []).length, done: true }))
         })
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('[Download] Source fetch error:', err)
       if (sourceSearchRequestRef.current === requestId) {
         setSources([])
+        setSourceSearchError(err?.message || 'Could not reach torrent indexers. Check your connection and try again.')
         setSourceSearchStatus(prev => ({ ...prev, done: true }))
       }
     } finally {
@@ -692,8 +696,9 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
   // ─── Start Download ──────────────────────────────────────────────────────
   const handleStartDownload = async (source: TorrentSource) => {
     const title = selectedItem?.title || selectedItem?.name || 'Unknown'
+    setActionNotice(null)
     try {
-      await window.api.startTorrentDownload(
+      const result = await window.api.startTorrentDownload(
         source.magnet,
         `${title} (${source.quality})`,
         selectedItem?.id,
@@ -704,9 +709,13 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
           episode: source.parsedEpisode
         }
       )
+      if (!result) {
+        setActionNotice(`Could not start download for "${title}". Please try another source.`)
+      }
       refreshDownloadsStorage()
-    } catch (err) {
+    } catch (err: any) {
       console.error('[Download] Start download error:', err)
+      setActionNotice(err?.message || `Failed to start download for "${title}".`)
     }
   }
 
@@ -981,7 +990,8 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
         const isDone = dlItem.status === 'done'
         const isUnextractedArchive = Boolean(isDone && dlArchiveType && dlItem.hasPlayableVideo === false)
         const isDownloading = dlItem.status === 'downloading' || dlItem.status === 'connecting'
-        const isPaused = dlItem.status === 'paused' || dlItem.status === 'queued'
+        const isQueued = dlItem.status === 'queued' || dlItem.status === 'pending'
+        const isPaused = dlItem.status === 'paused'
         const isError = dlItem.status === 'error'
 
         const menuWidth = 240
@@ -1061,7 +1071,14 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
           }
 
           if (isUnextractedArchive) {
-            await window.api.extractDownloadArchive?.(dlItem.id)
+            try {
+              const extractRes = await window.api.extractDownloadArchive?.(dlItem.id)
+              if (extractRes && extractRes.ok === false && extractRes.error) {
+                setActionNotice(extractRes.error)
+              }
+            } catch (err: any) {
+              setActionNotice(err?.message || 'Archive extraction failed.')
+            }
             refreshDownloadsStorage()
           }
         }
@@ -1134,8 +1151,8 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
                   </button>
                 )}
 
-                {/* Pause / Resume action */}
-                {(isDownloading || isPaused) && (
+                {/* Pause / Resume / Dequeue action */}
+                {(isDownloading || isPaused || isQueued) && (
                   <button
                     onClick={(e) => {
                       e.stopPropagation()
@@ -1148,8 +1165,12 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
                       {isPaused ? <Play size={13} fill="currentColor" /> : <Pause size={13} />}
                     </div>
                     <div className="flex flex-col min-w-0">
-                      <span className="text-xs font-semibold">{isPaused ? 'Resume Download' : 'Pause Download'}</span>
-                      <span className="text-[9px] text-white/40">{isPaused ? 'Continue downloading' : 'Halt download temporarily'}</span>
+                      <span className="text-xs font-semibold">
+                        {isPaused ? 'Resume Download' : isQueued ? 'Remove from Queue' : 'Pause Download'}
+                      </span>
+                      <span className="text-[9px] text-white/40">
+                        {isPaused ? 'Continue downloading' : isQueued ? 'Move back to paused' : 'Halt download temporarily'}
+                      </span>
                     </div>
                   </button>
                 )}
@@ -1343,66 +1364,82 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
 
       {/* Main Content Area */}
       <div className={`transition-all duration-300 ${panelOpen ? 'lg:mr-[420px] xl:mr-[520px] 2xl:mr-[580px] mr-0' : ''}`}>
+        {actionNotice && (
+          <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-amber-400/25 bg-amber-400/10 px-4 py-2.5 text-xs font-semibold text-amber-200">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertCircle size={15} className="shrink-0 text-amber-300" />
+              <span className="break-words">{actionNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionNotice(null)}
+              aria-label="Dismiss notice"
+              className="rounded-lg p-1 text-amber-200/70 hover:bg-amber-400/20 hover:text-white shrink-0"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
         {/* Unified Header */}
-        <div className="mb-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
-          <div className="flex flex-1 items-center gap-6">
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight">Downloads</h1>
-            </div>
-            
-            <div className="download-search-box cinema-search-box group relative flex-1 max-w-md flex items-center rounded-2xl">
-              <div className="cinema-search-icon pl-4 text-white/40 transition-colors group-focus-within:text-primary">
-                {searching ? <Loader2 size={16} className="animate-spin text-primary" /> : <Search size={16} />}
-              </div>
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search movies & TV shows..."
-                className="w-full bg-transparent border-none px-3 py-2.5 text-sm font-bold text-white placeholder:text-white/40 focus:outline-none focus:ring-0"
-              />
-              {query && (
-                <button onClick={() => setQuery('')} className="cinema-search-clear pr-4 text-white/40 hover:text-white transition-colors shrink-0">
-                  <X size={14} />
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <button
-              onClick={refreshDownloadsStorage}
-              className="download-storage-btn flex items-center gap-3 rounded-xl px-4 py-2.5 transition-all"
-              title={downloadsStorage?.path || 'Refresh storage'}
-            >
-              <HardDrive size={15} className="text-primary shrink-0" />
-              <div className="flex flex-col min-w-[100px]">
-                <div className="flex items-center justify-between gap-3 text-[10px] font-bold uppercase tracking-widest mb-1">
-                  <span className="download-storage-text text-white">{downloadsStorage ? formatBytes(downloadsStorage.free) : '--'} free</span>
+        <PageHeader
+          icon={<DownloadIcon size={22} />}
+          title="Downloads"
+          subtitle="Search, stream, and manage your downloads"
+          className="mb-8"
+          actions={
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="download-search-box cinema-search-box group relative flex w-full sm:w-[280px] items-center rounded-xl">
+                <div className="cinema-search-icon pl-3.5 text-white/40 transition-colors group-focus-within:text-primary">
+                  {searching ? <Loader2 size={16} className="animate-spin text-primary" /> : <Search size={16} />}
                 </div>
-                <div className="download-storage-track h-1 w-full overflow-hidden rounded-full bg-white/10">
-                  <div
-                    className={`h-full rounded-full transition-all duration-500 ${
-                      storageUsedPercent >= 90 ? 'bg-red-400' :
-                      storageUsedPercent >= 75 ? 'bg-amber-400' :
-                      'bg-primary'
-                    }`}
-                    style={{ width: `${storageUsedPercent}%` }}
-                  />
-                </div>
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search movies & TV shows..."
+                  className="w-full bg-transparent border-none px-3 py-2.5 text-sm font-bold text-white placeholder:text-white/40 focus:outline-none focus:ring-0"
+                />
+                {query && (
+                  <button onClick={() => setQuery('')} className="cinema-search-clear pr-3 text-white/40 hover:text-white transition-colors shrink-0">
+                    <X size={14} />
+                  </button>
+                )}
               </div>
-            </button>
 
-            <button
-              onClick={() => window.api.openDownloadsFolder()}
-              className="download-folder-btn p-2.5 rounded-xl transition-all"
-              title="Open downloads folder"
-            >
-              <FolderOpen size={16} />
-            </button>
-          </div>
-        </div>
+              <button
+                onClick={refreshDownloadsStorage}
+                className="download-storage-btn flex items-center gap-3 rounded-xl px-4 py-2.5 transition-all"
+                title={downloadsStorage?.path || 'Refresh storage'}
+              >
+                <HardDrive size={15} className="text-primary shrink-0" />
+                <div className="flex flex-col min-w-[100px]">
+                  <div className="flex items-center justify-between gap-3 text-[10px] font-bold uppercase tracking-widest mb-1">
+                    <span className="download-storage-text text-white">{downloadsStorage ? formatBytes(downloadsStorage.free) : '--'} free</span>
+                  </div>
+                  <div className="download-storage-track h-1 w-full overflow-hidden rounded-full bg-white/10">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        storageUsedPercent >= 90 ? 'bg-red-400' :
+                        storageUsedPercent >= 75 ? 'bg-amber-400' :
+                        'bg-primary'
+                      }`}
+                      style={{ width: `${storageUsedPercent}%` }}
+                    />
+                  </div>
+                </div>
+              </button>
+
+              <button
+                onClick={() => window.api.openDownloadsFolder()}
+                className="download-folder-btn p-2.5 rounded-xl transition-all"
+                title="Open downloads folder"
+              >
+                <FolderOpen size={16} />
+              </button>
+            </div>
+          }
+        />
 
         {/* Modern Concept A Download Queue */}
         {downloads.length > 0 && (
@@ -1787,18 +1824,18 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
                     </div>
                   </div>
                   {[0, 1, 2, 3].map(i => (
-                    <div key={i} className="animate-pulse rounded-xl bg-white/[0.03] px-3 py-2.5 ring-1 ring-white/[0.06]">
+                    <div key={i} className="rounded-xl bg-white/[0.03] px-3 py-2.5 ring-1 ring-white/[0.06]">
                       <div className="flex items-center gap-2.5">
-                        <div className="h-11 w-[54px] shrink-0 rounded-lg bg-white/[0.06]" />
+                        <div className="h-11 w-[54px] shrink-0 rounded-lg skeleton" />
                         <div className="flex-1 space-y-1.5 py-0.5">
-                          <div className="h-3 w-11/12 rounded bg-white/[0.07]" />
+                          <div className="h-3 w-11/12 rounded skeleton" />
                           <div className="flex gap-1.5">
-                            <div className="h-4 w-12 rounded-full bg-white/[0.06]" />
-                            <div className="h-4 w-14 rounded-full bg-white/[0.06]" />
-                            <div className="h-4 w-10 rounded-full bg-white/[0.06]" />
+                            <div className="h-4 w-12 rounded-full skeleton" />
+                            <div className="h-4 w-14 rounded-full skeleton" />
+                            <div className="h-4 w-10 rounded-full skeleton" />
                           </div>
                         </div>
-                        <div className="h-8 w-[76px] shrink-0 rounded-lg bg-white/[0.06]" />
+                        <div className="h-8 w-[76px] shrink-0 rounded-lg skeleton" />
                       </div>
                     </div>
                   ))}
@@ -1899,12 +1936,12 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
                     <HardDrive size={20} />
                   </span>
                   <p className="text-[13px] font-bold text-white">
-                    {sources.length > 0 ? 'No sources match these filters.' : 'No sources found.'}
+                    {sources.length > 0 ? 'No sources match these filters.' : sourceSearchError ? 'Could not load sources.' : 'No sources found.'}
                   </p>
                   <p className="max-w-[280px] text-[11px] leading-relaxed text-white/40">
                     {sources.length > 0
                       ? 'Try clearing the quality, language, season or episode filters to see more results.'
-                      : 'Try a different title or check back later.'}
+                      : sourceSearchError || 'Try a different title or check back later.'}
                   </p>
                   {sources.length > 0 ? (
                     <button

@@ -18,6 +18,7 @@ export interface Video {
   genres?: string
   last_watched_time?: number
   completed?: boolean
+  added_at?: string
   updated_at?: string
   episode_count?: number
   version_count?: number
@@ -82,16 +83,119 @@ export interface TmdbProvider {
   logo_path: string
   link?: string | null
   direct_url?: string | null
+  isStreaming?: boolean
+  isVod?: boolean
+  sourceRegion?: string
+}
+
+export interface TmdbCreditPerson {
+  id: number
+  name: string
+  character?: string | null
+  job?: string | null
+  department?: string | null
+  episodeCount?: number | null
+  profilePath?: string | null
+}
+
+export interface TmdbExtraVideo {
+  id: string
+  key: string
+  name: string
+  type: string
+  site: string
+}
+
+export interface TmdbPersonCreditItem {
+  id: number
+  title: string
+  mediaType: 'movie' | 'series'
+  role: string | null
+  releaseDate: string | null
+  releaseYear?: number
+  posterPath: string | null
+  backdropPath: string | null
+  voteAverage?: number
+  overview: string | null
+}
+
+export interface TmdbPersonDetails {
+  id: number
+  name: string
+  biography: string | null
+  birthday: string | null
+  deathday: string | null
+  placeOfBirth: string | null
+  knownForDepartment: string | null
+  profilePath: string | null
+  externalIds: {
+    imdbId: string | null
+    instagramId: string | null
+    twitterId: string | null
+  }
+  knownFor: TmdbPersonCreditItem[]
+}
+
+export interface TmdbImageItem {
+  filePath: string
+  thumbUrl: string
+  fullUrl: string
+  width?: number
+  height?: number
+}
+
+export interface TmdbDiscoverVibeResult {
+  id: number
+  title: string
+  mediaType: 'movie' | 'series'
+  releaseDate: string | null
+  releaseYear?: number
+  posterPath: string | null
+  backdropPath: string | null
+  voteAverage?: number
+  overview: string | null
 }
 
 export interface TmdbReleaseInfo {
   releaseDate: string | null
+  title?: string | null
+  originalTitle?: string | null
+  spokenLanguages?: string[]
+  cast?: TmdbCreditPerson[]
+  crew?: TmdbCreditPerson[]
+  certification?: string | null
+  certificationRegion?: string | null
   digitalReleaseDate?: string | null
   digitalNote?: string | null
   providers: TmdbProvider[]
   type: 'theatrical' | 'digital' | 'tv' | null
   justWatchLink?: string | null
   region?: string | null
+  budget?: number | null
+  revenue?: number | null
+  status?: string | null
+  originalLanguage?: string | null
+  networks?: Array<{
+    id: number
+    name: string
+    logoPath: string | null
+  }>
+  nextEpisodeToAir?: {
+    seasonNumber: number
+    episodeNumber: number
+    name: string | null
+    airDate: string
+  } | null
+  images?: {
+    backdrops: TmdbImageItem[]
+    posters: TmdbImageItem[]
+  }
+  productionCompanies?: Array<{
+    id: number
+    name: string
+    logoPath: string | null
+  }>
+  videos?: TmdbExtraVideo[]
 }
 
 export interface TmdbFranchisePart {
@@ -218,6 +322,7 @@ export interface FtFeedOptions {
   limit?: number
   search?: string | null
   sortOrder?: 'newest' | 'oldest'
+  dateFilter?: 'all' | 'today' | 'week'
 }
 
 export interface FtComment {
@@ -232,9 +337,21 @@ export interface FtComment {
   replyContinuation: string | null
 }
 
+export interface FtVideoChannel {
+  channelId: string
+  title: string
+  handle?: string | null
+  avatarUrl?: string | null
+}
+
 export interface FtVideoDetails {
   videoId: string
   description: string | null
   duration?: number | null
   chapters?: Array<{ start: number; title: string }>
+  channelId?: string | null
+  channelTitle?: string | null
+  channelHandle?: string | null
+  channelAvatarUrl?: string | null
+  collaborators?: FtVideoChannel[]
 }

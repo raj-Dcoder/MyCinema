@@ -75,6 +75,7 @@ export const FocusTubePipPlayer: React.FC<FocusTubePipPlayerProps> = ({ initialP
   videoRef.current = video
   const lastTapTimeRef = useRef<number>(0)
   const seekLockRef = useRef<{ target: number; until: number } | null>(null)
+  const lastSkipRef = useRef<string | null>(null)
 
   // Force pure dark mode on PiP window
   useEffect(() => {
@@ -134,6 +135,7 @@ export const FocusTubePipPlayer: React.FC<FocusTubePipPlayerProps> = ({ initialP
   useEffect(() => {
     if (!video?.videoId) return
     let active = true
+    lastSkipRef.current = null
     window.api?.ftGetSponsorSegments?.(video.videoId).then((res) => {
       if (active && Array.isArray(res?.segments)) {
         setSponsorSegments(res.segments)
@@ -308,14 +310,22 @@ export const FocusTubePipPlayer: React.FC<FocusTubePipPlayerProps> = ({ initialP
           setCurrentTime(t)
           currentTimeRef.current = t
 
-          // SponsorBlock segment check
+          // SponsorBlock segment check (skip once per entry so seek-back is honoured)
           if (sponsorSegments.length > 0) {
             const hit = sponsorSegments.find((seg) => t >= seg.start && t < seg.end - 0.5)
             if (hit) {
-              seekLockRef.current = { target: hit.end, until: Date.now() + 1600 }
-              post('seekTo', [hit.end, true])
-              setSkipToast({ text: `Skipped ${sponsorLabel(hit.category)}` })
-              setTimeout(() => setSkipToast(null), 2500)
+              const key = `${hit.start}-${hit.end}`
+              if (lastSkipRef.current !== key) {
+                lastSkipRef.current = key
+                seekLockRef.current = { target: hit.end + 0.15, until: Date.now() + 1600 }
+                currentTimeRef.current = hit.end + 0.15
+                setCurrentTime(hit.end + 0.15)
+                post('seekTo', [hit.end + 0.15, true])
+                setSkipToast({ text: `Skipped ${sponsorLabel(hit.category)}` })
+                setTimeout(() => setSkipToast(null), 2500)
+              }
+            } else {
+              lastSkipRef.current = null
             }
           }
         }
@@ -345,6 +355,8 @@ export const FocusTubePipPlayer: React.FC<FocusTubePipPlayerProps> = ({ initialP
   const handleSeek = useCallback((time: number) => {
     const target = Math.max(0, Math.min(duration || Infinity, time))
     seekLockRef.current = { target, until: Date.now() + 1600 }
+    const soughtSeg = sponsorSegments.find((seg) => target >= seg.start && target < seg.end - 0.5)
+    lastSkipRef.current = soughtSeg ? `${soughtSeg.start}-${soughtSeg.end}` : null
     setCurrentTime(target)
     currentTimeRef.current = target
     const shouldPlay = playerState === STATE_PLAYING || playerState === STATE_BUFFERING
@@ -353,7 +365,7 @@ export const FocusTubePipPlayer: React.FC<FocusTubePipPlayerProps> = ({ initialP
       post('playVideo')
     }
     pokeControls()
-  }, [duration, post, pokeControls, playerState])
+  }, [duration, sponsorSegments, post, pokeControls, playerState])
 
   const handleRelativeSeek = useCallback((delta: number) => {
     handleSeek(currentTimeRef.current + delta)
@@ -411,15 +423,27 @@ export const FocusTubePipPlayer: React.FC<FocusTubePipPlayerProps> = ({ initialP
 
   const handleNext = useCallback(() => {
     if (!queue.length) return
-    const nextVid = queue[0]
+    const currentIdx = queue.findIndex((item) => item.videoId === videoRef.current?.videoId)
+    const nextIndex = currentIdx >= 0 ? currentIdx + 1 : 0
+    if (nextIndex >= queue.length) return
+    const nextVid = queue[nextIndex]
+    const upcomingIndex = nextIndex + 1
+    const nextHasNext = upcomingIndex < queue.length
+    lastSkipRef.current = null
+    seekLockRef.current = null
     setVideo(nextVid)
+    setDuration(nextVid.duration ?? null)
     setStartSeconds(0)
     setCurrentTime(0)
     currentTimeRef.current = 0
-    setQueue((q) => q.slice(1))
-    setHasNext(queue.length > 1)
-    setNextTitle(queue.length > 1 ? queue[1].title : null)
+    setHasNext(nextHasNext)
+    setNextTitle(nextHasNext ? queue[upcomingIndex].title : null)
     idRef.current += 1
+    window.api?.ftSyncPipState?.({
+      videoId: nextVid.videoId,
+      currentTime: 0,
+      isPlaying: true,
+    }).catch(() => {})
   }, [queue])
 
   // Tap layer gesture: single click = play/pause, double click = restore

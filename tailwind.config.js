@@ -11,7 +11,7 @@ module.exports = {
         '50': '12.5rem',
       },
       fontFamily: {
-        sans: ['Poppins', 'Segoe UI Variable', 'Segoe UI', 'system-ui', 'sans-serif'],
+        sans: ['Plus Jakarta Sans', 'Segoe UI Variable', 'Segoe UI', 'system-ui', 'sans-serif'],
       },
       colors: {
         background: 'rgb(var(--c-bg) / <alpha-value>)',

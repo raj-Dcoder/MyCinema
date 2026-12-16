@@ -3,6 +3,21 @@ import { net } from 'electron'
 import https from 'https'
 import dns from 'dns'
 import * as focusTube from './focusTube'
+import {
+  decodeEntities,
+  decodeNumericEntities,
+  extractWatchPageChannels,
+  findBrowseEndpointChannel,
+  normalizeAvatarUrl,
+  normalizeHandle,
+  pickBestThumbnail,
+  pickHandle,
+  textFromTextContainer,
+  unescapeJsString,
+  type FtVideoChannel,
+} from './focusTubeChannels'
+
+export { normalizeAvatarUrl, type FtVideoChannel }
 
 // ─── Focus Tube: feed network layer ───────────────────────────────────────────
 // Everything that talks to YouTube lives here. `focusTube.ts` owns storage; this
@@ -186,11 +201,6 @@ function normalizeChannelId(value: string, fallback: string): string {
 }
 
 /** fast-xml-parser decodes named entities but not numeric character refs. */
-function decodeNumericEntities(value: string): string {
-  return value.replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(Number.parseInt(dec, 10)))
-}
-
 // ─── Channel feed ─────────────────────────────────────────────────────────────
 
 export interface ParsedFeed {
@@ -868,17 +878,6 @@ function pickChannelIds(html: string, isWatchPage: boolean): string[] {
   return ids
 }
 
-function decodeEntities(value: string): string {
-  return decodeNumericEntities(
-    value
-      .replace(/&amp;/g, '&')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>'),
-  )
-}
-
 function pickChannelName(html: string, isWatchPage: boolean): string | null {
   if (isWatchPage) {
     const owner = html.match(/"ownerChannelName":"([^"]+)"/)
@@ -901,47 +900,6 @@ function pickAvatar(html: string): string | null {
   // video thumbnail, so callers must not use it there.
   const og = html.match(/<meta[^>]+property="og:image"[^>]+content="([^"]+)"/)
   return og ? normalizeAvatarUrl(og[1]) : null
-}
-
-/**
- * Scope-embedded JSON in YouTube pages escapes `&` as `\u0026` and `/` as
- * `\/` — neither is an HTML entity, so decodeEntities leaves them behind and
- * avatar URLs come out broken. Unescape those first.
- */
-function unescapeJsString(value: string): string {
-  return value
-    .replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
-    .replace(/\\\//g, '/')
-}
-
-/**
- * Avatars scraped from YouTube pages are often protocol-relative
- * (`//yt3.ggpht.com/…`), which never loads from a file:// Electron page.
- * Normalizes to an absolute https URL; returns null when unusable.
- */
-export function normalizeAvatarUrl(url: string | null | undefined): string | null {
-  if (url === null || url === undefined) return null
-  let cleaned = unescapeJsString(String(url)).trim()
-  if (!cleaned) return null
-  cleaned = decodeEntities(cleaned)
-  if (cleaned.startsWith('//')) cleaned = `https:${cleaned}`
-  if (!/^https?:\/\//i.test(cleaned)) return null
-  return cleaned
-}
-
-function pickHandle(html: string): string | null {
-  const isBad = (h: string) => !h || /^UC[\w-]{21,24}$/i.test(h)
-  const canonical = html.match(/"canonicalBaseUrl":"\/@([^"]+)"/)
-  if (canonical && !isBad(canonical[1])) return `@${canonical[1]}`
-  const link = html.match(/<link[^>]+rel="canonical"[^>]+href="https:\/\/www\.youtube\.com\/@([^"]+)"/)
-  if (link && !isBad(link[1])) return `@${link[1]}`
-  const owner = html.match(/"ownerProfileUrl":"https?:\/\/[^\/]+\/@([^"]+)"/)
-  if (owner && !isBad(owner[1])) return `@${owner[1]}`
-  const vanity = html.match(/"vanityChannelUrl":"https?:\/\/[^\/]+\/@([^"]+)"/)
-  if (vanity && !isBad(vanity[1])) return `@${vanity[1]}`
-  const urlHandle = html.match(/"url":"\/@([^"]+)"/)
-  if (urlHandle && !isBad(urlHandle[1])) return `@${urlHandle[1]}`
-  return null
 }
 
 /**
@@ -1158,33 +1116,6 @@ function collectChannelRenderers(node: unknown, out: any[], depth = 0): void {
     const value = record[key]
     if (value && typeof value === 'object') collectChannelRenderers(value, out, depth + 1)
   }
-}
-
-function textFromTextContainer(value: unknown): string | null {
-  if (!value || typeof value !== 'object') return null
-  const record = value as Record<string, unknown>
-  if (typeof record.simpleText === 'string' && record.simpleText.trim()) {
-    return record.simpleText.trim()
-  }
-  if (Array.isArray(record.runs)) {
-    const joined = record.runs
-      .map((run) => (run && typeof run === 'object' && typeof (run as any).text === 'string' ? (run as any).text : ''))
-      .join('')
-      .trim()
-    if (joined) return joined
-  }
-  return null
-}
-
-/** Best thumbnail is the largest — YouTube sorts them ascending. */
-function pickBestThumbnail(value: unknown): string | null {
-  const thumbs = (value as any)?.thumbnails
-  if (!Array.isArray(thumbs) || !thumbs.length) return null
-  for (let i = thumbs.length - 1; i >= 0; i -= 1) {
-    const url = thumbs[i]?.url
-    if (typeof url === 'string' && url) return normalizeAvatarUrl(url)
-  }
-  return null
 }
 
 function parseChannelRenderer(renderer: any): FtChannelSearchResult | null {
@@ -2150,7 +2081,20 @@ function parseVideoRenderer(renderer: any): focusTube.FtVideo | null {
     const browse = r?.navigationEndpoint?.browseEndpoint
     if (browse?.browseId && !channelId) channelId = browse.browseId
     if (browse?.canonicalBaseUrl && !channelHandle) {
-      channelHandle = browse.canonicalBaseUrl.replace(/^\/@?/, '@')
+      channelHandle = normalizeHandle(browse.canonicalBaseUrl)
+    }
+  }
+
+  // Collaboration / newer YouTube renderers may nest browseEndpoint inside
+  // longBylineText, channelThumbnailSupportedRenderers, or command wrappers.
+  if (!channelId) {
+    const fallbackBrowse =
+      findBrowseEndpointChannel(ownerText) ||
+      findBrowseEndpointChannel(renderer.longBylineText) ||
+      findBrowseEndpointChannel(renderer.channelThumbnailSupportedRenderers)
+    if (fallbackBrowse) {
+      channelId = fallbackBrowse.channelId
+      if (!channelHandle) channelHandle = fallbackBrowse.handle
     }
   }
 
@@ -2198,11 +2142,15 @@ function parseVideoRenderer(renderer: any): focusTube.FtVideo | null {
 }
 
 async function searchVideosInvidious(query: string, limit = 30): Promise<focusTube.FtVideo[]> {
+  let anySucceeded = false
+  let lastError: any = null
   for (const instance of INVIDIOUS_INSTANCES) {
     try {
       const url = `${instance}/api/v1/search?q=${encodeURIComponent(query)}&type=video`
       const data = await fetchJson(url, INVIDIOUS_TIMEOUT_MS) as any[]
-      if (!Array.isArray(data) || !data.length) continue
+      if (!Array.isArray(data)) continue
+      anySucceeded = true
+      if (!data.length) continue
       const results: focusTube.FtVideo[] = []
       for (const item of data) {
         if (!item || item.type !== 'video' || !item.videoId) continue
@@ -2232,9 +2180,13 @@ async function searchVideosInvidious(query: string, limit = 30): Promise<focusTu
         if (results.length >= limit) break
       }
       if (results.length > 0) return results
-    } catch {
+    } catch (err) {
+      lastError = err
       // Try next instance
     }
+  }
+  if (!anySucceeded && lastError) {
+    throw lastError
   }
   return []
 }
@@ -2249,6 +2201,8 @@ export async function searchYouTubeVideos(query: string, limit = 30, spFilter?: 
   if (!trimmed) return []
 
   const spParam = spFilter || 'EgIQAQ%3D%3D'
+  let directSucceeded = false
+  let directError: string | null = null
   try {
     const { text, finalUrl } = await fetchText(
       `https://www.youtube.com/results?search_query=${encodeURIComponent(trimmed)}&sp=${spParam}`,
@@ -2259,6 +2213,7 @@ export async function searchYouTubeVideos(query: string, limit = 30, spFilter?: 
     if (!blocked) {
       const data = extractYtInitialData(text)
       if (data) {
+        directSucceeded = true
         const renderers: any[] = []
         collectVideoRenderers(data, renderers, limit)
         const mapped: focusTube.FtVideo[] = []
@@ -2274,19 +2229,32 @@ export async function searchYouTubeVideos(query: string, limit = 30, spFilter?: 
         if (mapped.length > 0) {
           return focusTube.attachVideoState(mapped)
         }
+      } else {
+        directError = 'YouTube returned an unexpected search page format.'
       }
+    } else {
+      directError = 'YouTube temporarily blocked this search request.'
     }
   } catch (err: any) {
+    directError = err?.message || 'Direct YouTube search failed'
     console.warn(`[FocusTube] Direct YouTube video search failed for "${trimmed}": ${err.message}; trying Invidious fallback`)
   }
 
+  let invidiousSucceeded = false
+  let invidiousError: string | null = null
   try {
     const invidiousResults = await searchVideosInvidious(trimmed, limit)
+    invidiousSucceeded = true
     if (invidiousResults.length > 0) {
       return focusTube.attachVideoState(invidiousResults)
     }
   } catch (err: any) {
+    invidiousError = err?.message || 'Fallback search failed'
     console.warn(`[FocusTube] Invidious fallback video search failed: ${err.message}`)
+  }
+
+  if (!directSucceeded && !invidiousSucceeded) {
+    throw new Error(directError || invidiousError || 'Could not reach YouTube search. Check your connection and try again.')
   }
 
   return []
@@ -2307,6 +2275,11 @@ export interface FtVideoDetails {
   description: string | null
   duration?: number | null
   chapters?: Array<{ start: number; title: string }>
+  channelId?: string | null
+  channelTitle?: string | null
+  channelHandle?: string | null
+  channelAvatarUrl?: string | null
+  collaborators?: FtVideoChannel[]
 }
 
 export async function fetchVideoDetails(videoId: string): Promise<FtVideoDetails> {
@@ -2321,6 +2294,7 @@ export async function fetchVideoDetails(videoId: string): Promise<FtVideoDetails
     if (text) {
       let description: string | null = null
       let duration: number | null = null
+      let playerVideoDetails: { channelId?: string; author?: string } | null = null
       const chapters: Array<{ start: number; title: string }> = []
 
       // Try ytInitialPlayerResponse JSON
@@ -2329,6 +2303,12 @@ export async function fetchVideoDetails(videoId: string): Promise<FtVideoDetails
         try {
           const data = JSON.parse(playerResponseMatch[1])
           const videoDetails = data?.videoDetails
+          if (videoDetails && typeof videoDetails === 'object') {
+            playerVideoDetails = {
+              channelId: typeof videoDetails.channelId === 'string' ? videoDetails.channelId : undefined,
+              author: typeof videoDetails.author === 'string' ? videoDetails.author : undefined,
+            }
+          }
           if (typeof videoDetails?.shortDescription === 'string') {
             description = videoDetails.shortDescription
           }
@@ -2397,16 +2377,17 @@ export async function fetchVideoDetails(videoId: string): Promise<FtVideoDetails
         chapters.sort((a, b) => a.start - b.start)
       }
 
-      // Channel handle & channelId backfill if present
-      const channelIdMatch = text.match(/"channelId":"(UC[\w-]{21,24})"/) || text.match(/"externalChannelId":"(UC[\w-]{21,24})"/)
-      const handleMatch = pickHandle(text)
-      if (channelIdMatch && handleMatch) {
+      const initialData = extractYtInitialData(text)
+      const channelInfo = extractWatchPageChannels(initialData, playerVideoDetails, text)
+
+      // Channel handle backfill if present
+      if (channelInfo.channelId && channelInfo.channelHandle) {
         try {
-          focusTube.updateChannelHandle(channelIdMatch[1], handleMatch)
+          focusTube.updateChannelHandle(channelInfo.channelId, channelInfo.channelHandle)
         } catch {}
       }
 
-      if (duration !== null || description || chapters.length > 0) {
+      if (duration !== null || description || chapters.length > 0 || channelInfo.channelId) {
         // Cache into local SQLite if this video exists in ft_videos
         try {
           focusTube.setVideoEnrichment(id, { description, duration })
@@ -2417,6 +2398,11 @@ export async function fetchVideoDetails(videoId: string): Promise<FtVideoDetails
           description,
           duration,
           chapters: chapters.length > 0 ? chapters : undefined,
+          channelId: channelInfo.channelId,
+          channelTitle: channelInfo.channelTitle,
+          channelHandle: channelInfo.channelHandle,
+          channelAvatarUrl: channelInfo.channelAvatarUrl,
+          collaborators: channelInfo.collaborators.length > 0 ? channelInfo.collaborators : undefined,
         }
       }
     }
@@ -2428,9 +2414,14 @@ export async function fetchVideoDetails(videoId: string): Promise<FtVideoDetails
   for (const base of INVIDIOUS_INSTANCES) {
     try {
       const data = await fetchJson(`${base}/api/v1/videos/${encodeURIComponent(id)}`, INVIDIOUS_TIMEOUT_MS) as any
-      if (data && (typeof data.description === 'string' || typeof data.lengthSeconds === 'number')) {
+      if (data && (typeof data.description === 'string' || typeof data.lengthSeconds === 'number' || typeof data.authorId === 'string')) {
         const desc = typeof data.description === 'string' ? data.description : null
         const dur = typeof data.lengthSeconds === 'number' && data.lengthSeconds > 0 ? data.lengthSeconds : null
+        const channelId = typeof data.authorId === 'string' && /^UC[\w-]{21,24}$/.test(data.authorId) ? data.authorId : null
+        const channelTitle = typeof data.author === 'string' && data.author.trim() ? data.author.trim() : null
+        const channelAvatarUrl = Array.isArray(data.authorThumbnails) && data.authorThumbnails[0]?.url
+          ? normalizeAvatarUrl(data.authorThumbnails[0].url)
+          : null
 
         try {
           focusTube.setVideoEnrichment(id, { description: desc, duration: dur })
@@ -2440,6 +2431,14 @@ export async function fetchVideoDetails(videoId: string): Promise<FtVideoDetails
           videoId: id,
           description: desc,
           duration: dur,
+          channelId,
+          channelTitle,
+          channelAvatarUrl,
+          collaborators: channelId ? [{
+            channelId,
+            title: channelTitle || channelId,
+            avatarUrl: channelAvatarUrl,
+          }] : undefined,
         }
       }
     } catch {}

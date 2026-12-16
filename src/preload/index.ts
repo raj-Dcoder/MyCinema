@@ -53,6 +53,8 @@ const api = {
   getTmdbKeywords: (id: number, type: 'movie' | 'series') => ipcRenderer.invoke('get-tmdb-keywords', id, type),
   saveVideoKeywords: (id: number, keywords: string[]) => ipcRenderer.invoke('save-video-keywords', id, keywords),
   getTmdbReleaseInfo: (id: number, type: 'movie' | 'series') => ipcRenderer.invoke('get-tmdb-release-info', id, type),
+  getTmdbPersonDetails: (personId: number) => ipcRenderer.invoke('get-tmdb-person-details', personId),
+  discoverTmdbByKeyword: (keyword: string) => ipcRenderer.invoke('discover-tmdb-by-keyword', keyword),
   getTmdbFranchise: (movieId: number) => ipcRenderer.invoke('get-tmdb-franchise', movieId),
   getTmdbTrailer: (params: { tmdbId?: number | null; title: string; type: 'movie' | 'series'; year?: number | null; seasonNumber?: number | null; preferLatestSeason?: boolean }) =>
     ipcRenderer.invoke('get-tmdb-trailer', params),
@@ -103,7 +105,19 @@ const api = {
     ipcRenderer.on('update-downloaded', handler)
     return () => ipcRenderer.removeListener('update-downloaded', handler)
   },
+  onUpdateStatusChanged: (callback: (status: {
+    status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
+    version?: string
+    percent?: number
+    error?: string
+    checkedAt?: string
+  }) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, status: any) => callback(status)
+    ipcRenderer.on('update-status-changed', handler)
+    return () => ipcRenderer.removeListener('update-status-changed', handler)
+  },
   getUpdateStatus: () => ipcRenderer.invoke('get-update-status'),
+  checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
   installUpdate: () => ipcRenderer.send('install-update'),
   // Torrent download APIs
   searchTMDB: (query: string) => ipcRenderer.invoke('search-tmdb', query),
@@ -132,6 +146,28 @@ const api = {
     ipcRenderer.invoke('get-max-concurrent-downloads'),
   setMaxConcurrentDownloads: (value: number) =>
     ipcRenderer.invoke('set-max-concurrent-downloads', value),
+  getDownloadSpeedLimit: () =>
+    ipcRenderer.invoke('get-download-speed-limit'),
+  setDownloadSpeedLimit: (bytesPerSec: number) =>
+    ipcRenderer.invoke('set-download-speed-limit', bytesPerSec),
+  reorderQueuedDownload: (id: string, direction: 'top' | 'up' | 'down') =>
+    ipcRenderer.invoke('reorder-queued-download', id, direction),
+  getPostDownloadAction: () =>
+    ipcRenderer.invoke('get-post-download-action'),
+  setPostDownloadAction: (action: 'none' | 'close-app' | 'sleep' | 'shutdown') =>
+    ipcRenderer.invoke('set-post-download-action', action),
+  cancelPostDownloadAction: () =>
+    ipcRenderer.invoke('cancel-post-download-action'),
+  onPostDownloadActionChanged: (callback: (action: 'none' | 'close-app' | 'sleep' | 'shutdown') => void) => {
+    const handler = (_event: any, action: 'none' | 'close-app' | 'sleep' | 'shutdown') => callback(action)
+    ipcRenderer.on('post-download-action-changed', handler)
+    return () => ipcRenderer.removeListener('post-download-action-changed', handler)
+  },
+  onPostDownloadActionPending: (callback: (payload: { action: 'close-app' | 'sleep' | 'shutdown'; countdownSeconds: number }) => void) => {
+    const handler = (_event: any, payload: { action: 'close-app' | 'sleep' | 'shutdown'; countdownSeconds: number }) => callback(payload)
+    ipcRenderer.on('post-download-action-pending', handler)
+    return () => ipcRenderer.removeListener('post-download-action-pending', handler)
+  },
   setTaskbarProgress: (progress: number, mode?: 'normal' | 'paused' | 'error' | 'indeterminate' | 'none') =>
     ipcRenderer.invoke('set-taskbar-progress', progress, mode),
   getActiveDownloads: () => 
@@ -285,6 +321,7 @@ const api = {
     limit?: number
     search?: string | null
     sortOrder?: 'newest' | 'oldest'
+    dateFilter?: 'all' | 'today' | 'week'
   }) => ipcRenderer.invoke('ft-get-feed', options ?? {}),
   ftGetVideo: (videoId: string) => ipcRenderer.invoke('ft-get-video', videoId),
   ftSetVideoSeen: (videoId: string, seen: boolean) => ipcRenderer.invoke('ft-set-video-seen', { videoId, seen }),
@@ -304,7 +341,7 @@ const api = {
   },
   ftGetVideoDetails: (videoId: string) => ipcRenderer.invoke('ft-get-video-details', videoId),
   ftRefreshChannelAvatars: () => ipcRenderer.invoke('ft-refresh-avatars'),
-  ftSubscribeChannel: (channel: { channelId: string; title: string; handle?: string | null; avatarUrl?: string | null; url?: string | null }, categoryIds: number[]) =>
+  ftSubscribeChannel: (channel: { channelId: string; title: string; handle?: string | null; avatarUrl?: string | null; url?: string | null; videoId?: string }, categoryIds: number[]) =>
     ipcRenderer.invoke('ft-subscribe-channel', { channel, categoryIds }),
   ftAddChannel: (query: string, categoryIds: number[]) => ipcRenderer.invoke('ft-add-channel', { query, categoryIds }),
   ftYouTubeImportStatus: () => ipcRenderer.invoke('ft-youtube-import-status'),

@@ -1,7 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import { addVideo, getVideos, updateVideoMetadata, deleteVideo, getDownloadById, getDownloadByTorrentName, updateVideoFilePath } from './db'
-import { fetchTmdbMetadata } from './tmdb'
+import { fetchTmdbMetadata, hasCachedTmdbSidecar } from './tmdb'
 import ffmpeg from 'fluent-ffmpeg'
 import ffmpegStatic from 'ffmpeg-static'
 import ffprobeStatic from 'ffprobe-static'
@@ -59,7 +59,18 @@ function createLibraryUpdateNotifier() {
 
 async function getVideoDuration(filePath: string): Promise<number> {
   return new Promise((resolve) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      console.warn(`[Scanner] ffprobe timed out after 15s for: ${filePath}`)
+      resolve(0)
+    }, 15000)
+
     ffmpeg.ffprobe(filePath, (err, metadata) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
       if (err) {
         console.error(`Error probing file ${filePath}:`, err)
         resolve(0)
@@ -114,7 +125,7 @@ function classifyNonSeriesFile(filePath: string, duration: number, year?: number
   const hasPersonalSignal = hasAnyPattern(context, personalVideoPatterns)
   const hasYear = typeof year === 'number'
   const isShort = duration > 0 && duration < 3600
-  if (hasPersonalSignal || (hasVideoFolder && !hasReleaseSignal && !hasMovieFolder)) return 'video'
+  if (hasPersonalSignal || (hasVideoFolder && !hasReleaseSignal && !hasMovieFolder && !hasYear && duration < 3600)) return 'video'
   if (isShort && !hasReleaseSignal && !hasMovieFolder && !hasYear) return 'video'
   if (hasYear || hasReleaseSignal || hasMovieFolder) return 'movie'
 
@@ -164,8 +175,22 @@ export function isRootOrSystemDirectory(targetPath: string): boolean {
   return false
 }
 
-async function getAllFiles(dirPath: string, fileList: string[] = [], currentDepth: number = 0): Promise<string[]> {
+async function getAllFiles(
+  dirPath: string,
+  fileList: string[] = [],
+  currentDepth: number = 0,
+  visitedDirs: Set<string> = new Set()
+): Promise<string[]> {
   if (currentDepth > 8) return fileList
+  try {
+    const realDir = await fs.promises.realpath(dirPath)
+    const key = realDir.toLowerCase()
+    if (visitedDirs.has(key)) return fileList
+    visitedDirs.add(key)
+  } catch {
+    return fileList
+  }
+
   let files: string[]
   try {
     files = await fs.promises.readdir(dirPath)
@@ -175,7 +200,7 @@ async function getAllFiles(dirPath: string, fileList: string[] = [], currentDept
   }
 
   for (const file of files) {
-    if (IGNORED_SCAN_FOLDERS.has(file.toLowerCase())) continue
+    if (IGNORED_SCAN_FOLDERS.has(file.toLowerCase()) || file.startsWith('._extract_')) continue
     const filePath = path.join(dirPath, file)
     let stat: fs.Stats
     try {
@@ -186,7 +211,7 @@ async function getAllFiles(dirPath: string, fileList: string[] = [], currentDept
     }
 
     if (stat.isDirectory()) {
-      await getAllFiles(filePath, fileList, currentDepth + 1)
+      await getAllFiles(filePath, fileList, currentDepth + 1, visitedDirs)
     } else if (VIDEO_EXTENSIONS.includes(path.extname(file).toLowerCase())) {
       fileList.push(filePath)
     }
@@ -288,7 +313,18 @@ export async function extractOfflineThumbnail(videoPath: string, videoId: number
   })
 }
 
-export async function scanFolder(rootPath: string) {
+let scanFolderQueue: Promise<void> = Promise.resolve()
+
+export function scanFolder(rootPath: string): Promise<void> {
+  const next = scanFolderQueue.then(
+    () => runScanFolderInternal(rootPath),
+    () => runScanFolderInternal(rootPath)
+  )
+  scanFolderQueue = next.catch(() => {})
+  return next
+}
+
+async function runScanFolderInternal(rootPath: string) {
   const libraryUpdates = createLibraryUpdateNotifier()
   const allInitialVideos = getVideos()
   const videoByPath = new Map(
@@ -338,30 +374,66 @@ export async function scanFolder(rootPath: string) {
     }
   }
 
-  // 1. Purge globally deleted files from the database before adding new ones
-  for (const dbVideo of allInitialVideos as any[]) {
-    if (!fs.existsSync(dbVideo.file_path)) {
-      console.log(`[Scanner] Purging physically deleted file from DB: ${dbVideo.file_path}`)
-      deleteVideo(dbVideo.id)
-      videoByPath.delete(normalizeVideoPath(dbVideo.file_path))
-      
-      // Reclaim disk space if it was a dynamically generated extraction
-      if (dbVideo.poster_path && dbVideo.poster_path.includes('-snap.jpg')) {
-        try {
-          if (fs.existsSync(dbVideo.poster_path)) {
-            fs.unlinkSync(dbVideo.poster_path)
-          }
-        } catch {}
+  // 1. Purge missing files ONLY inside the folder currently being scanned
+  // (so temporarily unplugged external drives or other watched folders keep their metadata/progress).
+  const normRoot = path.normalize(rootPath)
+  const rootPrefix = (normRoot.endsWith(path.sep) ? normRoot : `${normRoot}${path.sep}`).toLowerCase()
+  const normRootLower = normRoot.toLowerCase()
+  const rootExists = fs.existsSync(normRoot)
+
+  if (rootExists) {
+    for (const dbVideo of allInitialVideos as any[]) {
+      const dbPathLower = normalizeVideoPath(dbVideo.file_path || '')
+      if (dbPathLower !== normRootLower && !dbPathLower.startsWith(rootPrefix)) continue
+      if (!fs.existsSync(dbVideo.file_path)) {
+        console.log(`[Scanner] Purging physically deleted file from DB: ${dbVideo.file_path}`)
+        deleteVideo(dbVideo.id)
+        videoByPath.delete(dbPathLower)
+
+        // Reclaim disk space if it was a dynamically generated extraction
+        if (dbVideo.poster_path && dbVideo.poster_path.includes('-snap.jpg')) {
+          try {
+            if (fs.existsSync(dbVideo.poster_path)) {
+              fs.unlinkSync(dbVideo.poster_path)
+            }
+          } catch {}
+        }
+        libraryUpdates.schedule()
       }
-      libraryUpdates.schedule()
     }
   }
 
+  // Load download folder paths ONCE per scan rather than synchronously inside the file loop.
+  const defaultDlPath = path.normalize(path.join(app.getPath('downloads'), 'MyCinema'))
+  let customDlPath: string | null = null
+  try {
+    const raw = fs.readFileSync(path.join(app.getPath('userData'), 'app-settings.json'), 'utf8')
+    const parsed = JSON.parse(raw)
+    if (parsed.downloadPath && typeof parsed.downloadPath === 'string' && parsed.downloadPath.trim()) {
+      customDlPath = path.normalize(parsed.downloadPath.trim())
+    }
+  } catch {}
+  const dlCandidateRoots = [customDlPath, defaultDlPath].filter(Boolean) as string[]
+
   const videoFiles = await getAllFiles(rootPath)
+  let libraryChanged = false
 
   for (const filePath of videoFiles) {
+    const fileStat = await fs.promises.stat(filePath).catch(() => null)
+    const fileSize = fileStat?.size || 0
+    const fileMtime = fileStat ? Math.round(fileStat.mtimeMs) : 0
+    const normalizedFilePath = normalizeVideoPath(filePath)
+    const existingBeforeScan = videoByPath.get(normalizedFilePath)
+
     const metadata = parseFilename(filePath)
-    const duration = await getVideoDuration(filePath)
+    // Skip expensive ffprobe spawn on unchanged files that already have duration cached.
+    const unchangedWithDuration = Boolean(
+      existingBeforeScan &&
+      Number(existingBeforeScan.duration) > 0 &&
+      Number(existingBeforeScan.file_size) === fileSize &&
+      Math.abs(Number(existingBeforeScan.file_mtime) - fileMtime) < 1500
+    )
+    const duration = unchangedWithDuration ? Number(existingBeforeScan.duration) : await getVideoDuration(filePath)
     if (metadata.type === 'movie') {
       metadata.type = classifyNonSeriesFile(filePath, duration, metadata.year)
     }
@@ -370,28 +442,21 @@ export async function scanFolder(rootPath: string) {
     // ─── Link with Download ──────────────────────────────────────────────────
     // If the file is inside the MyCinema downloads folder, try to find a matching 
     // download record to inherit its TMDB ID (prevents metadata mismatch)
-    let tmdbIdFromDownload = null
+    let tmdbIdFromDownload: number | null = null
+    let downloadMediaType: string | null = null
     try {
-      const defaultDlPath = path.normalize(path.join(app.getPath('downloads'), 'MyCinema'))
-      let customDlPath: string | null = null
-      try {
-        const raw = fs.readFileSync(path.join(app.getPath('userData'), 'app-settings.json'), 'utf8')
-        const parsed = JSON.parse(raw)
-        if (parsed.downloadPath && typeof parsed.downloadPath === 'string' && parsed.downloadPath.trim()) {
-          customDlPath = path.normalize(parsed.downloadPath.trim())
-        }
-      } catch {}
-
       const normFilePath = path.normalize(filePath)
-      const dlCandidateRoots = [customDlPath, defaultDlPath].filter(Boolean) as string[]
+      const normFileLower = normFilePath.toLowerCase()
 
       for (const dlPath of dlCandidateRoots) {
-        if (normFilePath.toLowerCase().startsWith(dlPath.toLowerCase())) {
+        const dlPrefix = (dlPath.endsWith(path.sep) ? dlPath : `${dlPath}${path.sep}`).toLowerCase()
+        if (normFileLower === dlPath.toLowerCase() || normFileLower.startsWith(dlPrefix)) {
           const relative = path.relative(dlPath, normFilePath)
           const torrentName = relative.split(path.sep)[0]
           const download = getDownloadById(torrentName) || getDownloadByTorrentName(torrentName)
           if (download && download.tmdb_id) {
             tmdbIdFromDownload = download.tmdb_id
+            downloadMediaType = download.media_type || null
             console.log(`[Scanner] Linked file to download: "${torrentName}" -> TMDB ID: ${tmdbIdFromDownload}`)
             break
           }
@@ -402,15 +467,9 @@ export async function scanFolder(rootPath: string) {
     }
 
     if (metadata.type === 'video' && tmdbIdFromDownload) {
-      metadata.type = 'movie'
+      metadata.type = downloadMediaType === 'series' ? 'series' : 'movie'
     }
 
-    const fileStat = await fs.promises.stat(filePath).catch(() => null)
-    const fileSize = fileStat?.size || 0
-    const fileMtime = fileStat ? Math.round(fileStat.mtimeMs) : 0
-
-    const normalizedFilePath = normalizeVideoPath(filePath)
-    const existingBeforeScan = videoByPath.get(normalizedFilePath)
     const addResult = addVideo({
       ...metadata,
       file_path: filePath,
@@ -496,7 +555,14 @@ export async function scanFolder(rootPath: string) {
         }
 
         const searchTitle = metadata.series_name || metadata.title
-        
+        const tmdbSidecarExists = hasCachedTmdbSidecar(searchTitle, metadata.type, metadata.year, currentVideoNode?.tmdb_id)
+        if (existingBeforeScan && isSnap && tmdbSidecarExists && !downloadTmdbChanged && !cachedPosterTmdbMismatch) {
+          // Verify snap file is still intact, otherwise regenerate without burning 500ms/API call
+          let validSnap = false
+          try { validSnap = Boolean(currentVideoNode.poster_path && fs.existsSync(currentVideoNode.poster_path) && fs.statSync(currentVideoNode.poster_path).size > 0) } catch {}
+          if (validSnap) continue
+        }
+
         // Junk title filter: skip GUIDs, hashes, and extremely long descriptive titles
         const isGuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(searchTitle) || /^[0-9a-f]{32,40}$/i.test(searchTitle.replace(/\s/g, ''));
         const spaceCount = (searchTitle.match(/ /g) || []).length;
@@ -514,15 +580,17 @@ export async function scanFolder(rootPath: string) {
                  backdrop_path: null,
                  overview: null, tagline: null, genres: null, tmdb_id: null, vote_average: null, release_year: null 
                })
+               libraryChanged = true
             }
           }
           continue;
         }
         
-        console.log(`[Scanner] Requesting TMDB API for video ${videoId} with title: "${searchTitle}" ${metadata.year ? `(${metadata.year})` : ''}`)
-        
-        // Anti-rate-limit throttle: 500ms between requests
-        await new Promise(resolve => setTimeout(resolve, 500))
+        if (!tmdbSidecarExists) {
+          console.log(`[Scanner] Requesting TMDB API for video ${videoId} with title: "${searchTitle}" ${metadata.year ? `(${metadata.year})` : ''}`)
+          // Anti-rate-limit throttle only when actually calling the live TMDB API
+          await new Promise(resolve => setTimeout(resolve, 500))
+        }
         
         // Pass tmdb_id if we already have it to avoid searching
         const tmdbMetadata = await fetchTmdbMetadata(
@@ -601,13 +669,15 @@ export async function scanFolder(rootPath: string) {
            })
         }
       }
+      if (!existingBeforeScan || downloadTmdbChanged) {
+        libraryChanged = true
+      }
     }
-    
-    libraryUpdates.schedule()
   }
-  
-  // Final broadcast just in case
-  libraryUpdates.flush()
+
+  if (libraryChanged) {
+    libraryUpdates.flush()
+  }
 }
 
 export async function getEmbeddedSubtitles(filePath: string): Promise<any[]> {
@@ -660,11 +730,19 @@ function parseFilename(filePath: string): VideoMetadata {
   const parentDir = path.basename(path.dirname(filePath))
   const grandParentDir = path.basename(path.dirname(path.dirname(filePath)))
 
-  // 1. Extract Year but don't truncate the whole filename yet
+  // 1. Extract the LAST plausible release year (so titles like "Blade Runner 2049 (2017)" keep "2049")
   let year: number | undefined
-  const yearMatch = fileName.match(/[._\s(](19|20)\d{2}([._\s)]|$)/)
-  if (yearMatch) {
-    year = parseInt(yearMatch[0].replace(/[^0-9]/g, ''), 10)
+  let yearMatchIndex: number | undefined
+  const maxReleaseYear = new Date().getFullYear() + 2
+  const yearMatches = [...fileName.matchAll(/[._\s(]((?:19|20)\d{2})(?=[._\s)]|$)/g)]
+  for (let i = yearMatches.length - 1; i >= 0; i--) {
+    const m = yearMatches[i]
+    const parsedYear = parseInt(m[1], 10)
+    if (parsedYear >= 1900 && parsedYear <= maxReleaseYear) {
+      year = parsedYear
+      yearMatchIndex = m.index
+      break
+    }
   }
 
   // 2. Robust Series patterns (applied to the FULL filename)
@@ -741,8 +819,9 @@ function parseFilename(filePath: string): VideoMetadata {
     }
   }
 
-  // 3. Check folder structure (Season/Series)
-  const seasonMatch = parentDir.match(/season[. ](\d+)/i) || parentDir.match(/s(\d+)/i)
+  // 3. Check folder structure (Season/Series) using strict token boundaries
+  // so folders like "Downloads2" or "Movies1" do not trigger series detection.
+  const seasonMatch = parentDir.match(/(?:^|[\s._-])(?:season[\s._-]?|s)(\d{1,2})(?:$|[\s._-])/i)
   if (seasonMatch) {
     const season = parseInt(seasonMatch[1])
     const episodeMatch = fileName.match(/episode[. ](\d+)/i) || fileName.match(/e(\d+)/i) || fileName.match(/^(\d+)/)
@@ -764,8 +843,8 @@ function parseFilename(filePath: string): VideoMetadata {
 
   // 4. Movie (fallback) - Now we do the heavy cleaning for movie title
   let cleanName = fileName
-  if (yearMatch) {
-    cleanName = fileName.substring(0, yearMatch.index).trim()
+  if (yearMatchIndex !== undefined) {
+    cleanName = fileName.substring(0, yearMatchIndex).trim()
   }
 
   const movieNoise = [

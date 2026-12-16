@@ -1,3 +1,32 @@
+# MyCinema v3.0.0
+
+A major redesign of discovery, detail pages, watchlist, downloads, and theme controls across Dark and Light modes.
+
+### Detail Screen, Cast & Discovery
+- **Person Profile & Filmography Drawer**: Click any cast or crew member to view their biography, external links, and full filmography with popularity or release-date sorting and in-library badges.
+- **Full Cast & Crew Modal**: Browse the complete cast and crew by department (`Directing`, `Writing`, `Music & Sound`, `Camera`, `Producers`) with instant name or role filtering, plus series `aggregate_credits` episode counts.
+- **Stills & Posters Gallery + Custom Backdrops**: Explore backdrops and posters in a full-screen lightbox and set or reset a custom backdrop per title.
+- **Clickable Vibes & Series Live Info**: Click any vibe tag to discover matching movies and series, view original titles and spoken languages, and check series status and next-episode countdowns.
+
+### Downloads & Queue Control
+- **Bandwidth Speed Limiter & Queue Priority**: Cap active download speed on the fly and reorder queued downloads directly in the Downloads tab.
+- **Post-Download Power Actions**: Schedule Sleep, Shutdown, or App Exit after all downloads finish, complete with a theme-aware countdown confirmation modal.
+
+### Home, Watchlist & Navigation
+- **Unified Home Switchers & Typography**: Switch between Movies and Series or streaming platforms inline, with Plus Jakarta Sans headings, cleaner section spacing, and unified shimmer skeletons.
+- **Unified Watchlist Grid**: View all saved titles in one grid with glowing left lane spines (`ASAP`, `Weekend`, `Someday`) and consistent colored filter pills across Light and Dark themes.
+- **Instant Theme & Ambient Shortcuts**: Press `Ctrl+Shift+T` to toggle Dark/Light theme, `Ctrl+Shift+A` to cycle all seven fluid ambient shaders, and `Ctrl+Shift+M` to toggle ambient mode with a brief auto-hiding toast.
+
+### Settings, Focus Tube & Theme Fixes
+- **Settings Tabs, Live Search & Profile Editor**: Navigate Settings via top section tabs, search every setting by keyword, and customize your profile avatar cleanly.
+- **Dark & Light Theme Consistency**: Fixed white-theme contrast and hover corner clipping across Detail drawers, Episodes accordion, Watchlist/Collection popovers, Video cards, and Focus Tube filter panels.
+- **Download Site & Focus Tube Updates**: Updated site names (`KatmovieHD`, `HDHub4u`), improved Movies4u link resolution, and refined Focus Tube category overflow controls.
+
+### Security & Privacy
+- **Local-Only Preferences & Safe Actions**: Custom backdrops, watchlist lanes, and theme preferences are stored locally in the app profile; post-download power actions require an active countdown modal that can be cancelled before execution.
+
+***
+
 # MyCinema v2.4.0
 
 In-app bug reporting from the Updates tab, seven live-preview fluid ambient shaders, end-screen trivia, multi-select quality filters, and quieter background updates.

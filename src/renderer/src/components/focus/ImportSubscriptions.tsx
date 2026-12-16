@@ -130,6 +130,20 @@ const ImportSubscriptions: React.FC<ImportSubscriptionsProps> = ({ categories, i
         setError(loaded.error)
         return
       }
+      if (loaded.cancelled && !loaded.channels.length) {
+        setError(loaded.error || 'Loading was canceled.')
+        await loadStatus()
+        return
+      }
+      if (loaded.error && (!loaded.channels.length || /authorization expired|reconnect/i.test(loaded.error))) {
+        setError(loaded.error)
+        if (!loaded.channels.length) {
+          await loadStatus()
+          return
+        }
+      } else if (loaded.error) {
+        setNotice(loaded.error)
+      }
       const localChannels = await window.api.ftListChannels(null)
       const existingById = new Map((localChannels || []).map((channel) => [channel.channelId, channel]))
       setExisting(existingById)
@@ -144,8 +158,6 @@ const ImportSubscriptions: React.FC<ImportSubscriptionsProps> = ({ categories, i
         setOrganizeNow(false)
       }
       setAssignments(initialAssignments)
-      if (loaded.error) setNotice(loaded.error)
-      if (loaded.cancelled && !loaded.channels.length) setError(loaded.error || 'Loading was canceled.')
       await loadStatus()
     } catch (loadError: any) {
       setError(loadError?.message || 'Could not load YouTube subscriptions.')

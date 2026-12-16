@@ -56,27 +56,98 @@ export function normalizeUpdate(item: UpdateInput, defaultCategory = 'General'):
 
 export const APP_UPDATES: AppRelease[] = [
   {
+    "version": "v3.0.0",
+    "summary": "A major redesign of discovery, detail pages, watchlist, downloads, and theme controls across Dark and Light modes.",
+    "updates": [
+      {
+        "title": "Person Profile & Filmography Drawer",
+        "description": "Click any cast or crew member to view their biography, external links, and full filmography with popularity or release-date sorting and in-library badges.",
+        "category": "Detail Screen, Cast & Discovery"
+      },
+      {
+        "title": "Full Cast & Crew Modal",
+        "description": "Browse the complete cast and crew by department (`Directing`, `Writing`, `Music & Sound`, `Camera`, `Producers`) with instant name or role filtering, plus series `aggregate_credits` episode counts.",
+        "category": "Detail Screen, Cast & Discovery"
+      },
+      {
+        "title": "Stills & Posters Gallery + Custom Backdrops",
+        "description": "Explore backdrops and posters in a full-screen lightbox and set or reset a custom backdrop per title.",
+        "category": "Detail Screen, Cast & Discovery"
+      },
+      {
+        "title": "Clickable Vibes & Series Live Info",
+        "description": "Click any vibe tag to discover matching movies and series, view original titles and spoken languages, and check series status and next-episode countdowns.",
+        "category": "Detail Screen, Cast & Discovery"
+      },
+      {
+        "title": "Bandwidth Speed Limiter & Queue Priority",
+        "description": "Cap active download speed on the fly and reorder queued downloads directly in the Downloads tab.",
+        "category": "Downloads & Queue Control"
+      },
+      {
+        "title": "Post-Download Power Actions",
+        "description": "Schedule Sleep, Shutdown, or App Exit after all downloads finish, complete with a theme-aware countdown confirmation modal.",
+        "category": "Downloads & Queue Control"
+      },
+      {
+        "title": "Unified Home Switchers & Typography",
+        "description": "Switch between Movies and Series or streaming platforms inline, with Plus Jakarta Sans headings, cleaner section spacing, and unified shimmer skeletons.",
+        "category": "Home, Watchlist & Navigation"
+      },
+      {
+        "title": "Unified Watchlist Grid",
+        "description": "View all saved titles in one grid with glowing left lane spines (`ASAP`, `Weekend`, `Someday`) and consistent colored filter pills across Light and Dark themes.",
+        "category": "Home, Watchlist & Navigation"
+      },
+      {
+        "title": "Instant Theme & Ambient Shortcuts",
+        "description": "Press `Ctrl+Shift+T` to toggle Dark/Light theme, `Ctrl+Shift+A` to cycle all seven fluid ambient shaders, and `Ctrl+Shift+M` to toggle ambient mode with a brief auto-hiding toast.",
+        "category": "Home, Watchlist & Navigation"
+      },
+      {
+        "title": "Settings Tabs, Live Search & Profile Editor",
+        "description": "Navigate Settings via top section tabs, search every setting by keyword, and customize your profile avatar cleanly.",
+        "category": "Settings, Focus Tube & Theme Fixes"
+      },
+      {
+        "title": "Dark & Light Theme Consistency",
+        "description": "Fixed white-theme contrast and hover corner clipping across Detail drawers, Episodes accordion, Watchlist/Collection popovers, Video cards, and Focus Tube filter panels.",
+        "category": "Settings, Focus Tube & Theme Fixes"
+      },
+      {
+        "title": "Download Site & Focus Tube Updates",
+        "description": "Updated site names (`KatmovieHD`, `HDHub4u`), improved Movies4u link resolution, and refined Focus Tube category overflow controls.",
+        "category": "Settings, Focus Tube & Theme Fixes"
+      },
+      {
+        "title": "Local-Only Preferences & Safe Actions",
+        "description": "Custom backdrops, watchlist lanes, and theme preferences are stored locally in the app profile; post-download power actions require an active countdown modal that can be cancelled before execution.",
+        "category": "Security & Privacy"
+      }
+    ]
+  },
+  {
     "version": "v2.4.0",
     "summary": "In-app bug reporting from the Updates tab, seven live-preview fluid ambient shaders, end-screen trivia, multi-select quality filters, and quieter background updates.",
     "updates": [
       {
         "title": "In-App Bug Reporter",
-        "description": "Open Updates > Report a Bug anytime to describe an issue, attach up to 5 screenshots, recordings, documents, or logs (up to 8 MB combined via file picker, drag-and-drop, or Ctrl+V paste), and send it straight to the developer.",
+        "description": "Open **Updates > Report a Bug** anytime to describe an issue, attach up to 5 screenshots, recordings, documents, or logs (up to 8 MB combined via file picker, drag-and-drop, or Ctrl+V paste), and send it straight to the developer.",
         "category": "Bug Reporting & Feedback"
       },
       {
         "title": "New Feature Indicator",
-        "description": "A subtle New badge on the Updates tab and Report a Bug button highlights where you can report bugs until you open it.",
+        "description": "A subtle New badge on the **Updates** tab and **Report a Bug** button highlights where you can report bugs until you open it.",
         "category": "Bug Reporting & Feedback"
       },
       {
         "title": "Seven Fluid Shader Styles",
-        "description": "Switch between Liquid Silk, Mesh Orbs, Aurora Mist, Horizon Eclipse, Liquid Caustics, Velvet Film Grain, and Zen Ripples with instant live preview under Settings > Appearance.",
+        "description": "Switch between Liquid Silk, Mesh Orbs, Aurora Mist, Horizon Eclipse, Liquid Caustics, Velvet Film Grain, and Zen Ripples with instant live preview under **Settings > Appearance**.",
         "category": "Appearance & Themes"
       },
       {
         "title": "End-Screen Fun Facts",
-        "description": "Toggle optional Fun Facts on the video player end screen to view production, award, and box-office trivia from Wikipedia and TMDB, alongside cleaner end-of-season episode handling.",
+        "description": "Toggle optional **Fun Facts** on the video player end screen to view production, award, and box-office trivia from Wikipedia and TMDB, alongside cleaner end-of-season episode handling.",
         "category": "Playback & Discovery"
       },
       {
@@ -91,7 +162,7 @@ export const APP_UPDATES: AppRelease[] = [
       },
       {
         "title": "Background Update Flow & One-Click Installer",
-        "description": "App updates download quietly in the background and show a compact Restart & Install control in the sidebar when ready, paired with one-click Windows installation and clean download pausing on exit.",
+        "description": "App updates download quietly in the background and show a compact **Restart & Install** control in the sidebar when ready, paired with one-click Windows installation and clean download pausing on exit.",
         "category": "Updates & Downloads"
       },
       {

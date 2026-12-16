@@ -36,6 +36,7 @@ import FocusTubePlayer from '../components/focus/FocusTubePlayer'
 import ChannelManager from '../components/focus/ChannelManager'
 import FocusTubeSettingsModal from '../components/focus/FocusTubeSettingsModal'
 import FocusTubeIcon from '../components/focus/FocusTubeIcon'
+import PageHeader from '../components/PageHeader'
 import { categoryDot, formatAgo, formatPublishedExact } from '../utils/focusTube'
 import { useTheme } from '../theme/ThemeContext'
 
@@ -58,6 +59,7 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
   const [latestPublished, setLatestPublished] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
+  const [feedRefreshError, setFeedRefreshError] = useState<string | null>(null)
 
   const [dateFilter, setDateFilter] = useState<FtDateFilter>(() => {
     try {
@@ -137,6 +139,7 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
     title: string
     handle?: string | null
     avatarUrl?: string | null
+    videoId?: string
   } | null>(null)
 
   const subscribedChannelIds = useMemo(() => new Set(channels.map((c) => c.channelId)), [channels])
@@ -206,8 +209,8 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
   const checkCarouselScroll = useCallback(() => {
     const el = carouselRef.current
     if (!el) return
-    setCanScrollLeft(el.scrollLeft > 4)
-    setCanScrollRight(el.scrollLeft < el.scrollWidth - el.clientWidth - 4)
+    setCanScrollLeft(el.scrollLeft > 2)
+    setCanScrollRight(el.scrollLeft < el.scrollWidth - el.clientWidth - 2)
   }, [])
 
   const scrollCarousel = useCallback((direction: 'left' | 'right') => {
@@ -237,11 +240,25 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
   }, [checkCarouselScroll])
 
   useEffect(() => {
+    const el = carouselRef.current
     checkCarouselScroll()
+    const raf = window.requestAnimationFrame(checkCarouselScroll)
     const onResize = () => checkCarouselScroll()
     window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [checkCarouselScroll, categories])
+
+    let ro: ResizeObserver | null = null
+    if (el && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => checkCarouselScroll())
+      ro.observe(el)
+      Array.from(el.children).forEach(child => ro?.observe(child))
+    }
+
+    return () => {
+      window.cancelAnimationFrame(raf)
+      window.removeEventListener('resize', onResize)
+      ro?.disconnect()
+    }
+  }, [checkCarouselScroll, categories, youtubeSearchQuery, activeTab, newCategoryName, editingId])
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -285,21 +302,31 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
   // inside async advance handlers.
   const videosRef = useRef<FtVideo[]>([])
   useEffect(() => { videosRef.current = videos }, [videos])
+  const searchRef = useRef(search)
+  searchRef.current = search
+  const feedLoadSeqRef = useRef(0)
 
-  const loadFeed = useCallback(async (categoryId: number | null, opts?: { hideShorts?: boolean; includeSeen?: boolean; search?: string; sortOrder?: 'newest' | 'oldest' }) => {
+  const loadFeed = useCallback(async (categoryId: number | null, opts?: { hideShorts?: boolean; includeSeen?: boolean; search?: string; sortOrder?: 'newest' | 'oldest'; dateFilter?: FtDateFilter }) => {
+    const reqId = ++feedLoadSeqRef.current
+    const resolvedSearch = opts?.search !== undefined
+      ? (opts.search.trim() || null)
+      : (searchRef.current.trim() || null)
     const next = await window.api.ftGetFeed({
       categoryId,
       includeSeen: opts?.includeSeen ?? includeSeen,
       hideShorts: opts?.hideShorts ?? hideShorts,
-      search: opts?.search ?? null,
+      search: resolvedSearch,
       sortOrder: opts?.sortOrder ?? sortOrder,
+      dateFilter: opts?.dateFilter ?? dateFilter,
       limit: 60,
     })
+    if (reqId !== feedLoadSeqRef.current) return
     setVideos(next || [])
 
     const summary = await window.api.ftGetCategorySummary(categoryId)
+    if (reqId !== feedLoadSeqRef.current) return
     setLatestPublished(summary?.latestPublished ?? null)
-  }, [hideShorts, includeSeen, sortOrder])
+  }, [hideShorts, includeSeen, sortOrder, dateFilter])
 
   const handleSortChange = useCallback((next: 'newest' | 'oldest') => {
     if (next === sortOrder) return
@@ -311,11 +338,13 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
   }, [sortOrder, activeCategoryId, loadFeed])
 
   const handleDateFilterChange = useCallback((next: FtDateFilter) => {
+    if (next === dateFilter) return
     setDateFilter(next)
     try {
       localStorage.setItem(DATE_FILTER_KEY, next)
     } catch {}
-  }, [])
+    void loadFeed(activeCategoryId, { dateFilter: next })
+  }, [dateFilter, activeCategoryId, loadFeed])
 
   const dateFilterLabel = useMemo(() => {
     switch (dateFilter) {
@@ -443,12 +472,18 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
 
   const refresh = useCallback(async () => {
     setRefreshing(true)
+    setFeedRefreshError(null)
     try {
-      await window.api.ftRefreshFeeds({ force: true })
+      const result = await window.api.ftRefreshFeeds({ force: true })
+      const failedCount = Array.isArray(result?.failed) ? result.failed.length : 0
+      if (failedCount > 0) {
+        setFeedRefreshError(`Could not refresh ${failedCount} channel${failedCount === 1 ? '' : 's'} — check your connection or channel status.`)
+      }
       await loadCategories()
       await loadFeed(activeCategoryId)
-    } catch (err) {
+    } catch (err: any) {
       console.error('[FocusTube] Refresh failed:', err)
+      setFeedRefreshError(err?.message || 'Feed refresh failed. Check your connection and try again.')
     } finally {
       setRefreshing(false)
     }
@@ -656,13 +691,29 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
     }
   }, [])
 
-  const handleOpenSubscribeModal = useCallback((video: FtVideo) => {
-    setSubscribeModalChannel({
-      channelId: video.channelId,
+  const handleOpenSubscribeModal = useCallback(async (video: FtVideo) => {
+    let target = {
+      channelId: video.channelId || '',
       title: video.channelTitle,
       handle: video.channelHandle,
       avatarUrl: video.channelAvatarUrl,
-    })
+      videoId: video.videoId,
+    }
+    if (!target.channelId) {
+      try {
+        const details = await window.api?.ftGetVideoDetails?.(video.videoId)
+        if (details?.channelId) {
+          target = {
+            channelId: details.channelId,
+            title: details.channelTitle || target.title,
+            handle: details.channelHandle ?? target.handle,
+            avatarUrl: details.channelAvatarUrl ?? target.avatarUrl,
+            videoId: video.videoId,
+          }
+        }
+      } catch { /* fallback to backend resolution on subscribe */ }
+    }
+    setSubscribeModalChannel(target)
   }, [])
 
   const handleClearYouTubeSearch = useCallback(() => {
@@ -672,7 +723,7 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
     setActiveSearchFilter('this_week')
     setSearchError(null)
     setSearch('')
-    void loadFeed(activeCategoryId, { search: undefined })
+    void loadFeed(activeCategoryId, { search: '' })
   }, [activeCategoryId, loadFeed])
 
   const handlePlayFromSearch = useCallback(async (video: FtVideo) => {
@@ -688,7 +739,7 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
         // Ignore
       }
     }
-    setPlaying({ video, startSeconds })
+    setPlaying((prev) => (prev?.video.videoId === video.videoId ? prev : { video, startSeconds }))
   }, [])
 
   const handlePlay = useCallback(async (video: FtVideo) => {
@@ -705,7 +756,7 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
         // Ignore
       }
     }
-    setPlaying({ video, startSeconds })
+    setPlaying((prev) => (prev?.video.videoId === video.videoId ? prev : { video, startSeconds }))
   }, [hideShorts])
 
   const handleMarkSeen = useCallback(async (videoId: string) => {
@@ -788,7 +839,7 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
   const runSearch = useCallback(async () => {
     setLoading(true)
     try {
-      await loadFeed(activeCategoryId, { search: search.trim() || undefined })
+      await loadFeed(activeCategoryId, { search: search.trim() })
     } finally {
       setLoading(false)
     }
@@ -802,222 +853,182 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
   const focusTubeBrandColor = atmosphericStudioEnabled && !ftBrandLock
     ? currentAccent.hex
     : '#e50914'
-  const focusTubeIconColor = atmosphericStudioEnabled && !ftBrandLock
-    ? currentAccent.hex
-    : isLight
-      ? '#0f172a'
-      : '#ffffff'
 
   return (
-    <div className={`space-y-5 focustube-container ${ftBrandLock ? 'ft-brand-locked' : ''}`}>
-      {/* ── TOP HEADER (Clean, single-tier 54px header) ── */}
-      <header
-        className={`sticky top-0 z-30 flex h-14 items-center justify-between gap-4 rounded-2xl px-4 backdrop-blur-md sm:px-5 transition-colors ${
-          isLight
-            ? 'border border-slate-200/80 bg-white/95 shadow-sm shadow-slate-900/5'
-            : 'border border-white/[0.08] bg-[#0c0d14]/90 shadow-[0_10px_30px_-10px_rgba(0,0,0,0.8)]'
-        }`}
-      >
-        {/* Left: Brand */}
-        <div className="flex items-center gap-3">
-          <div
-            className={`flex h-10 w-10 items-center justify-center rounded-xl transition-all ${
-              isLight
-                ? 'border border-slate-200 bg-slate-50 shadow-sm shadow-slate-900/5 hover:border-slate-300 hover:shadow-md'
-                : 'border border-white/10 bg-white/[0.04] hover:border-white/20'
-            }`}
-            style={{ color: focusTubeIconColor }}
-          >
-            <FocusTubeIcon size={26} variant="wireframe" />
-          </div>
-          <div>
-            <h1
-              className={`text-base font-black tracking-tight sm:text-lg ${
-                isLight ? 'text-slate-900' : 'text-white'
-              }`}
-            >
-              <span>Focus</span><span style={{ color: focusTubeBrandColor }}>Tube</span>
-            </h1>
-          </div>
-        </div>
-
-        {/* Center: Search with ⌘K / Ctrl+K and Hybrid Suggestions */}
-        <div className="cinema-search-box relative max-w-md flex-1">
-          <Search size={14} className="cinema-search-icon pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-white/35" />
-          <input
-            ref={searchInputRef}
-            value={search}
-            onFocus={() => { if (search.trim()) setSearchDropdownOpen(true) }}
-            onChange={(event) => {
-              const val = event.target.value
-              setSearch(val)
-              setSearchDropdownOpen(Boolean(val.trim()))
-              if (!val.trim() && youtubeSearchQuery) {
-                handleClearYouTubeSearch()
-              } else if (!youtubeSearchQuery) {
-                void loadFeed(activeCategoryId, { search: val.trim() || undefined })
-              }
-            }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                if (search.trim()) {
-                  void handleExecuteYouTubeSearch(search.trim())
-                }
-              } else if (event.key === 'Escape') {
-                setSearchDropdownOpen(false)
-                if (youtubeSearchQuery) {
-                  handleClearYouTubeSearch()
-                }
-              }
-            }}
-            placeholder="Search subscriptions or YouTube..."
-            aria-label="Search subscriptions or YouTube"
-            className="cinema-search-input h-9 w-full rounded-xl border border-white/20 bg-black/40 pl-9 pr-14 text-xs font-medium text-white placeholder:text-white/40 backdrop-blur-xl transition-all focus:border-primary focus:bg-black/60 focus:outline-none focus:ring-2 focus:ring-primary/25"
-          />
-          {search ? (
-            <button
-              type="button"
-              onClick={() => {
-                setSearch('')
-                setSearchDropdownOpen(false)
-                if (youtubeSearchQuery) {
-                  handleClearYouTubeSearch()
-                } else {
-                  void runSearch()
-                }
-              }}
-              aria-label="Clear search"
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-white/30 hover:text-white"
-            >
-              <X size={12} />
-            </button>
-          ) : (
-            <kbd className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] font-semibold text-white/30">
-              ⌘K
-            </kbd>
-          )}
-
-          {/* Hybrid Suggestions Dropdown */}
-          {searchDropdownOpen && search.trim() && (
-            <div
-              className={`absolute left-0 right-0 top-full mt-1.5 z-50 overflow-hidden rounded-2xl p-1.5 backdrop-blur-xl animate-in fade-in zoom-in-95 duration-150 ${
-                isLight
-                  ? 'border border-slate-200/90 bg-white/95 shadow-xl ring-1 ring-slate-900/5'
-                  : 'border border-white/10 bg-[#0d0f17]/95 shadow-2xl'
-              }`}
-            >
-              {/* Option 1: YouTube Live Search */}
-              <button
-                type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault()
-                  void handleExecuteYouTubeSearch(search.trim())
+    <div className={`space-y-6 focustube-container ${ftBrandLock ? 'ft-brand-locked' : ''}`}>
+      {/* ── TOP HEADER (Consistent PageHeader across all tabs — no banner plate) ── */}
+      <PageHeader
+        icon={<FocusTubeIcon size={22} variant="wireframe" />}
+        title={
+          <span>
+            <span>Focus</span>
+            <span style={{ color: focusTubeBrandColor }}>Tube</span>
+          </span>
+        }
+        subtitle="Distraction-free YouTube feed from your subscribed channels"
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Search bar with ⌘K / Ctrl+K and Hybrid Suggestions */}
+            <div className="cinema-search-box relative w-full sm:w-72 md:w-80">
+              <Search size={14} className="cinema-search-icon pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-white/35" />
+              <input
+                ref={searchInputRef}
+                value={search}
+                onFocus={() => { if (search.trim()) setSearchDropdownOpen(true) }}
+                onChange={(event) => {
+                  const val = event.target.value
+                  setSearch(val)
+                  setSearchDropdownOpen(Boolean(val.trim()))
+                  if (!val.trim() && youtubeSearchQuery) {
+                    handleClearYouTubeSearch()
+                  } else if (!youtubeSearchQuery) {
+                    void loadFeed(activeCategoryId, { search: val.trim() || undefined })
+                  }
                 }}
-                className={`w-full flex items-center justify-between rounded-xl p-2.5 text-left transition-colors group ${
-                  isLight
-                    ? 'bg-red-50 hover:bg-red-100/70 border border-red-200/70 text-slate-800'
-                    : 'bg-primary/15 hover:bg-primary/25 border border-primary/30 text-white'
-                }`}
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary text-white shadow-sm">
-                    <Search size={13} strokeWidth={2.5} />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold truncate">
-                      Search YouTube for <span className="text-primary font-black">&ldquo;{search.trim()}&rdquo;</span>
-                    </p>
-                    <p className={`text-[10px] ${isLight ? 'text-slate-500' : 'text-white/40'}`}>
-                      Watch with side-panel queue & playlist
-                    </p>
-                  </div>
-                </div>
-                <span
-                  className={`hidden sm:inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    if (search.trim()) {
+                      void handleExecuteYouTubeSearch(search.trim())
+                    }
+                  } else if (event.key === 'Escape') {
+                    setSearchDropdownOpen(false)
+                    if (youtubeSearchQuery) {
+                      handleClearYouTubeSearch()
+                    }
+                  }
+                }}
+                placeholder="Search subscriptions or YouTube..."
+                aria-label="Search subscriptions or YouTube"
+                className="cinema-search-input h-9 w-full rounded-xl border border-white/20 bg-black/40 pl-9 pr-14 text-xs font-medium text-white placeholder:text-white/40 backdrop-blur-xl transition-all focus:border-primary focus:bg-black/60 focus:outline-none focus:ring-2 focus:ring-primary/25"
+              />
+              {search ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('')
+                    setSearchDropdownOpen(false)
+                    if (youtubeSearchQuery) {
+                      handleClearYouTubeSearch()
+                    } else {
+                      void runSearch()
+                    }
+                  }}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-white/30 hover:text-white"
+                >
+                  <X size={12} />
+                </button>
+              ) : (
+                <kbd className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] font-semibold text-white/30">
+                  ⌘K
+                </kbd>
+              )}
+
+              {/* Hybrid Suggestions Dropdown */}
+              {searchDropdownOpen && search.trim() && (
+                <div
+                  className={`absolute left-0 right-0 top-full mt-1.5 z-50 overflow-hidden rounded-2xl p-1.5 backdrop-blur-xl animate-in fade-in zoom-in-95 duration-150 ${
                     isLight
-                      ? 'border border-slate-200 bg-white text-slate-600 group-hover:text-slate-900'
-                      : 'border border-white/10 bg-white/5 text-white/50 group-hover:text-white'
+                      ? 'border border-slate-200/90 bg-white/95 shadow-xl ring-1 ring-slate-900/5'
+                      : 'border border-white/10 bg-[#0d0f17]/95 shadow-2xl'
                   }`}
                 >
-                  ↵ Enter
-                </span>
-              </button>
+                  {/* Option 1: YouTube Live Search */}
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault()
+                      void handleExecuteYouTubeSearch(search.trim())
+                    }}
+                    className={`w-full flex items-center justify-between rounded-xl p-2.5 text-left transition-colors group ${
+                      isLight
+                        ? 'bg-red-50 hover:bg-red-100/70 border border-red-200/70 text-slate-800'
+                        : 'bg-primary/15 hover:bg-primary/25 border border-primary/30 text-white'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary text-white shadow-sm">
+                        <Search size={13} strokeWidth={2.5} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold truncate">
+                          Search YouTube for <span className="text-primary font-black">&ldquo;{search.trim()}&rdquo;</span>
+                        </p>
+                        <p className={`text-[10px] ${isLight ? 'text-slate-500' : 'text-white/40'}`}>
+                          Watch with side-panel queue & playlist
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={`hidden sm:inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                        isLight
+                          ? 'border border-slate-200 bg-white text-slate-600 group-hover:text-slate-900'
+                          : 'border border-white/10 bg-white/5 text-white/50 group-hover:text-white'
+                      }`}
+                    >
+                      ↵ Enter
+                    </span>
+                  </button>
 
-              {/* Option 2: Subscription Results count indicator */}
-              <div
-                className={`mt-1 flex items-center justify-between px-3 py-1.5 text-[11px] font-medium ${
-                  isLight ? 'text-slate-500' : 'text-white/40'
-                }`}
-              >
-                <span>In your subscriptions</span>
-                <span>{videos.length} matching</span>
-              </div>
+                  {/* Option 2: Subscription Results count indicator */}
+                  <div
+                    className={`mt-1 flex items-center justify-between px-3 py-1.5 text-[11px] font-medium ${
+                      isLight ? 'text-slate-500' : 'text-white/40'
+                    }`}
+                  >
+                    <span>In your subscriptions</span>
+                    <span>{videos.length} matching</span>
+                  </div>
+                </div>
+              )}
             </div>
-          )}
-        </div>
 
-        {/* Right: Actions */}
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            data-tour="focustube-channels"
-            onClick={() => setManaging(true)}
-            title="Manage Subscribed Channels"
-            className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-bold transition-colors ${
-              isLight
-                ? 'border border-slate-200/90 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50'
-                : 'border border-white/10 bg-white/5 text-white/70 hover:border-white/20 hover:bg-white/10 hover:text-white'
-            }`}
-          >
-            <SlidersHorizontal size={13} />
-            <span className="hidden sm:inline">Channels</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              disabled={refreshing}
+              aria-label="Sync latest videos"
+              title="Sync latest uploads from YouTube"
+              className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-bold transition-colors disabled:opacity-40 ${
+                isLight
+                  ? 'border border-slate-200/90 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50'
+                  : 'border border-white/10 bg-white/5 text-white/70 hover:border-white/20 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <RefreshCw size={13} className={refreshing ? 'animate-spin text-primary' : undefined} />
+              <span className="hidden sm:inline">{refreshing ? 'Syncing…' : 'Sync'}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => void refresh()}
-            disabled={refreshing}
-            aria-label="Sync latest videos"
-            title="Sync latest uploads from YouTube"
-            className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-bold transition-colors disabled:opacity-40 ${
-              isLight
-                ? 'border border-slate-200/90 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50'
-                : 'border border-white/10 bg-white/5 text-white/70 hover:border-white/20 hover:bg-white/10 hover:text-white'
-            }`}
-          >
-            <RefreshCw size={13} className={refreshing ? 'animate-spin text-primary' : undefined} />
-            <span className="hidden sm:inline">{refreshing ? 'Syncing…' : 'Sync'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            title="FocusTube Settings"
-            aria-label="FocusTube Settings"
-            className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-bold transition-colors ${
-              isLight
-                ? 'border border-slate-200/90 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
-                : 'border border-white/10 bg-white/5 text-white/70 hover:border-white/20 hover:bg-white/10 hover:text-white'
-            }`}
-          >
-            <Settings size={13} className={isLight ? 'text-slate-500' : 'text-white/60'} />
-            <span className="hidden sm:inline">Settings</span>
-          </button>
-        </div>
-      </header>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              title="FocusTube Settings"
+              aria-label="FocusTube Settings"
+              className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-bold transition-colors ${
+                isLight
+                  ? 'border border-slate-200/90 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+                  : 'border border-white/10 bg-white/5 text-white/70 hover:border-white/20 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <Settings size={13} className={isLight ? 'text-slate-500' : 'text-white/60'} />
+              <span className="hidden sm:inline">Settings</span>
+            </button>
+          </div>
+        }
+      />
 
       {/* ── YOUTUBE SEARCH ACTIVE BAR OR CATEGORY CAROUSEL ── */}
       {youtubeSearchQuery ? (
         <div
           className={`flex flex-col gap-3 rounded-2xl p-4 transition-all ${
             isLight
-              ? 'border border-primary/20 bg-gradient-to-r from-primary/10 via-white to-white shadow-sm ring-1 ring-slate-900/5'
-              : 'border border-primary/25 bg-gradient-to-r from-primary/15 via-[#0e1018] to-[#0e1018] shadow-lg'
+              ? 'border border-slate-200 bg-white shadow-sm'
+              : 'border border-white/10 bg-[#0d121b] shadow-lg'
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-white shadow-[0_0_18px_rgba(var(--c-accent),0.55)]">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-white shadow-sm">
                 <Search size={16} strokeWidth={2.5} />
               </div>
               <div className="min-w-0">
@@ -1025,7 +1036,13 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
                   <h2 className={`text-sm font-black truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>
                     YouTube Results for &ldquo;{youtubeSearchQuery}&rdquo;
                   </h2>
-                  <span className="rounded-full bg-primary/20 px-2 py-0.5 text-[10px] font-bold text-primary">
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      isLight
+                        ? 'border border-slate-200 bg-slate-100 text-slate-700'
+                        : 'border border-white/10 bg-white/10 text-white/80'
+                    }`}
+                  >
                     {isSearchingYouTube ? 'Searching…' : `${youtubeSearchResults.length} videos`}
                   </span>
                 </div>
@@ -1125,9 +1142,27 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
           )}
         </div>
       ) : (
-      <div className="flex items-center justify-between gap-3 py-1">
-        {/* Left / Center: Category Carousel with chevrons and overflow */}
-        <div data-tour="focustube-categories" className="relative flex min-w-0 flex-1 items-center">
+      <div className="flex items-center justify-between gap-4 py-1">
+        {/* Left: Channels Manager button + Category Carousel */}
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          <button
+            type="button"
+            data-tour="focustube-channels"
+            onClick={() => setManaging(true)}
+            title="Manage Subscribed Channels"
+            className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-bold transition-colors ${
+              isLight
+                ? 'border border-slate-200/90 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50'
+                : 'border border-white/10 bg-white/5 text-white/75 hover:border-white/20 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <SlidersHorizontal size={13} />
+            <span>Channels</span>
+          </button>
+
+          <div className={`h-5 w-px shrink-0 ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+
+          <div data-tour="focustube-categories" className="relative flex min-w-0 flex-1 items-center">
           {/* Scroll Left Button */}
           {canScrollLeft && (
             <button
@@ -1334,9 +1369,12 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
               <ChevronRight size={15} />
             </button>
           )}
+          </div>
         </div>
 
-        {/* Right side: Modern Unified Compact Toolbar Controls (Option A) */}
+        {/* Visual separator + Right side: Modern Unified Compact Toolbar Controls */}
+        <div className={`h-5 w-px shrink-0 ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+
         <div data-tour="focustube-feed" className="flex shrink-0 items-center gap-2">
           {/* 0. Date Filter Chip with Popover Dropdown */}
           <div className="relative" ref={dateFilterDropdownRef}>
@@ -1508,6 +1546,20 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
       </div>
       )}
 
+      {feedRefreshError && (
+        <div role="alert" className="flex items-center justify-between gap-3 rounded-2xl border border-amber-400/20 bg-amber-400/[0.06] px-4 py-2.5 text-xs font-semibold text-amber-200/90">
+          <span>{feedRefreshError}</span>
+          <button
+            type="button"
+            onClick={() => setFeedRefreshError(null)}
+            aria-label="Dismiss refresh notice"
+            className="rounded-lg p-1 text-amber-200/60 hover:bg-amber-400/15 hover:text-amber-100"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       {youtubeSearchQuery ? (
         isSearchingYouTube ? (
           <div className="flex flex-col items-center justify-center gap-4 py-28 text-center">
@@ -1524,7 +1576,9 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
         ) : searchError && youtubeSearchResults.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-4 rounded-3xl border border-dashed border-white/10 py-24 text-center">
             <Search size={52} strokeWidth={1} className="text-white/20" />
-            <h3 className="text-xl font-black text-white">No videos found</h3>
+            <h3 className="text-xl font-black text-white">
+              {searchError.startsWith('No YouTube videos') ? 'No videos found' : 'Search failed'}
+            </h3>
             <p className="max-w-md text-xs font-medium text-white/40">
               {searchError}
             </p>
@@ -1601,7 +1655,7 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
             ))}
           </div>
         </div>
-      ) : videos.length > 0 && dateFilter !== 'all' ? (
+      ) : !search.trim() && dateFilter !== 'all' && !(activeCategory && (activeCategory.channelCount ?? 0) === 0 && (activeCategory.playlistCount ?? 0) === 0) ? (
         <div className="flex flex-col items-center justify-center gap-4 rounded-3xl border border-dashed border-white/10 py-24 text-center">
           <Calendar size={52} strokeWidth={1} className="text-white/20" />
           <h3 className="text-xl font-black uppercase italic text-white">
@@ -1713,7 +1767,7 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
             } as any])
             void loadChannels()
             void loadCategories()
-            if (activeCategoryId) void loadFeed(activeCategoryId)
+            void loadFeed(activeCategoryId)
           }}
           onCreateCategory={async (name) => {
             const cat = await window.api.ftCreateCategory(name)
@@ -1743,27 +1797,35 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
           queue={playingFromSearch ? youtubeSearchResults : playQueue}
           isSearchQueue={playingFromSearch}
           isChannelSubscribed={subscribedChannelIds.has(playing.video.channelId)}
+          subscribedChannelIds={subscribedChannelIds}
           onSubscribeChannel={async (ch, categoryId) => {
             if (typeof categoryId === 'number') {
-              await window.api.ftSubscribeChannel(
+              const res = await window.api.ftSubscribeChannel(
                 {
                   channelId: ch.channelId,
                   title: ch.title,
                   handle: ch.handle ?? null,
                   avatarUrl: ch.avatarUrl ?? null,
+                  videoId: ch.videoId,
                 },
                 [categoryId],
               )
-              setChannels((prev) => [...prev, {
-                channelId: ch.channelId,
-                title: ch.title,
-                handle: ch.handle ?? null,
-                avatarUrl: ch.avatarUrl ?? null,
-                position: 0,
-              } as any])
+              if (res && 'error' in res && res.error) {
+                throw new Error(res.error)
+              }
+              const resolvedId = (res && 'channelId' in res && res.channelId) ? res.channelId : ch.channelId
+              if (resolvedId) {
+                setChannels((prev) => prev.some(c => c.channelId === resolvedId) ? prev : [...prev, {
+                  channelId: resolvedId,
+                  title: (res && 'title' in res && res.title) || ch.title,
+                  handle: (res && 'handle' in res ? res.handle : ch.handle) ?? null,
+                  avatarUrl: (res && 'avatarUrl' in res ? res.avatarUrl : ch.avatarUrl) ?? null,
+                  position: 0,
+                } as any])
+              }
               void loadChannels()
               void loadCategories()
-              if (activeCategoryId) void loadFeed(activeCategoryId)
+              void loadFeed(activeCategoryId)
             } else {
               setSubscribeModalChannel(ch)
             }
@@ -1787,6 +1849,13 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
           nextTitle={nextUpVideo?.title ?? null}
           onAutoAdvance={(videoId) => void handleAutoAdvance(videoId)}
           onManualNext={(videoId) => void handleManualNext(videoId)}
+          onSyncVideoFromPip={(videoId, restoreTime) => {
+            const list = playingFromSearch ? youtubeSearchResults : playQueue
+            const matched = list.find((v) => v.videoId === videoId) || videosRef.current.find((v) => v.videoId === videoId)
+            if (!matched) return
+            if (restoreTime > 3) progressCacheRef.current.set(videoId, restoreTime)
+            setPlaying({ video: matched, startSeconds: restoreTime })
+          }}
           hideShorts={hideShorts}
           sortOrder={sortOrder}
           onToggleSortOrder={handleSortChange}

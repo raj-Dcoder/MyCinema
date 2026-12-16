@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react'
+import React, { useEffect, useState, useMemo, useRef } from 'react'
 import {
   Play,
   Pause,
@@ -12,7 +12,13 @@ import {
   Check,
   Search,
   X,
-  FileArchive
+  FileArchive,
+  ArrowUp,
+  ArrowDown,
+  ArrowUpToLine,
+  Gauge,
+  Power,
+  SlidersHorizontal
 } from 'lucide-react'
 import { Video } from '../types'
 import { DownloadOptionsGuide, ConcurrentDownloadsGuide } from './FeatureGuides'
@@ -88,6 +94,22 @@ interface DownloadQueueProps {
 
 const CONCURRENT_OPTIONS = [1, 2, 3, 5, 0]
 
+const SPEED_LIMIT_OPTIONS = [
+  { label: '∞', fullLabel: 'Unlimited', value: 0 },
+  { label: '1M', fullLabel: '1 MB/s', value: 1 * 1024 * 1024 },
+  { label: '2M', fullLabel: '2 MB/s', value: 2 * 1024 * 1024 },
+  { label: '5M', fullLabel: '5 MB/s', value: 5 * 1024 * 1024 },
+  { label: '10M', fullLabel: '10 MB/s', value: 10 * 1024 * 1024 },
+  { label: '20M', fullLabel: '20 MB/s', value: 20 * 1024 * 1024 }
+]
+
+const POST_DOWNLOAD_OPTIONS: Array<{ label: string; value: 'none' | 'close-app' | 'sleep' | 'shutdown' }> = [
+  { label: 'Off', value: 'none' },
+  { label: 'Close App', value: 'close-app' },
+  { label: 'Sleep PC', value: 'sleep' },
+  { label: 'Shutdown', value: 'shutdown' }
+]
+
 const getDownloadStatusRank = (status: ActiveDownload['status'] | 'pending') => {
   if (status === 'downloading' || status === 'connecting' || status === 'extracting') return 0
   if (status === 'queued') return 1
@@ -130,6 +152,87 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'all' | 'downloading' | 'queued' | 'completed' | 'paused'>('all')
   const [filterQuery, setFilterQuery] = useState('')
+  const [speedLimitBytes, setSpeedLimitBytes] = useState<number>(0)
+  const [postDownloadAction, setPostDownloadAction] = useState<'none' | 'close-app' | 'sleep' | 'shutdown'>('none')
+  const [reorderingId, setReorderingId] = useState<string | null>(null)
+  const [controlsMenuOpen, setControlsMenuOpen] = useState(false)
+  const controlsMenuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!controlsMenuOpen) return
+    const handlePointerDown = (e: MouseEvent) => {
+      if (controlsMenuRef.current && !controlsMenuRef.current.contains(e.target as Node)) {
+        setControlsMenuOpen(false)
+      }
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setControlsMenuOpen(false)
+    }
+    document.addEventListener('mousedown', handlePointerDown)
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [controlsMenuOpen])
+
+  useEffect(() => {
+    let mounted = true
+    window.api?.getDownloadSpeedLimit?.().then((val) => {
+      if (mounted) setSpeedLimitBytes(Number(val) || 0)
+    }).catch(() => {})
+    window.api?.getPostDownloadAction?.().then((act) => {
+      if (mounted && act) setPostDownloadAction(act)
+    }).catch(() => {})
+    const unsubAction = window.api?.onPostDownloadActionChanged?.((act) => {
+      setPostDownloadAction(act || 'none')
+    })
+    return () => {
+      mounted = false
+      unsubAction?.()
+    }
+  }, [])
+
+  const handleSpeedLimitChange = async (bytesPerSec: number) => {
+    const prev = speedLimitBytes
+    setSpeedLimitBytes(bytesPerSec)
+    try {
+      const saved = await window.api.setDownloadSpeedLimit(bytesPerSec)
+      setSpeedLimitBytes(Number(saved) || 0)
+    } catch {
+      setSpeedLimitBytes(prev)
+    }
+  }
+
+  const handlePostDownloadActionChange = async (action: 'none' | 'close-app' | 'sleep' | 'shutdown') => {
+    const prev = postDownloadAction
+    setPostDownloadAction(action)
+    try {
+      const saved = await window.api.setPostDownloadAction(action)
+      setPostDownloadAction(saved || 'none')
+    } catch {
+      setPostDownloadAction(prev)
+    }
+  }
+
+  const handleReorderQueue = async (id: string, direction: 'top' | 'up' | 'down') => {
+    if (reorderingId) return
+    setReorderingId(id)
+    try {
+      const ok = await window.api.reorderQueuedDownload(id, direction)
+      if (ok) {
+        const active = await window.api.getActiveDownloads().catch(() => null)
+        if (Array.isArray(active)) {
+          setDownloads(prev => {
+            const byId = new Map(active.map((a: ActiveDownload) => [a.id, a]))
+            return prev.map(d => (byId.has(d.id) ? { ...d, ...byId.get(d.id)! } : d))
+          })
+        }
+      }
+    } finally {
+      setReorderingId(null)
+    }
+  }
 
   // Video map for instant metadata matching
   const videoMap = useMemo(() => {
@@ -161,8 +264,14 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
     () => downloads.filter(d => d.status === 'downloading' || d.status === 'connecting' || d.status === 'extracting').length,
     [downloads]
   )
+  const pausableCount = useMemo(
+    () => downloads.filter(d => d.status === 'downloading' || d.status === 'connecting' || d.status === 'queued').length,
+    [downloads]
+  )
   const completedCount = useMemo(() => downloads.filter(d => d.status === 'done').length, [downloads])
   const pausedCount = useMemo(() => downloads.filter(d => d.status === 'paused').length, [downloads])
+  const errorCount = useMemo(() => downloads.filter(d => d.status === 'error').length, [downloads])
+  const pausedOrErrorCount = pausedCount + errorCount
   const queuedCount = useMemo(() => downloads.filter(d => d.status === 'queued' || d.status === 'pending').length, [downloads])
 
   // Queue positions map
@@ -205,10 +314,12 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
       })
   }, [downloads, activeTab, filterQuery])
 
-  // Batch actions
+  // Batch actions: dequeue waiting items FIRST so pausing active downloads
+  // doesn't pump a queued item back into active mid-loop.
   const handlePauseAll = async () => {
-    const toPause = downloads.filter(d => d.status === 'downloading' || d.status === 'connecting' || d.status === 'queued')
-    for (const item of toPause) {
+    const queuedItems = downloads.filter(d => d.status === 'queued' || d.status === 'pending')
+    const activeItems = downloads.filter(d => d.status === 'downloading' || d.status === 'connecting')
+    for (const item of [...queuedItems, ...activeItems]) {
       await window.api.pauseResumeTorrent(item.id).catch(() => {})
     }
   }
@@ -373,10 +484,14 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
     onShowDetail?.(fallbackVideo)
   }
 
+  const hasActivePowerControl = speedLimitBytes > 0 || postDownloadAction !== 'none'
+  const activeSpeedLabel = SPEED_LIMIT_OPTIONS.find(o => o.value === speedLimitBytes)?.fullLabel
+  const activePowerLabel = postDownloadAction === 'close-app' ? 'Close' : postDownloadAction === 'sleep' ? 'Sleep' : postDownloadAction === 'shutdown' ? 'Shutdown' : null
+
   return (
-    <div className="download-queue-container bg-[#12161F]/90 backdrop-blur-xl border border-white/10 rounded-2xl overflow-hidden mb-8 shadow-2xl transition-all duration-300">
-      {/* ─── Top Telemetry & Control Bar: Guaranteed Single-Row (No Wrapping) ───── */}
-      <div className="download-queue-header flex items-center justify-between gap-3 px-5 py-3 border-b border-white/[0.08] bg-white/[0.015] whitespace-nowrap overflow-x-auto scrollbar-none">
+    <div className="download-queue-container relative bg-[#12161F]/90 backdrop-blur-xl border border-white/10 rounded-2xl mb-8 shadow-2xl transition-all duration-300">
+      {/* ─── Top Telemetry & Control Bar: Clean Single-Row (No Horizontal Scroll) ───── */}
+      <div className="download-queue-header relative z-20 flex flex-wrap items-center justify-between gap-2.5 px-5 py-3 rounded-t-2xl border-b border-white/[0.08] bg-white/[0.015]">
         {/* Left: Queue Title, Sub-Navigation Tabs & Live Speed Telemetry */}
         <div className="flex items-center gap-3 shrink-0">
           <div className="flex items-center gap-2 mr-1 shrink-0">
@@ -435,7 +550,7 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
             >
               Completed <span className="text-[10px] opacity-60 ml-0.5">{completedCount}</span>
             </button>
-            {pausedCount > 0 && (
+            {pausedOrErrorCount > 0 && (
               <button
                 onClick={() => setActiveTab('paused')}
                 className={`px-3 py-1 rounded-lg transition-all ${
@@ -444,7 +559,8 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
                     : 'text-white/50 hover:text-white/80'
                 }`}
               >
-                Paused <span className="text-[10px] opacity-60 ml-0.5">{pausedCount}</span>
+                {pausedCount === 0 && errorCount > 0 ? 'Failed' : 'Paused'}{' '}
+                <span className="text-[10px] opacity-60 ml-0.5">{pausedOrErrorCount}</span>
               </button>
             )}
           </div>
@@ -480,11 +596,11 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
           )}
 
           {/* Smart Batch Actions */}
-          {activeCount > 0 && (
+          {pausableCount > 0 && (
             <button
               onClick={handlePauseAll}
               className="download-queue-btn flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-white/10 bg-white/5 text-white/80 hover:bg-white/10 hover:text-white transition-colors shrink-0"
-              title="Pause all active downloads"
+              title="Pause all active and queued downloads"
             >
               <Pause size={12} />
               <span>Pause All</span>
@@ -513,20 +629,130 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
             </button>
           )}
 
-          {/* Concurrency Selector */}
-          <div className="flex items-center gap-1.5 pl-1 text-[11px] font-medium text-white/60 shrink-0">
-            <span>At once:</span>
-            <select
-              value={maxConcurrent}
-              onChange={(e) => void onMaxConcurrentChange(Number(e.target.value))}
-              className="download-queue-select rounded-lg border border-white/10 bg-black/50 px-2 py-1 text-[11px] font-bold text-white outline-none hover:border-white/25 focus:border-primary cursor-pointer"
-              aria-label="Maximum simultaneous downloads"
+          {/* Compact Power & Queue Controls Popover Trigger */}
+          <div ref={controlsMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setControlsMenuOpen(prev => !prev)}
+              aria-expanded={controlsMenuOpen}
+              className={`download-queue-btn flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors ${
+                hasActivePowerControl
+                  ? 'border-primary/40 bg-primary/15 text-primary hover:bg-primary/20'
+                  : 'border-white/10 bg-white/5 text-white/80 hover:bg-white/10 hover:text-white'
+              }`}
+              title="Simultaneous limit, bandwidth cap & after-download action"
             >
-              {CONCURRENT_OPTIONS.map(n => (
-                <option key={n} value={n}>{n === 0 ? 'Unlimited' : n}</option>
-              ))}
-            </select>
-            <ConcurrentDownloadsGuide />
+              <SlidersHorizontal size={12} />
+              <span>
+                {hasActivePowerControl
+                  ? [speedLimitBytes > 0 ? activeSpeedLabel : null, activePowerLabel].filter(Boolean).join(' · ')
+                  : 'Controls'}
+              </span>
+            </button>
+
+            {controlsMenuOpen && (
+              <div
+                role="region"
+                aria-label="Download power controls"
+                className="download-queue-controls-popover absolute right-0 top-full z-50 mt-2 w-[300px] rounded-2xl border border-white/12 bg-[#121826] p-4 shadow-2xl space-y-4"
+              >
+                <div className="flex items-center justify-between border-b border-white/10 pb-2.5 download-controls-divider">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-white/55">
+                    Download Controls
+                  </span>
+                  <ConcurrentDownloadsGuide />
+                </div>
+
+                {/* Simultaneous Downloads */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs font-semibold">
+                    <span>Max Simultaneous</span>
+                    <span className="text-[11px] opacity-65">
+                      {maxConcurrent === 0 ? 'Unlimited' : `${maxConcurrent} at once`}
+                    </span>
+                  </div>
+                  <div className="download-controls-seg grid grid-cols-5 gap-1 rounded-xl p-1 bg-black/35 border border-white/10">
+                    {CONCURRENT_OPTIONS.map(n => {
+                      const active = maxConcurrent === n
+                      return (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => void onMaxConcurrentChange(n)}
+                          className={`rounded-lg py-1.5 text-[11px] font-bold transition-all ${
+                            active
+                              ? 'is-active bg-primary text-white shadow-sm'
+                              : 'text-white/65 hover:text-white hover:bg-white/5'
+                          }`}
+                        >
+                          {n === 0 ? '∞' : n}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* Bandwidth Speed Limiter */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs font-semibold">
+                    <span className="flex items-center gap-1.5">
+                      <Gauge size={13} className={speedLimitBytes > 0 ? 'text-primary' : 'opacity-65'} />
+                      Speed Limit
+                    </span>
+                    <span className="text-[11px] opacity-65">{activeSpeedLabel || 'Unlimited'}</span>
+                  </div>
+                  <div className="download-controls-seg grid grid-cols-6 gap-1 rounded-xl p-1 bg-black/35 border border-white/10">
+                    {SPEED_LIMIT_OPTIONS.map(opt => {
+                      const active = speedLimitBytes === opt.value
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => void handleSpeedLimitChange(opt.value)}
+                          title={opt.fullLabel}
+                          className={`rounded-lg py-1.5 text-[11px] font-bold transition-all ${
+                            active
+                              ? 'is-active bg-primary text-white shadow-sm'
+                              : 'text-white/65 hover:text-white hover:bg-white/5'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* Post-Download Power Action */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs font-semibold">
+                    <span className="flex items-center gap-1.5">
+                      <Power size={13} className={postDownloadAction !== 'none' ? 'text-primary' : 'opacity-65'} />
+                      After All Finish
+                    </span>
+                  </div>
+                  <div className="download-controls-seg grid grid-cols-2 gap-1 rounded-xl p-1 bg-black/35 border border-white/10">
+                    {POST_DOWNLOAD_OPTIONS.map(opt => {
+                      const active = postDownloadAction === opt.value
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => void handlePostDownloadActionChange(opt.value)}
+                          className={`rounded-lg py-1.5 px-2 text-[11px] font-bold transition-all ${
+                            active
+                              ? 'is-active bg-primary text-white shadow-sm'
+                              : 'text-white/65 hover:text-white hover:bg-white/5'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -777,7 +1003,7 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
                         ) : isDone ? (
                           isUnextractedArchive ? (
                             <span
-                              className="download-queue-archive-text text-amber-300/85 font-medium truncate"
+                              className={`download-queue-archive-text text-amber-300/85 font-medium ${hasExtractionIssue && dl.errorMessage ? 'whitespace-normal break-words leading-snug' : 'truncate'}`}
                               title={dl.errorMessage || undefined}
                             >
                               {hasExtractionIssue && dl.errorMessage
@@ -913,6 +1139,39 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
                             <FolderOpen size={14} />
                           </button>
                         </>
+                      )}
+
+                      {/* Queue Priority & Reorder buttons */}
+                      {isQueued && queuedCount > 1 && (
+                        <div className="flex items-center gap-1 mr-0.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleReorderQueue(dl.id, 'top')}
+                            disabled={reorderingId === dl.id || queuePositions.get(dl.id) === 1}
+                            className="download-queue-icon-btn p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-white/70 hover:text-white transition-colors disabled:opacity-30"
+                            title="Move to top of queue"
+                          >
+                            <ArrowUpToLine size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleReorderQueue(dl.id, 'up')}
+                            disabled={reorderingId === dl.id || queuePositions.get(dl.id) === 1}
+                            className="download-queue-icon-btn p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-white/70 hover:text-white transition-colors disabled:opacity-30"
+                            title="Move up in queue"
+                          >
+                            <ArrowUp size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleReorderQueue(dl.id, 'down')}
+                            disabled={reorderingId === dl.id || queuePositions.get(dl.id) === queuedCount}
+                            className="download-queue-icon-btn p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-white/70 hover:text-white transition-colors disabled:opacity-30"
+                            title="Move down in queue"
+                          >
+                            <ArrowDown size={12} />
+                          </button>
+                        </div>
                       )}
 
                       {/* Pause / Resume button */}

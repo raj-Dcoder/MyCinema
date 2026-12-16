@@ -291,9 +291,10 @@ export function addExternalToCollection(collectionId: number, item: any): any {
   if (!exists) throw new Error('Collection not found')
   const tmdbId = item?.tmdb_id != null ? Number(item.tmdb_id) : (item?.id != null ? Number(item.id) : null)
   const title = String(item?.title || item?.name || '').trim()
+  const normalizedType = normalizeExternalType(item?.type || item?.media_type)
   if (!title && tmdbId == null) throw new Error('Title is required')
   if (tmdbId != null) {
-    const dup = db.prepare('SELECT id FROM collection_external WHERE collection_id = ? AND tmdb_id = ?').get(collectionId, tmdbId) as any
+    const dup = db.prepare(`SELECT id FROM collection_external WHERE collection_id = ? AND tmdb_id = ? AND COALESCE(type, 'movie') = ?`).get(collectionId, tmdbId, normalizedType) as any
     if (dup) return externalToVideo(db.prepare('SELECT * FROM collection_external WHERE id = ?').get(dup.id))
   }
   const releaseYearRaw = item?.release_year ?? String(item?.release_date || item?.first_air_date || '').slice(0, 4)
@@ -305,7 +306,7 @@ export function addExternalToCollection(collectionId: number, item: any): any {
     collectionId,
     tmdbId,
     title || 'Untitled',
-    normalizeExternalType(item?.type || item?.media_type),
+    normalizedType,
     toFullPosterUrl(item?.poster_path),
     item?.backdrop_path
       ? (String(item.backdrop_path).startsWith('http') ? String(item.backdrop_path) : String(item.backdrop_path).startsWith('/') ? `${TMDB_IMG_BASE}/w1280${item.backdrop_path}` : null)

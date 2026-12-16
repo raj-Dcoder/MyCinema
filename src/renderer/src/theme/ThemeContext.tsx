@@ -595,7 +595,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       window.dispatchEvent(
         new CustomEvent('mycinema_accent_changed', {
           detail: {
-            atmosphericStudioEnabled: false,
+            atmosphericStudioEnabled: true,
             accent: 'crimson',
             activeButtonAccent: ACCENT_PALETTE[0],
             buttonAccentMode: 'signature',

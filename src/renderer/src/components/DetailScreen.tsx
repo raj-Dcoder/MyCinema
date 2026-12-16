@@ -4,9 +4,8 @@ import hdHub4uLogo from '../assets/site-logos/hdhub4u.webp'
 import katMovieHdLogo from '../assets/site-logos/katmoviehd.jpg'
 import movies4uLogo from '../assets/site-logos/movies4u.webp'
 import { cleanIpcError } from '../utils/ipcError'
-import { ArrowLeft, X, Play, Info, Calendar, CalendarDays, Clock, Star, FolderOpen, Film, Music, Subtitles, HardDrive, ChevronDown, ChevronUp, Bookmark, Share2, Search, Zap, Users, Download, AlertTriangle, Clapperboard, Loader2, ExternalLink, Languages, CheckCircle2, Copy, MessageCircle, Send, Trash2, Bell, BellRing, Hourglass, Layers, Plus, Tv, AlertCircle, BookOpen, MapPin, Compass, Sparkles, Check } from 'lucide-react'
-import { Video, WatchlistIntent, TmdbFranchise, TmdbFranchisePart, TmdbProvider } from '../types'
-import { useTheme } from '../theme/ThemeContext'
+import { ArrowLeft, ArrowUpDown, X, Play, Info, Calendar, CalendarDays, Clock, Star, FolderOpen, Film, Music, Subtitles, HardDrive, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Bookmark, Share2, Search, Zap, Users, Download, AlertTriangle, Clapperboard, Loader2, ExternalLink, Languages, CheckCircle2, Copy, MessageCircle, Send, Trash2, Bell, BellRing, Hourglass, Layers, Plus, Tv, AlertCircle, BookOpen, MapPin, Compass, Sparkles, Check, Image as ImageIcon } from 'lucide-react'
+import { Video, WatchlistIntent, TmdbFranchise, TmdbFranchisePart, TmdbProvider, TmdbPersonDetails, TmdbExtraVideo, TmdbDiscoverVibeResult } from '../types'
 import { getWatchlistIntent, normalizeWatchlistIntent, WATCHLIST_INTENT_META } from '../utils/watchlistIntent'
 import { ShareHintGuide, DeleteHintGuide, FollowGuide } from './FeatureGuides'
 import { getTorrentSourceHealthScore, getTorrentSourceSpeedLabel, isHevcSource, pickBestStreamingSource } from '../utils/torrentSources'
@@ -14,6 +13,7 @@ import { isOnlineProgressEnabled, isNewEpisodeNotifyEnabled, formatResumeTime, f
 import { getMediaUnitIdentity, getVersionLabel, groupMediaVersions, pickPreferredVersion } from '../utils/mediaVersions'
 import { getStreamingDeepLink } from '../utils/streamingLinks'
 import FocusTubeIcon from './focus/FocusTubeIcon'
+import { useTheme } from '../theme/ThemeContext'
 
 interface DetailScreenProps {
   video: Video
@@ -254,7 +254,9 @@ const seriesSeasonCountCache = new Map<number, number>()
 
 const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource, onClose, onPlay, onWatchlistChange, onShowDetail }) => {
   const { theme } = useTheme()
-  const isLight = theme === 'light'
+  // Main DetailScreen stays dark cinema in all themes; only the Choose Source drawer adapts to Light theme
+  const isLight = false
+  const isDrawerLight = theme === 'light'
   const isAmbientShadeActive = false
   const [episodes, setEpisodes] = useState<Video[]>([])
   const [localVersions, setLocalVersions] = useState<Video[]>([])
@@ -305,6 +307,12 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
   const collectionReqRef = useRef(0)
   const collectionToastTimer = useRef<number | null>(null)
   const mainScrollRef = useRef<HTMLDivElement>(null)
+  const castScrollRef = useRef<HTMLDivElement>(null)
+  const [canScrollCastLeft, setCanScrollCastLeft] = useState(false)
+  const [canScrollCastRight, setCanScrollCastRight] = useState(false)
+  const crewScrollRef = useRef<HTMLDivElement>(null)
+  const [canScrollCrewLeft, setCanScrollCrewLeft] = useState(false)
+  const [canScrollCrewRight, setCanScrollCrewRight] = useState(false)
 
   // Keep the bookmark + intent pill in sync when a different title opens.
   useEffect(() => {
@@ -565,11 +573,43 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
   const [isOverflowing, setIsOverflowing] = useState(false)
   const [releaseInfo, setReleaseInfo] = useState<import('../types').TmdbReleaseInfo | null>(null)
   const [releaseInfoLoading, setReleaseInfoLoading] = useState(false)
+  const [selectedPersonId, setSelectedPersonId] = useState<number | null>(null)
+  const [personDetails, setPersonDetails] = useState<TmdbPersonDetails | null>(null)
+  const [personLoading, setPersonLoading] = useState(false)
+  const [personMediaFilter, setPersonMediaFilter] = useState<'all' | 'movie' | 'series'>('all')
+  const [personSortBy, setPersonSortBy] = useState<'popular' | 'latest'>('popular')
+  const [personBioExpanded, setPersonBioExpanded] = useState(false)
+  const personReqRef = useRef(0)
+  const [showAllCreditsModal, setShowAllCreditsModal] = useState(false)
+  const [creditsTab, setCreditsTab] = useState<'cast' | 'Directing' | 'Writing' | 'Sound' | 'Camera' | 'Production' | 'all_crew'>('cast')
+  const [creditsSearch, setCreditsSearch] = useState('')
+  const [activeExtraVideo, setActiveExtraVideo] = useState<TmdbExtraVideo | null>(null)
+  const [selectedVibe, setSelectedVibe] = useState<string | null>(null)
+  const [vibeResults, setVibeResults] = useState<TmdbDiscoverVibeResult[]>([])
+  const [vibeLoading, setVibeLoading] = useState(false)
+  const [vibeMediaFilter, setVibeMediaFilter] = useState<'all' | 'movie' | 'series'>('all')
+  const vibeReqRef = useRef(0)
+  const [showGalleryModal, setShowGalleryModal] = useState(false)
+  const [galleryTab, setGalleryTab] = useState<'backdrops' | 'posters'>('backdrops')
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+  const customBackdropKey = video.tmdb_id
+    ? `${video.type === 'series' ? 'series' : 'movie'}:${video.tmdb_id}`
+    : `id:${video.id}`
+  const [customBackdropPath, setCustomBackdropPath] = useState<string | null>(() => {
+    try {
+      const raw = localStorage.getItem('mycinema_custom_backdrops_v1')
+      if (!raw) return null
+      const map = JSON.parse(raw)
+      const val = typeof map?.[customBackdropKey] === 'string' ? map[customBackdropKey] : null
+      return val && val.startsWith('/') ? `https://image.tmdb.org/t/p/original${val}` : val
+    } catch {
+      return null
+    }
+  })
   const isMovieOnOtt = video.type === 'movie' && Boolean(
     video.is_released_ott ||
     (releaseInfo?.providers && releaseInfo.providers.length > 0) ||
-    (releaseInfo?.digitalReleaseDate && new Date(releaseInfo.digitalReleaseDate).getTime() <= Date.now()) ||
-    (releaseInfo?.type === 'digital' && releaseInfo?.releaseDate && new Date(releaseInfo.releaseDate).getTime() <= Date.now())
+    (releaseInfo?.digitalReleaseDate && new Date(releaseInfo.digitalReleaseDate).getTime() <= Date.now())
   )
 
   useEffect(() => {
@@ -822,6 +862,27 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
   const isTmdbBacked = video.type === 'movie' || video.type === 'series'
   const isLocalMedia = !video.isExternal && Boolean(video.file_path)
   const displayTitle = video.type === 'series' && video.series_name ? video.series_name : video.title
+  const updateScrollEdges = (
+    element: HTMLDivElement | null,
+    setLeft: (val: boolean) => void,
+    setRight: (val: boolean) => void
+  ) => {
+    setLeft(Boolean(element && element.scrollLeft > 4))
+    setRight(Boolean(element && element.scrollLeft + element.clientWidth < element.scrollWidth - 4))
+  }
+  const updateCastScrollState = () => updateScrollEdges(castScrollRef.current, setCanScrollCastLeft, setCanScrollCastRight)
+  const updateCrewScrollState = () => updateScrollEdges(crewScrollRef.current, setCanScrollCrewLeft, setCanScrollCrewRight)
+  useEffect(() => {
+    updateCastScrollState()
+    updateCrewScrollState()
+    const handleResize = () => {
+      updateCastScrollState()
+      updateCrewScrollState()
+    }
+    window.addEventListener('resize', handleResize)
+    return () => window.removeEventListener('resize', handleResize)
+  }, [releaseInfo?.cast?.length, releaseInfo?.crew?.length])
+
   const normalizedDisplayTitle = normalizeMatchText(displayTitle)
   const matchingDownload = activeDownloads.find(download => {
     if (video.tmdb_id && download.tmdbId === video.tmdb_id) {
@@ -1178,6 +1239,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
       } catch (err) {
         console.error('Failed to search sources:', err)
         if (sourceSearchRequestRef.current === requestId) {
+          setSearching(false)
           setSourceSearchStatus(prev => ({ ...prev, done: true }))
         }
         return []
@@ -1223,21 +1285,29 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
     cancelActiveSourceSearch(true)
   }
 
+  const initialSharedSourceRef = useRef(initialSharedSource)
+  initialSharedSourceRef.current = initialSharedSource
+  const videoTmdbIdRef = useRef(video.tmdb_id)
+  videoTmdbIdRef.current = video.tmdb_id
+  const normalizedDisplayTitleRef = useRef(normalizedDisplayTitle)
+  normalizedDisplayTitleRef.current = normalizedDisplayTitle
+
   useEffect(() => {
     const cleanup = window.api.onTorrentSourcesProgress((data: any) => {
       if (!data || data.requestId !== sourceSearchRequestRef.current) return
+      const sharedMagnet = initialSharedSourceRef.current?.magnet
       if (Array.isArray(data.sources)) {
         setSources(prev => {
-          if (!initialSharedSource?.magnet) return data.sources
-          const sharedSource = prev.find(source => source.magnet === initialSharedSource.magnet) || {
-            ...initialSharedSource,
-            seeds: initialSharedSource.seeds || 0,
-            peers: initialSharedSource.peers || 0,
+          if (!sharedMagnet) return data.sources
+          const sharedSource = prev.find(source => source.magnet === sharedMagnet) || {
+            ...initialSharedSourceRef.current,
+            seeds: initialSharedSourceRef.current?.seeds || 0,
+            peers: initialSharedSourceRef.current?.peers || 0,
             type: 'shared'
           }
-          const matchedSource = data.sources.find((source: any) => source.magnet === initialSharedSource.magnet)
+          const matchedSource = data.sources.find((source: any) => source.magnet === sharedMagnet)
           const mergedSharedSource = matchedSource ? { ...sharedSource, ...matchedSource } : sharedSource
-          const others = data.sources.filter((source: any) => source.magnet !== initialSharedSource.magnet)
+          const others = data.sources.filter((source: any) => source.magnet !== sharedMagnet)
           return [mergedSharedSource, ...others]
         })
       }
@@ -1250,7 +1320,6 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
       })
       if (data.done) {
         setSearching(false)
-        sourceSearchRequestRef.current = null
       }
     })
     return cleanup
@@ -1270,9 +1339,11 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
       setActiveDownloads(prev => {
         const index = prev.findIndex(download => download.id === data.id)
         if (index === -1) {
+          const activeTmdbId = videoTmdbIdRef.current
+          const activeTitle = normalizedDisplayTitleRef.current
           const isRelevant = Boolean(
-            (video.tmdb_id && data.tmdbId === video.tmdb_id) ||
-            (data.title && normalizedDisplayTitle && normalizeMatchText(data.title).includes(normalizedDisplayTitle))
+            (activeTmdbId && data.tmdbId === activeTmdbId) ||
+            (data.title && activeTitle && normalizeMatchText(data.title).includes(activeTitle))
           )
           if (!isRelevant) return prev
           const rawProgress = typeof data.progress === 'number' ? data.progress : Number(data.progress || 0)
@@ -1328,6 +1399,22 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
       }
     }
 
+    setSelectedPersonId(null)
+    setPersonDetails(null)
+    setShowAllCreditsModal(false)
+    setActiveExtraVideo(null)
+    setSelectedVibe(null)
+    setVibeResults([])
+    setShowGalleryModal(false)
+    setLightboxIndex(null)
+    try {
+      const raw = localStorage.getItem('mycinema_custom_backdrops_v1')
+      const map = raw ? JSON.parse(raw) : null
+      const val = typeof map?.[customBackdropKey] === 'string' ? map[customBackdropKey] : null
+      setCustomBackdropPath(val && val.startsWith('/') ? `https://image.tmdb.org/t/p/original${val}` : val)
+    } catch {
+      setCustomBackdropPath(null)
+    }
     setReleaseInfo(null)
     setReleaseInfoLoading(true)
 
@@ -1439,10 +1526,18 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
     setTorrentStreamError(null)
     setStartingStreamMagnet(source.magnet)
     try {
-      // Season packs: hint which episode to start from so the whole season
-      // plays through in order (E01 → E02 → …) on the same torrent.
-      const episodeHint = (source.isSeasonPack || !source.parsedEpisode)
-        ? { season: source.parsedSeason ?? video.season, episode: source.parsedEpisode ?? video.episode }
+      // Season packs & cached multi-file resumes: hint which episode/fileIndex to start from
+      // so the whole season plays through in order on the same torrent.
+      const fallbackSeason = sourceSeasonFilter !== 'all' && sourceSeasonFilter !== 'packs'
+        ? Number(sourceSeasonFilter)
+        : (sourcePackSeasonFilter !== 'all' ? Number(sourcePackSeasonFilter) : undefined)
+      const fallbackEpisode = sourceEpisodeFilter !== 'all' ? Number(sourceEpisodeFilter) : undefined
+      const episodeHint = (source.isSeasonPack || !source.parsedEpisode || typeof source.fileIndex === 'number' || video.type === 'series')
+        ? {
+            season: source.parsedSeason ?? fallbackSeason ?? video.season,
+            episode: source.parsedEpisode ?? fallbackEpisode ?? video.episode,
+            ...(typeof source.fileIndex === 'number' ? { fileIndex: source.fileIndex } : {})
+          }
         : undefined
       const result = await window.api.startTempStream(source.magnet, displayTitle, episodeHint)
       if (!result?.url) {
@@ -1516,6 +1611,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
         candidateSource = {
           magnet: seriesTargetEpisode.sourceMagnet,
           title: displayTitle,
+          isSeasonPack: true,
           parsedSeason: targetSeason,
           parsedEpisode: targetEpisode,
           fileIndex: seriesTargetEpisode.fileIndex
@@ -1532,6 +1628,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
             candidateSource = {
               magnet: row.source_magnet,
               title: displayTitle,
+              isSeasonPack: row.file_index != null,
               parsedSeason: row.season ?? video.season,
               parsedEpisode: row.episode ?? video.episode,
               fileIndex: row.file_index != null ? Number(row.file_index) : undefined
@@ -1622,17 +1719,130 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
     })))
   }
 
-  const handleOpenMoctale = () => {
-    const title = video.type === 'series' && video.series_name ? video.series_name : video.title
+  const popupFocusCleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    return () => {
+      popupFocusCleanupRef.current?.()
+    }
+  }, [])
+
+  const openManagedWebPopup = (url: string, title: string, autoSearch?: string, mediaContext?: any) => {
+    popupFocusCleanupRef.current?.()
     window.dispatchEvent(new CustomEvent('web-popup-opened'))
     setIsWebPopupOpen(true)
     const clearBlurOnFocus = () => {
       window.dispatchEvent(new CustomEvent('web-popup-closed'))
       setIsWebPopupOpen(false)
       window.removeEventListener('focus', clearBlurOnFocus)
+      if (popupFocusCleanupRef.current === cleanup) {
+        popupFocusCleanupRef.current = null
+      }
     }
+    const cleanup = () => {
+      window.removeEventListener('focus', clearBlurOnFocus)
+      window.dispatchEvent(new CustomEvent('web-popup-closed'))
+      setIsWebPopupOpen(false)
+    }
+    popupFocusCleanupRef.current = cleanup
     window.addEventListener('focus', clearBlurOnFocus)
-    window.api.openWebPopup(getMoctaleUrl(video), `${title} — Moctale`)
+    return window.api.openWebPopup(url, title, autoSearch, mediaContext)
+  }
+
+  const handleCastClick = (personName: string) => {
+    const query = encodeURIComponent(personName.trim())
+    void openManagedWebPopup(`https://www.google.com/search?q=${query}`, `${personName} — Search`)
+  }
+
+  const handleSetCustomBackdrop = (filePathOrUrl: string) => {
+    const resolvedUrl = filePathOrUrl.startsWith('/')
+      ? `https://image.tmdb.org/t/p/original${filePathOrUrl}`
+      : filePathOrUrl
+    setCustomBackdropPath(resolvedUrl)
+    try {
+      const raw = localStorage.getItem('mycinema_custom_backdrops_v1')
+      const map = raw ? JSON.parse(raw) : {}
+      map[customBackdropKey] = resolvedUrl
+      localStorage.setItem('mycinema_custom_backdrops_v1', JSON.stringify(map))
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  const handleResetCustomBackdrop = () => {
+    setCustomBackdropPath(null)
+    try {
+      const raw = localStorage.getItem('mycinema_custom_backdrops_v1')
+      if (raw) {
+        const map = JSON.parse(raw)
+        delete map[customBackdropKey]
+        localStorage.setItem('mycinema_custom_backdrops_v1', JSON.stringify(map))
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  const handleOpenVibeDiscover = async (vibe: string) => {
+    const reqId = ++vibeReqRef.current
+    setSelectedVibe(vibe)
+    setVibeResults([])
+    setVibeLoading(true)
+    setVibeMediaFilter('all')
+    try {
+      const items = await window.api.discoverTmdbByKeyword(vibe)
+      if (vibeReqRef.current === reqId) {
+        setVibeResults(Array.isArray(items) ? items : [])
+        setVibeLoading(false)
+      }
+    } catch (err) {
+      console.error('[DetailScreen] Failed to discover by vibe:', err)
+      if (vibeReqRef.current === reqId) {
+        setVibeResults([])
+        setVibeLoading(false)
+      }
+    }
+  }
+
+  const handleOpenPerson = async (personId: number) => {
+    const reqId = ++personReqRef.current
+    setSelectedPersonId(personId)
+    setPersonDetails(null)
+    setPersonLoading(true)
+    setPersonMediaFilter('all')
+    setPersonSortBy('popular')
+    setPersonBioExpanded(false)
+    try {
+      const details = await window.api.getTmdbPersonDetails(personId)
+      if (personReqRef.current === reqId) {
+        setPersonDetails(details || null)
+        setPersonLoading(false)
+      }
+    } catch (err) {
+      console.error('[DetailScreen] Failed to fetch person details:', err)
+      if (personReqRef.current === reqId) {
+        setPersonDetails(null)
+        setPersonLoading(false)
+      }
+    }
+  }
+
+  const handleStudioClick = (studioName: string) => {
+    const query = encodeURIComponent(`${studioName.trim()} movies and series`)
+    void openManagedWebPopup(`https://www.google.com/search?q=${query}`, `${studioName} — Studio`)
+  }
+
+  const formatCompactMoney = (amount?: number | null) => {
+    if (!amount || amount <= 0) return null
+    if (amount >= 1_000_000_000) return `$${(amount / 1_000_000_000).toFixed(2).replace(/\.00$/, '')}B`
+    if (amount >= 1_000_000) return `$${Math.round(amount / 1_000_000)}M`
+    if (amount >= 1_000) return `$${Math.round(amount / 1_000)}K`
+    return `$${amount}`
+  }
+
+  const handleOpenMoctale = () => {
+    const title = video.type === 'series' && video.series_name ? video.series_name : video.title
+    void openManagedWebPopup(getMoctaleUrl(video), `${title} — Moctale`)
   }
 
   const handleOpenDownloadSite = async (siteId: 'hdmovies' | 'catmovies' | 'movies4u', siteName: string) => {
@@ -1649,15 +1859,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
       if (resolved?.stale) {
         setDownloadSiteNotice('Latest link verify nahi hua — backup link khola hai. Agar galat page khule to Settings → Download Sites → Refresh dabao.')
       }
-      window.dispatchEvent(new CustomEvent('web-popup-opened'))
-      setIsWebPopupOpen(true)
-      const clearBlurOnFocus = () => {
-        window.dispatchEvent(new CustomEvent('web-popup-closed'))
-        setIsWebPopupOpen(false)
-        window.removeEventListener('focus', clearBlurOnFocus)
-      }
-      window.addEventListener('focus', clearBlurOnFocus)
-      await window.api.openWebPopup(resolved.searchUrl, `${searchTitle} — ${siteName}`, autoSearch, {
+      await openManagedWebPopup(resolved.searchUrl, `${searchTitle} — ${siteName}`, autoSearch, {
         title: searchTitle,
         tmdbId: video.tmdb_id,
         mediaType: video.type === 'series' ? 'series' : 'movie',
@@ -1674,15 +1876,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
   const handleOpenGoogleSearch = () => {
     const searchTitle = video.type === 'series' && video.series_name ? video.series_name : video.title
     const query = encodeURIComponent(`${searchTitle} ${video.release_year || ''}`.trim())
-    window.dispatchEvent(new CustomEvent('web-popup-opened'))
-    setIsWebPopupOpen(true)
-    const clearBlurOnFocus = () => {
-      window.dispatchEvent(new CustomEvent('web-popup-closed'))
-      setIsWebPopupOpen(false)
-      window.removeEventListener('focus', clearBlurOnFocus)
-    }
-    window.addEventListener('focus', clearBlurOnFocus)
-    window.api.openWebPopup(`https://www.google.com/search?q=${query}`, `${searchTitle} — Search`)
+    void openManagedWebPopup(`https://www.google.com/search?q=${query}`, `${searchTitle} — Search`)
   }
 
   const handleOpenLetterboxd = () => {
@@ -1700,15 +1894,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
       // films-only tab — skips members/lists noise from generic /search/
       url = `https://letterboxd.com/search/films/${query}/`
     }
-    window.dispatchEvent(new CustomEvent('web-popup-opened'))
-    setIsWebPopupOpen(true)
-    const clearBlurOnFocus = () => {
-      window.dispatchEvent(new CustomEvent('web-popup-closed'))
-      setIsWebPopupOpen(false)
-      window.removeEventListener('focus', clearBlurOnFocus)
-    }
-    window.addEventListener('focus', clearBlurOnFocus)
-    window.api.openWebPopup(url, `${searchTitle} — Letterboxd`)
+    void openManagedWebPopup(url, `${searchTitle} — Letterboxd`)
   }
 
   const handleOpenStreamingProvider = async (provider: TmdbProvider) => {
@@ -1716,26 +1902,10 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
     try {
       const opened = await window.api.openExternalUrl?.(url)
       if (!opened) {
-        window.dispatchEvent(new CustomEvent('web-popup-opened'))
-        setIsWebPopupOpen(true)
-        const clearBlurOnFocus = () => {
-          window.dispatchEvent(new CustomEvent('web-popup-closed'))
-          setIsWebPopupOpen(false)
-          window.removeEventListener('focus', clearBlurOnFocus)
-        }
-        window.addEventListener('focus', clearBlurOnFocus)
-        await window.api.openWebPopup(url, `${displayTitle} — ${provider.provider_name}`)
+        await openManagedWebPopup(url, `${displayTitle} — ${provider.provider_name}`)
       }
     } catch {
-      window.dispatchEvent(new CustomEvent('web-popup-opened'))
-      setIsWebPopupOpen(true)
-      const clearBlurOnFocus = () => {
-        window.dispatchEvent(new CustomEvent('web-popup-closed'))
-        setIsWebPopupOpen(false)
-        window.removeEventListener('focus', clearBlurOnFocus)
-      }
-      window.addEventListener('focus', clearBlurOnFocus)
-      await window.api.openWebPopup(url, `${displayTitle} — ${provider.provider_name}`)
+      await openManagedWebPopup(url, `${displayTitle} — ${provider.provider_name}`)
     }
   }
 
@@ -1745,18 +1915,10 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
     try {
       const opened = await window.api.openExternalUrl?.(url)
       if (!opened) {
-        window.dispatchEvent(new CustomEvent('web-popup-opened'))
-        setIsWebPopupOpen(true)
-        const clearBlurOnFocus = () => {
-          window.dispatchEvent(new CustomEvent('web-popup-closed'))
-          setIsWebPopupOpen(false)
-          window.removeEventListener('focus', clearBlurOnFocus)
-        }
-        window.addEventListener('focus', clearBlurOnFocus)
-        await window.api.openWebPopup(url, `${displayTitle} — JustWatch`)
+        await openManagedWebPopup(url, `${displayTitle} — JustWatch`)
       }
     } catch {
-      await window.api.openWebPopup(url, `${displayTitle} — JustWatch`)
+      await openManagedWebPopup(url, `${displayTitle} — JustWatch`)
     }
   }
 
@@ -2222,7 +2384,11 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
             return true
           }
           if (sourceSeasonFilter !== 'all') {
-            if (source.parsedSeason !== Number(sourceSeasonFilter) || isSourceSeasonPack(source)) return false
+            const targetSeason = Number(sourceSeasonFilter)
+            if (isSourceSeasonPack(source)) {
+              return source.parsedSeason === targetSeason
+            }
+            if (source.parsedSeason !== targetSeason) return false
             if (sourceEpisodeFilter !== 'all') return source.parsedEpisode === Number(sourceEpisodeFilter)
           }
         }
@@ -2263,7 +2429,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
   }
 
   const posterUrl = getArtworkUrl(video.poster_path, 'w780')
-  const backdropUrl = getArtworkUrl(video.backdrop_path, 'original')
+  const backdropUrl = getArtworkUrl(customBackdropPath || video.backdrop_path, 'original')
   const logoPath = video.logo_path || resolvedLogoPath
   const logoUrl = !logoLoadFailed ? getArtworkUrl(logoPath || undefined, 'original') : null
 
@@ -2488,6 +2654,11 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                   {video.tagline}
                 </p>
               )}
+              {releaseInfo?.originalTitle && normalizeMatchText(releaseInfo.originalTitle) !== normalizeMatchText(displayTitle) && (
+                <p className="text-xs font-medium text-white/55 tracking-wide pl-0.5">
+                  Original: <span className="text-white/80 font-semibold">{releaseInfo.originalTitle}</span>
+                </p>
+              )}
             </div>
 
             {/* Meta Info Row */}
@@ -2585,7 +2756,12 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                   return null
                 })()
 
-                const contentRating = (video as any).certification || (video as any).content_rating || null
+                const contentRating = (video.type === 'movie' || video.type === 'series')
+                  ? ((video as any).certification || (video as any).content_rating || releaseInfo?.certification || null)
+                  : null
+                const contentRatingRegion = releaseInfo?.certification
+                  ? releaseInfo.certificationRegion
+                  : null
 
                 const elements: React.ReactNode[] = []
 
@@ -2606,7 +2782,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                     <span key="cert" className={`px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide ${
                       'border border-white/20 bg-white/10 text-white/90 drop-shadow-sm'
                     }`}>
-                      {contentRating}
+                      {contentRating}{contentRatingRegion ? ` · ${contentRatingRegion}` : ''}
                     </span>
                   )
                 }
@@ -2628,7 +2804,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                     elements.push(
                       <span
                         key="series-loading"
-                        className="inline-block h-3.5 w-16 rounded animate-pulse align-middle bg-white/10"
+                        className="inline-block h-3.5 w-16 rounded align-middle skeleton"
                       />
                     )
                   } else if (video.season && video.season > 1) {
@@ -2682,6 +2858,57 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                   }
                 }
 
+                if (releaseInfo?.spokenLanguages?.length) {
+                  elements.push(
+                    <span key="langs" className="text-xs font-medium text-white/70 drop-shadow-sm">
+                      {releaseInfo.spokenLanguages.slice(0, 2).join(', ')}
+                    </span>
+                  )
+                }
+
+                if (video.type === 'series' && releaseInfo?.status) {
+                  const statusLower = releaseInfo.status.toLowerCase()
+                  const statusStyle = statusLower.includes('returning')
+                    ? { backgroundColor: 'rgba(6, 78, 59, 0.72)', borderColor: 'rgba(52, 211, 153, 0.45)', color: '#6ee7b7' }
+                    : statusLower.includes('cancel')
+                      ? { backgroundColor: 'rgba(136, 19, 55, 0.72)', borderColor: 'rgba(251, 113, 133, 0.45)', color: '#fda4af' }
+                      : { backgroundColor: 'rgba(15, 23, 42, 0.72)', borderColor: 'rgba(255, 255, 255, 0.2)', color: '#e2e8f0' }
+                  elements.push(
+                    <span
+                      key="series-status"
+                      style={statusStyle}
+                      className="px-2.5 py-0.5 rounded-full border backdrop-blur-md text-[10px] font-bold tracking-wide"
+                    >
+                      {releaseInfo.status}
+                    </span>
+                  )
+                }
+
+                if (video.type === 'series' && releaseInfo?.nextEpisodeToAir) {
+                  const nextEp = releaseInfo.nextEpisodeToAir
+                  const airMs = new Date(`${nextEp.airDate}T00:00:00`).getTime()
+                  const todayMs = new Date().setHours(0, 0, 0, 0)
+                  const diffDays = Number.isFinite(airMs) ? Math.round((airMs - todayMs) / (1000 * 60 * 60 * 24)) : null
+                  const whenLabel = diffDays === 0
+                    ? 'Today'
+                    : diffDays === 1
+                      ? 'Tomorrow'
+                      : diffDays !== null && diffDays > 1 && diffDays <= 30
+                        ? `in ${diffDays}d`
+                        : nextEp.airDate
+                  elements.push(
+                    <span
+                      key="next-ep"
+                      title={nextEp.name ? `Next: ${nextEp.name} (${nextEp.airDate})` : `Next episode airs ${nextEp.airDate}`}
+                      style={{ backgroundColor: 'rgba(12, 74, 110, 0.72)', borderColor: 'rgba(56, 189, 248, 0.45)', color: '#7dd3fc' }}
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border backdrop-blur-md text-[10px] font-bold tracking-wide"
+                    >
+                      <Calendar size={10} />
+                      Next S{nextEp.seasonNumber}·E{nextEp.episodeNumber} {whenLabel}
+                    </span>
+                  )
+                }
+
                 return elements.map((item, idx) => (
                   <React.Fragment key={idx}>
                     {idx > 0 && (
@@ -2698,18 +2925,21 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
             <div className="flex flex-wrap items-center gap-2 min-h-[30px] max-w-2xl pt-0.5" aria-hidden={keywordsLoading}>
               {keywordsLoading ? (
                 <>
-                  <span className={`h-7 w-24 rounded-full border animate-pulse backdrop-blur-md ${isLight ? 'border-slate-200 bg-slate-200/70' : 'border-white/10 bg-white/[0.06]'}`} />
-                  <span className={`h-7 w-20 rounded-full border animate-pulse backdrop-blur-md ${isLight ? 'border-slate-200 bg-slate-200/70' : 'border-white/10 bg-white/[0.06]'}`} />
-                  <span className={`h-7 w-28 rounded-full border animate-pulse backdrop-blur-md hidden sm:block ${isLight ? 'border-slate-200 bg-slate-200/70' : 'border-white/10 bg-white/[0.06]'}`} />
+                  <span className="h-7 w-24 rounded-full border border-line/10 skeleton backdrop-blur-md" />
+                  <span className="h-7 w-20 rounded-full border border-line/10 skeleton backdrop-blur-md" />
+                  <span className="h-7 w-28 rounded-full border border-line/10 skeleton backdrop-blur-md hidden sm:block" />
                 </>
               ) : (
                 visibleVibes.map((vibe, idx) => (
-                  <span
+                  <button
                     key={idx}
-                    className={`px-3.5 py-1 text-xs font-semibold rounded-full border transition-all cursor-default detail-vibe-pill ${getAdaptiveVibeClass(vibe, isLight)}`}
+                    type="button"
+                    onClick={() => void handleOpenVibeDiscover(vibe)}
+                    title={`Discover more "${vibe}" titles`}
+                    className={`px-3.5 py-1 text-xs font-semibold rounded-full border transition-all cursor-pointer hover:scale-[1.03] active:scale-95 detail-vibe-pill ${getAdaptiveVibeClass(vibe, isLight)}`}
                   >
                     {vibe}
-                  </span>
+                  </button>
                 ))
               )}
             </div>
@@ -2738,21 +2968,28 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
 
             {/* Actions */}
             <div className="flex flex-wrap items-stretch gap-3 pt-2">
-              {isLocalMedia && (
-                <button 
-                  onClick={() => {
-                    const seriesTarget = (video.type === 'series' && episodes.length > 0)
-                      ? (episodes.find(ep => !ep.completed && (ep.last_watched_time || 0) > 0) || episodes[0])
-                      : null
-                    const candidate = seriesTarget || pickPreferredVersion(localVersions, video) || video
-                    onPlay(candidate)
-                  }}
-                  className="flex min-h-16 items-center justify-center gap-3 bg-red-600 hover:bg-red-500 text-white px-8 rounded-xl font-black text-xs tracking-[0.12em] transition-all shadow-[0_12px_30px_rgba(220,38,38,0.35)] hover:-translate-y-0.5 active:scale-95 group uppercase"
-                >
-                  <Play fill="white" size={20} className="group-hover:scale-110 transition-transform" />
-                  {video.type === 'series' && (video.last_watched_time || 0) > 0 ? 'Continue' : 'Play Now'}
-                </button>
-              )}
+              {isLocalMedia && (() => {
+                const localTarget = (() => {
+                  if (video.type === 'series' && episodes.length > 0) {
+                    const matched = episodes.find(ep => ep.id === video.id)
+                    if (matched && !matched.completed && (matched.last_watched_time || 0) > 0) return matched
+                    return episodes.find(ep => !ep.completed && (ep.last_watched_time || 0) > 0)
+                      || pickPreferredVersion(localVersions, episodes[0])
+                      || episodes[0]
+                  }
+                  return pickPreferredVersion(localVersions, video) || video
+                })()
+                const isResumable = Boolean(localTarget && !localTarget.completed && (localTarget.last_watched_time || 0) >= 10)
+                return (
+                  <button
+                    onClick={() => onPlay(localTarget)}
+                    className="flex min-h-16 items-center justify-center gap-3 bg-red-600 hover:bg-red-500 text-white px-8 rounded-xl font-black text-xs tracking-[0.12em] transition-all shadow-[0_12px_30px_rgba(220,38,38,0.35)] hover:-translate-y-0.5 active:scale-95 group uppercase"
+                  >
+                    <Play fill="white" size={20} className="group-hover:scale-110 transition-transform" />
+                    {isResumable ? 'Continue' : 'Play Now'}
+                  </button>
+                )
+              })()}
 
               {/* Primary "Play Online" Button for TMDB-backed online titles (Both Movies & Series!) */}
               {!isLocalMedia && isTmdbBacked && video.tmdb_id && (
@@ -2863,7 +3100,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                           <div
                             role="menu"
                             aria-label="Choose watchlist lane"
-                            className="absolute bottom-full left-0 z-30 mb-2.5 w-[248px] rounded-xl border border-white/10 bg-[#121826] p-1 shadow-[0_16px_48px_rgba(0,0,0,0.6)]"
+                            className="detail-popover-menu keep-dark absolute bottom-full left-0 z-30 mb-2.5 w-[248px] rounded-xl border border-white/10 bg-[#121826] p-1 shadow-[0_16px_48px_rgba(0,0,0,0.6)]"
                           >
                             {([
                               { id: 'asap' as WatchlistIntent, label: 'ASAP', sub: 'Watch as soon as possible', icon: <Zap size={14} fill="currentColor" />, tile: 'bg-red-500/15 text-red-400' },
@@ -2878,7 +3115,8 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                   role="menuitem"
                                   onClick={() => void handleIntentSelect(lane.id)}
                                   disabled={watchlistBusy || Boolean(intentBusy) || intentRemoving}
-                                  className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-white/[0.06] disabled:cursor-wait disabled:opacity-60 ${isCurrent ? 'bg-white/[0.05]' : ''}`}
+                                  style={isCurrent ? { backgroundColor: 'rgba(255, 255, 255, 0.09)' } : undefined}
+                                  className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-white/[0.06] disabled:cursor-wait disabled:opacity-60"
                                 >
                                   <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${lane.tile}`}>
                                     {isLoading ? <Loader2 size={14} className="animate-spin" /> : lane.icon}
@@ -2941,7 +3179,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                           <div
                             role="menu"
                             aria-label="Add to collection"
-                            className="absolute bottom-full left-0 z-30 mb-2.5 w-[280px] rounded-xl border border-white/10 bg-[#121826] p-1 shadow-[0_16px_48px_rgba(0,0,0,0.6)]"
+                            className="detail-popover-menu keep-dark absolute bottom-full left-0 z-30 mb-2.5 w-[280px] rounded-xl border border-white/10 bg-[#121826] p-1 shadow-[0_16px_48px_rgba(0,0,0,0.6)]"
                           >
                             <p className="px-2.5 pb-1 pt-1.5 text-[9px] font-black uppercase tracking-[0.2em] text-white/35">
                               Add to collection
@@ -2955,10 +3193,10 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                               <div className="space-y-1 p-1">
                                 {[1, 2, 3].map(i => (
                                   <div key={i} className="flex items-center gap-2.5 rounded-lg px-2 py-1.5">
-                                    <div className="h-8 w-6 shrink-0 animate-pulse rounded bg-white/10" />
+                                    <div className="h-8 w-6 shrink-0 rounded skeleton" />
                                     <div className="flex-1 space-y-1.5">
-                                      <div className="h-3 w-2/3 animate-pulse rounded bg-white/10" />
-                                      <div className="h-2 w-1/3 animate-pulse rounded bg-white/10" />
+                                      <div className="h-3 w-2/3 rounded skeleton" />
+                                      <div className="h-2 w-1/3 rounded skeleton" />
                                     </div>
                                   </div>
                                 ))}
@@ -2979,7 +3217,8 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                       onClick={() => void handleToggleCollection(entry)}
                                       disabled={collectionBusyId != null || createBusy}
                                       title={isMember ? `In ${entry.name} — click to remove` : `Add to ${entry.name}`}
-                                      className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-white/[0.06] disabled:cursor-wait disabled:opacity-60 ${isMember ? 'bg-white/[0.05]' : ''}`}
+                                      style={isMember ? { backgroundColor: 'rgba(255, 255, 255, 0.09)' } : undefined}
+                                      className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-white/[0.06] disabled:cursor-wait disabled:opacity-60"
                                     >
                                       {entry.cover ? (
                                         <img
@@ -3134,6 +3373,21 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                         <span className="text-[10px] font-black uppercase tracking-widest">Trailer</span>
                       </button>
                     )}
+                    {isTmdbBacked && releaseInfo?.images && (releaseInfo.images.backdrops.length > 0 || releaseInfo.images.posters.length > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGalleryTab(releaseInfo.images!.backdrops.length > 0 ? 'backdrops' : 'posters')
+                          setLightboxIndex(null)
+                          setShowGalleryModal(true)
+                        }}
+                        className="flex h-12 items-center justify-center gap-2 px-4 bg-white/5 border border-white/10 rounded-xl text-white/45 hover:text-white hover:border-violet-400/35 hover:bg-violet-500/10 transition-all hover:-translate-y-0.5 active:scale-95 glass-effect"
+                        title="View backdrops & posters gallery"
+                      >
+                        <ImageIcon size={18} />
+                        <span className="text-[10px] font-black uppercase tracking-widest">Gallery</span>
+                      </button>
+                    )}
                     {isTmdbBacked && (
                       <button
                         onClick={handleOpenMoctale}
@@ -3229,8 +3483,8 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                     <div className="flex flex-wrap items-center gap-2">
                       {releaseInfoLoading ? (
                         <>
-                          <div className="h-12 w-36 rounded-xl bg-white/5 animate-pulse border border-white/10" />
-                          <div className="h-12 w-32 rounded-xl bg-white/5 animate-pulse border border-white/10" />
+                          <div className="h-12 w-36 rounded-xl skeleton border border-line/10" />
+                          <div className="h-12 w-32 rounded-xl skeleton border border-line/10" />
                         </>
                       ) : releaseInfo?.providers && releaseInfo.providers.length > 0 ? (
                         <>
@@ -3316,6 +3570,115 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                     </div>
                   </div>
                 )}
+                {([
+                  {
+                    label: 'Cast',
+                    tabKey: 'cast' as const,
+                    totalCount: releaseInfo?.cast?.length || 0,
+                    items: releaseInfo?.cast?.slice(0, 6).map(p => ({
+                      id: p.id,
+                      name: p.name,
+                      subtitle: p.episodeCount
+                        ? `${p.character ? `${p.character} · ` : ''}${p.episodeCount} eps`
+                        : p.character,
+                      profilePath: p.profilePath
+                    })) ?? [],
+                    scrollRef: castScrollRef,
+                    canScrollLeft: canScrollCastLeft,
+                    canScrollRight: canScrollCastRight,
+                    onScroll: updateCastScrollState
+                  },
+                  {
+                    label: 'Crew',
+                    tabKey: 'all_crew' as const,
+                    totalCount: releaseInfo?.crew?.length || 0,
+                    items: releaseInfo?.crew?.slice(0, 6).map(p => ({
+                      id: p.id,
+                      name: p.name,
+                      subtitle: p.episodeCount
+                        ? `${p.job ? `${p.job} · ` : ''}${p.episodeCount} eps`
+                        : p.job,
+                      profilePath: p.profilePath
+                    })) ?? [],
+                    scrollRef: crewScrollRef,
+                    canScrollLeft: canScrollCrewLeft,
+                    canScrollRight: canScrollCrewRight,
+                    onScroll: updateCrewScrollState
+                  }
+                ] as const).map(section => section.items.length > 0 && (
+                  <section key={section.label} className="w-full max-w-[524px] pt-2" aria-label={section.label}>
+                    <div className="mb-2.5 flex items-center justify-between gap-3 pr-1">
+                      <p className="text-[10px] font-black uppercase tracking-[0.18em] text-white/35">{section.label}</p>
+                      {(section.totalCount > 6 || (releaseInfo?.cast?.length || 0) + (releaseInfo?.crew?.length || 0) > 6) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCreditsTab(section.tabKey)
+                            setCreditsSearch('')
+                            setShowAllCreditsModal(true)
+                          }}
+                          className="text-[10px] font-bold uppercase tracking-[0.14em] text-white/45 hover:text-white transition-colors"
+                        >
+                          See All ({section.totalCount})
+                        </button>
+                      )}
+                    </div>
+                    <div className="relative">
+                      {section.canScrollLeft && (
+                        <div className={`pointer-events-none absolute inset-y-0 left-0 z-10 flex w-9 items-center justify-start pl-0.5 ${isLight ? 'bg-gradient-to-r from-white/55 to-transparent' : 'bg-gradient-to-r from-[#090d14]/65 via-[#090d14]/25 to-transparent'}`}>
+                          <button
+                            type="button"
+                            aria-label={`Scroll ${section.label.toLowerCase()} left`}
+                            onClick={() => section.scrollRef.current?.scrollBy({ left: -Math.max(220, (section.scrollRef.current?.clientWidth || 0) * 0.72), behavior: 'smooth' })}
+                            className="pointer-events-auto flex h-7 w-7 items-center justify-center rounded-full bg-white/90 text-slate-900 shadow-lg ring-1 ring-black/10 transition-transform hover:scale-105"
+                          >
+                            <ChevronLeft size={16} />
+                          </button>
+                        </div>
+                      )}
+                      <div
+                        ref={section.scrollRef}
+                        className="flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain px-1 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                        onScroll={section.onScroll}
+                        style={{ scrollbarWidth: 'none' }}
+                      >
+                        {section.items.map(person => (
+                          <button
+                            key={person.id}
+                            type="button"
+                            onClick={() => void handleOpenPerson(person.id)}
+                            title={`View ${person.name} profile & filmography`}
+                            className="group w-[76px] shrink-0 snap-start text-center"
+                          >
+                            <span className={`mx-auto mb-2 block h-[68px] w-[68px] overflow-hidden rounded-full border transition-transform group-hover:scale-[1.04] ${isLight ? 'border-slate-300 bg-slate-200' : 'border-white/10 bg-white/[0.07]'}`}>
+                              {person.profilePath ? (
+                                <img src={person.profilePath} alt="" loading="lazy" className="h-full w-full object-cover" />
+                              ) : (
+                                <span className={`flex h-full w-full items-center justify-center text-lg font-semibold ${isLight ? 'text-slate-500' : 'text-white/35'}`}>
+                                  {person.name.slice(0, 1)}
+                                </span>
+                              )}
+                            </span>
+                            <span className={`block truncate text-[10px] font-semibold ${isLight ? 'text-slate-800' : 'text-white/85'} group-hover:text-white`}>{person.name}</span>
+                            {person.subtitle && <span className={`mt-0.5 block truncate text-[9px] ${isLight ? 'text-slate-500' : 'text-white/40'}`}>{person.subtitle}</span>}
+                          </button>
+                        ))}
+                      </div>
+                      {section.canScrollRight && (
+                        <div className={`pointer-events-none absolute inset-y-0 right-0 z-10 flex w-9 items-center justify-end pr-0.5 ${isLight ? 'bg-gradient-to-l from-white/55 to-transparent' : 'bg-gradient-to-l from-[#090d14]/65 via-[#090d14]/25 to-transparent'}`}>
+                          <button
+                            type="button"
+                            aria-label={`Scroll ${section.label.toLowerCase()} right`}
+                            onClick={() => section.scrollRef.current?.scrollBy({ left: Math.max(220, (section.scrollRef.current?.clientWidth || 0) * 0.72), behavior: 'smooth' })}
+                            className="pointer-events-auto flex h-7 w-7 items-center justify-center rounded-full bg-white/90 text-slate-900 shadow-lg ring-1 ring-black/10 transition-transform hover:scale-105"
+                          >
+                            <ChevronRight size={16} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                ))}
               </div>
             </div>
 
@@ -3411,6 +3774,987 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                     </div>
                   </div>
                 </div>
+              </div>,
+              document.body
+            )}
+
+            {/* Person Profile & Filmography Drawer */}
+            {selectedPersonId !== null && createPortal(
+              <div
+                className="fixed inset-0 z-[1010] flex justify-end bg-black/70 backdrop-blur-sm animate-in fade-in duration-150"
+                onClick={() => setSelectedPersonId(null)}
+              >
+                <div
+                  className={`relative flex h-full w-full max-w-[580px] flex-col border-l animate-in slide-in-from-right duration-300 ${
+                    isDrawerLight
+                      ? 'border-slate-200 bg-white text-slate-900 shadow-[-24px_0_60px_rgba(15,23,42,0.12)]'
+                      : 'keep-dark dark border-white/10 bg-[#0C1017] text-white shadow-[-32px_0_80px_rgba(0,0,0,0.65)]'
+                  }`}
+                  onClick={e => e.stopPropagation()}
+                >
+                  <div className={`flex items-center justify-between px-6 py-4 border-b ${
+                    isDrawerLight
+                      ? 'border-slate-200 bg-slate-50/80'
+                      : 'border-white/10 bg-[#0C1017]'
+                  }`}>
+                    <div className="flex items-center gap-2.5">
+                      <span className={`flex h-7 w-7 items-center justify-center rounded-lg border ${
+                        isDrawerLight
+                          ? 'border-sky-200 bg-sky-50 text-sky-600'
+                          : 'border-white/10 bg-white/[0.06] text-primary'
+                      }`}>
+                        <Users size={14} />
+                      </span>
+                      <span className={`text-[11px] font-black uppercase tracking-[0.2em] ${
+                        isDrawerLight ? 'text-slate-600' : 'text-white/75'
+                      }`}>Person Profile</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPersonId(null)}
+                      className={`rounded-lg p-1.5 transition-all ${
+                        isDrawerLight
+                          ? 'text-slate-500 hover:bg-slate-200/70 hover:text-slate-900'
+                          : 'text-white/50 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto p-6 space-y-6 scrollbar-thin">
+                    {personLoading ? (
+                      <div className="space-y-5 animate-pulse">
+                        <div className="flex items-center gap-4">
+                          <div className={`h-24 w-24 rounded-2xl shrink-0 ${isDrawerLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+                          <div className="flex-1 space-y-2.5">
+                            <div className={`h-5 w-44 rounded ${isDrawerLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+                            <div className={`h-3 w-28 rounded ${isDrawerLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+                            <div className={`h-3 w-36 rounded ${isDrawerLight ? 'bg-slate-200' : 'bg-white/10'}`} />
+                          </div>
+                        </div>
+                        <div className={`h-20 w-full rounded-xl ${isDrawerLight ? 'bg-slate-100' : 'bg-white/10'}`} />
+                        <div className="grid grid-cols-3 gap-3">
+                          {Array.from({ length: 6 }).map((_, i) => (
+                            <div key={i} className={`aspect-[2/3] rounded-xl ${isDrawerLight ? 'bg-slate-100' : 'bg-white/10'}`} />
+                          ))}
+                        </div>
+                      </div>
+                    ) : personDetails ? (
+                      <>
+                        {/* Person Header */}
+                        <div className={`flex items-start gap-4 ${
+                          isDrawerLight
+                            ? ''
+                            : 'rounded-2xl border border-white/10 bg-[#121824]/85 p-4 shadow-lg'
+                        }`}>
+                          <div className={`h-24 w-24 shrink-0 overflow-hidden rounded-2xl border shadow-lg ${
+                            isDrawerLight ? 'border-slate-200 bg-slate-100' : 'border-white/15 bg-[#182030]'
+                          }`}>
+                            {personDetails.profilePath ? (
+                              <img src={personDetails.profilePath} alt={personDetails.name} className="h-full w-full object-cover" />
+                            ) : (
+                              <div className={`flex h-full w-full items-center justify-center text-2xl font-black ${
+                                isDrawerLight ? 'text-slate-400' : 'text-white/30'
+                              }`}>
+                                {personDetails.name.slice(0, 1)}
+                              </div>
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <h3 className={`text-xl font-black tracking-tight leading-tight ${
+                              isDrawerLight ? 'text-slate-900' : 'text-white'
+                            }`}>{personDetails.name}</h3>
+                            {personDetails.knownForDepartment && (
+                              <p className={`text-[11px] font-bold uppercase tracking-[0.16em] ${
+                                isDrawerLight ? 'text-sky-600' : 'text-primary'
+                              }`}>
+                                {personDetails.knownForDepartment}
+                              </p>
+                            )}
+                            {(personDetails.birthday || personDetails.placeOfBirth) && (
+                              <p className={`text-xs leading-relaxed ${
+                                isDrawerLight ? 'text-slate-600' : 'text-white/55'
+                              }`}>
+                                {personDetails.birthday ? `Born ${personDetails.birthday}` : ''}
+                                {personDetails.deathday ? ` — Died ${personDetails.deathday}` : ''}
+                                {personDetails.birthday && personDetails.placeOfBirth ? ' · ' : ''}
+                                {personDetails.placeOfBirth || ''}
+                              </p>
+                            )}
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                              {personDetails.externalIds.imdbId && (
+                                <button
+                                  type="button"
+                                  onClick={() => void openManagedWebPopup(`https://www.imdb.com/name/${personDetails.externalIds.imdbId}/`, `${personDetails.name} — IMDb`)}
+                                  className={`rounded-lg border px-2 py-1 text-[10px] font-black uppercase tracking-wider transition-colors ${
+                                    isDrawerLight
+                                      ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                      : 'border-amber-500/30 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+                                  }`}
+                                >
+                                  IMDb
+                                </button>
+                              )}
+                              {personDetails.externalIds.instagramId && (
+                                <button
+                                  type="button"
+                                  onClick={() => void openManagedWebPopup(`https://www.instagram.com/${personDetails.externalIds.instagramId}/`, `${personDetails.name} — Instagram`)}
+                                  className={`rounded-lg border px-2 py-1 text-[10px] font-black uppercase tracking-wider transition-colors ${
+                                    isDrawerLight
+                                      ? 'border-pink-300 bg-pink-50 text-pink-700 hover:bg-pink-100'
+                                      : 'border-pink-500/30 bg-pink-500/10 text-pink-300 hover:bg-pink-500/20'
+                                  }`}
+                                >
+                                  Instagram
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleCastClick(personDetails.name)}
+                                className={`rounded-lg border px-2 py-1 text-[10px] font-bold uppercase tracking-wider transition-colors flex items-center gap-1 ${
+                                  isDrawerLight
+                                    ? 'border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200 hover:text-slate-900'
+                                    : 'border-white/10 bg-white/[0.05] text-white/70 hover:bg-white/10 hover:text-white'
+                                }`}
+                              >
+                                <Search size={10} />
+                                Google
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Biography */}
+                        {personDetails.biography && (
+                          <div className={`rounded-xl border p-3.5 ${
+                            isDrawerLight
+                              ? 'border-slate-200 bg-slate-50'
+                              : 'border-white/10 bg-[#121824]/85'
+                          }`}>
+                            <p className={`text-xs leading-relaxed whitespace-pre-line ${
+                              isDrawerLight ? 'text-slate-700' : 'text-white/75'
+                            } ${personBioExpanded ? '' : 'line-clamp-4'}`}>
+                              {personDetails.biography}
+                            </p>
+                            {personDetails.biography.length > 220 && (
+                              <button
+                                type="button"
+                                onClick={() => setPersonBioExpanded(prev => !prev)}
+                                className={`mt-1.5 text-[10px] font-bold uppercase tracking-wider hover:underline ${
+                                  isDrawerLight ? 'text-sky-600' : 'text-primary'
+                                }`}
+                              >
+                                {personBioExpanded ? 'Show less' : 'Read full bio'}
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Filmography */}
+                        <div className="space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <h4 className={`text-[10px] font-black uppercase tracking-[0.18em] ${
+                              isDrawerLight ? 'text-slate-500' : 'text-white/45'
+                            }`}>
+                              Known For & Filmography
+                            </h4>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setPersonSortBy(prev => prev === 'popular' ? 'latest' : 'popular')}
+                                title={personSortBy === 'popular' ? 'Sorted by Popularity — click to sort by Release Date' : 'Sorted by Release Date — click to sort by Popularity'}
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[9px] font-black uppercase tracking-wider transition-all ${
+                                  isDrawerLight
+                                    ? 'border-slate-200 bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                                    : 'border-white/10 bg-[#121824] text-white/65 hover:border-white/20 hover:text-white'
+                                }`}
+                              >
+                                <ArrowUpDown size={10} />
+                                <span>{personSortBy === 'popular' ? 'Popular' : 'Release'}</span>
+                              </button>
+                              <div className={`flex items-center gap-1 rounded-lg border p-0.5 ${
+                                isDrawerLight
+                                  ? 'border-slate-200 bg-slate-100'
+                                  : 'border-white/10 bg-[#121824]'
+                              }`}>
+                                {(['all', 'movie', 'series'] as const).map(filterKey => (
+                                  <button
+                                    key={filterKey}
+                                    type="button"
+                                    onClick={() => setPersonMediaFilter(filterKey)}
+                                    className={`rounded-md px-2.5 py-1 text-[9px] font-black uppercase tracking-wider transition-all ${
+                                      personMediaFilter === filterKey
+                                        ? isDrawerLight
+                                          ? 'bg-white text-slate-900 shadow-sm'
+                                          : 'border border-white/15 bg-white/15 text-white shadow-sm'
+                                        : isDrawerLight
+                                          ? 'text-slate-500 hover:text-slate-900'
+                                          : 'text-white/50 hover:text-white'
+                                    }`}
+                                  >
+                                    {filterKey === 'all' ? 'All' : filterKey === 'movie' ? 'Movies' : 'Series'}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-3">
+                            {personDetails.knownFor
+                              .filter(item => personMediaFilter === 'all' || item.mediaType === personMediaFilter)
+                              .slice()
+                              .sort((a, b) => {
+                                if (personSortBy === 'popular') return 0
+                                const ta = a.releaseDate ? new Date(a.releaseDate).getTime() : -Infinity
+                                const tb = b.releaseDate ? new Date(b.releaseDate).getTime() : -Infinity
+                                const safeA = Number.isFinite(ta) ? ta : -Infinity
+                                const safeB = Number.isFinite(tb) ? tb : -Infinity
+                                return safeB - safeA
+                              })
+                              .map(item => {
+                                const localMatch = localLibraryVideos.find(
+                                  v => Number(v.tmdb_id) === Number(item.id) && v.type === item.mediaType
+                                )
+                                return (
+                                  <button
+                                    key={`${item.mediaType}:${item.id}`}
+                                    type="button"
+                                    onClick={() => {
+                                      const targetVideo: Video = localMatch ? { ...localMatch } : {
+                                        id: 0,
+                                        title: item.title,
+                                        file_path: '',
+                                        type: item.mediaType,
+                                        tmdb_id: item.id,
+                                        poster_path: item.posterPath || undefined,
+                                        backdrop_path: item.backdropPath || undefined,
+                                        overview: item.overview || undefined,
+                                        release_date: item.releaseDate || undefined,
+                                        release_year: item.releaseYear,
+                                        vote_average: item.voteAverage,
+                                        isExternal: true
+                                      }
+                                      setSelectedPersonId(null)
+                                      if (onShowDetail) {
+                                        onShowDetail(targetVideo)
+                                      }
+                                    }}
+                                    className="group text-left transition-transform active:scale-95"
+                                  >
+                                    <div className={`relative aspect-[2/3] w-full overflow-hidden rounded-xl border ${
+                                      isDrawerLight ? 'border-slate-200 bg-slate-100' : 'border-white/10 bg-white/5'
+                                    }`}>
+                                      {item.posterPath && (
+                                        <img
+                                          src={item.posterPath}
+                                          alt={item.title}
+                                          loading="lazy"
+                                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                                        />
+                                      )}
+                                      {localMatch && (
+                                        <span className="absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded-md bg-emerald-500 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-white shadow">
+                                          <HardDrive size={8} />
+                                          Saved
+                                        </span>
+                                      )}
+                                      {item.voteAverage && (
+                                        <span className="absolute top-1.5 right-1.5 flex items-center gap-0.5 rounded-full bg-black/70 px-1.5 py-0.5 text-[9px] font-bold text-amber-400 backdrop-blur-md">
+                                          <Star size={8} fill="currentColor" />
+                                          {item.voteAverage}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className={`mt-1.5 truncate text-[11px] font-semibold transition-colors ${
+                                      isDrawerLight
+                                        ? 'text-slate-900 group-hover:text-sky-600'
+                                        : 'text-white/90 group-hover:text-primary'
+                                    }`}>
+                                      {item.title}
+                                    </p>
+                                    <p className={`truncate text-[9px] ${
+                                      isDrawerLight ? 'text-slate-500' : 'text-white/40'
+                                    }`}>
+                                      {item.releaseYear || 'TBA'}{item.role ? ` · ${item.role}` : ''}
+                                    </p>
+                                  </button>
+                                )
+                              })}
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <div className={`py-16 text-center text-xs ${isDrawerLight ? 'text-slate-500' : 'text-white/45'}`}>
+                        Could not load person details right now.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>,
+              document.body
+            )}
+
+            {/* Full Cast & Crew Modal */}
+            {showAllCreditsModal && releaseInfo && createPortal(
+              <div
+                className={`fixed inset-0 z-[1005] flex items-center justify-center p-4 backdrop-blur-md animate-in fade-in duration-200 ${
+                  isDrawerLight ? 'bg-slate-900/35' : 'bg-black/80'
+                }`}
+                onClick={() => setShowAllCreditsModal(false)}
+              >
+                <div
+                  className={`relative flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl shadow-2xl animate-in slide-in-from-bottom-4 duration-300 ${
+                    isDrawerLight
+                      ? 'border border-slate-200 bg-white text-slate-900'
+                      : 'keep-dark dark border border-white/10 bg-[#0C1017] text-white'
+                  }`}
+                  onClick={e => e.stopPropagation()}
+                >
+                  <div className={`flex items-center justify-between gap-4 border-b px-6 py-4 ${
+                    isDrawerLight ? 'border-slate-200 bg-slate-50/80' : 'border-white/10 bg-[#0C1017]'
+                  }`}>
+                    <div className="flex items-center gap-3">
+                      <div className={`flex h-9 w-9 items-center justify-center rounded-lg ${
+                        isDrawerLight ? 'bg-sky-50 text-sky-600' : 'bg-primary/15 text-primary'
+                      }`}>
+                        <Users size={17} />
+                      </div>
+                      <div>
+                        <h3 className={`text-xs font-black uppercase tracking-[0.2em] ${
+                          isDrawerLight ? 'text-slate-900' : 'text-white'
+                        }`}>Full Cast & Crew</h3>
+                        <p className={`text-[11px] ${isDrawerLight ? 'text-slate-500' : 'text-white/40'}`}>{displayTitle}</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowAllCreditsModal(false)}
+                      className={`rounded-lg p-1.5 transition-all ${
+                        isDrawerLight
+                          ? 'text-slate-500 hover:bg-slate-200/70 hover:text-slate-900'
+                          : 'text-white/50 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+
+                  {/* Tabs + Search */}
+                  <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b px-6 py-3 ${
+                    isDrawerLight ? 'border-slate-200 bg-slate-50/40' : 'border-white/10 bg-[#0e131c]'
+                  }`}>
+                    <div className="flex items-center gap-1 overflow-x-auto pb-1 sm:pb-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                      {([
+                        { id: 'cast', label: `Cast (${releaseInfo.cast?.length || 0})` },
+                        { id: 'all_crew', label: `All Crew (${releaseInfo.crew?.length || 0})` },
+                        { id: 'Directing', label: 'Directing' },
+                        { id: 'Writing', label: 'Writing' },
+                        { id: 'Sound', label: 'Music & Sound' },
+                        { id: 'Camera', label: 'Camera' },
+                        { id: 'Production', label: 'Producers' }
+                      ] as const).map(tab => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setCreditsTab(tab.id)}
+                          className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[10px] font-black uppercase tracking-wider transition-all ${
+                            creditsTab === tab.id
+                              ? isDrawerLight
+                                ? 'bg-slate-900 text-white shadow-sm'
+                                : 'border border-white/15 bg-white/15 text-white shadow-sm'
+                              : isDrawerLight
+                                ? 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                                : 'text-white/50 hover:bg-white/[0.08] hover:text-white'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="relative w-full sm:w-48 shrink-0">
+                      <Search size={13} className={`absolute left-2.5 top-1/2 -translate-y-1/2 ${
+                        isDrawerLight ? 'text-slate-400' : 'text-white/35'
+                      }`} />
+                      <input
+                        type="text"
+                        value={creditsSearch}
+                        onChange={e => setCreditsSearch(e.target.value)}
+                        placeholder="Filter name or role..."
+                        className={`w-full rounded-lg border pl-8 pr-3 py-1.5 text-xs focus:outline-none ${
+                          isDrawerLight
+                            ? 'border-slate-200 bg-slate-50 text-slate-900 placeholder:text-slate-400 focus:border-slate-400'
+                            : 'border-white/10 bg-white/[0.04] text-white placeholder:text-white/30 focus:border-white/25'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  {/* People Grid */}
+                  <div className="flex-1 overflow-y-auto p-6 scrollbar-thin">
+                    {(() => {
+                      const q = creditsSearch.trim().toLowerCase()
+                      const list = creditsTab === 'cast'
+                        ? (releaseInfo.cast || []).map(p => ({ id: p.id, name: p.name, sub: p.character, eps: p.episodeCount, profilePath: p.profilePath }))
+                        : (releaseInfo.crew || [])
+                            .filter(p => {
+                              if (creditsTab === 'all_crew') return true
+                              const dept = (p.department || '').toLowerCase()
+                              const job = (p.job || '').toLowerCase()
+                              if (creditsTab === 'Directing') return dept === 'directing' || job.includes('director') || job.includes('creator')
+                              if (creditsTab === 'Writing') return dept === 'writing' || job.includes('writer') || job.includes('screenplay') || job.includes('story')
+                              if (creditsTab === 'Sound') return dept === 'sound' || job.includes('music') || job.includes('composer')
+                              if (creditsTab === 'Camera') return dept === 'camera' || dept === 'editing' || job.includes('photography') || job.includes('editor')
+                              if (creditsTab === 'Production') return dept === 'production' || job.includes('producer')
+                              return true
+                            })
+                            .map(p => ({ id: p.id, name: p.name, sub: p.job, eps: p.episodeCount, profilePath: p.profilePath }))
+
+                      const filtered = q
+                        ? list.filter(item => item.name.toLowerCase().includes(q) || (item.sub || '').toLowerCase().includes(q))
+                        : list
+
+                      if (filtered.length === 0) {
+                        return <p className={`py-12 text-center text-xs ${isDrawerLight ? 'text-slate-400' : 'text-white/40'}`}>No matching credits found.</p>
+                      }
+
+                      return (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                          {filtered.map(person => (
+                            <button
+                              key={`${creditsTab}:${person.id}:${person.sub || ''}`}
+                              type="button"
+                              onClick={() => {
+                                setShowAllCreditsModal(false)
+                                void handleOpenPerson(person.id)
+                              }}
+                              className={`group flex items-center gap-3 rounded-xl border p-2.5 text-left transition-all ${
+                                isDrawerLight
+                                  ? 'border-slate-200 bg-slate-50/70 hover:border-slate-300 hover:bg-slate-100'
+                                  : 'border-transparent bg-white/[0.035] hover:border-white/15 hover:bg-white/[0.07]'
+                              }`}
+                            >
+                              <div className={`h-12 w-12 shrink-0 overflow-hidden rounded-full border ${
+                                isDrawerLight ? 'border-slate-200 bg-slate-100' : 'border-white/10 bg-white/[0.06]'
+                              }`}>
+                                {person.profilePath ? (
+                                  <img src={person.profilePath} alt="" loading="lazy" className="h-full w-full object-cover" />
+                                ) : (
+                                  <span className={`flex h-full w-full items-center justify-center text-sm font-bold ${
+                                    isDrawerLight ? 'text-slate-400' : 'text-white/35'
+                                  }`}>
+                                    {person.name.slice(0, 1)}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className={`truncate text-xs font-semibold ${
+                                  isDrawerLight ? 'text-slate-900 group-hover:text-sky-600' : 'text-white/90 group-hover:text-white'
+                                }`}>{person.name}</p>
+                                {person.sub && <p className={`truncate text-[10px] ${
+                                  isDrawerLight ? 'text-slate-500' : 'text-white/45'
+                                }`}>{person.sub}</p>}
+                                {person.eps ? <p className={`text-[9px] font-bold ${
+                                  isDrawerLight ? 'text-slate-400' : 'text-white/30'
+                                }`}>{person.eps} eps</p> : null}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      )
+                    })()}
+                  </div>
+                </div>
+              </div>,
+              document.body
+            )}
+
+            {/* Extra Video Player Modal (Featurettes / Behind the Scenes / Clips) */}
+            {activeExtraVideo && createPortal(
+              <div
+                className="fixed inset-0 z-[1015] flex items-center justify-center p-4 md:p-8 bg-black/85 backdrop-blur-md animate-in fade-in duration-200"
+                onClick={() => setActiveExtraVideo(null)}
+              >
+                <div
+                  className="relative w-full max-w-4xl overflow-hidden rounded-2xl border border-white/10 bg-[#0f0f0f]/80 backdrop-blur-3xl shadow-2xl animate-in zoom-in-95 duration-200"
+                  onClick={e => e.stopPropagation()}
+                >
+                  <div className="flex items-center justify-between gap-4 border-b border-white/8 px-6 py-4 bg-white/[0.02]">
+                    <div className="min-w-0">
+                      <span className="text-[9px] font-black uppercase tracking-[0.2em] text-red-400">{activeExtraVideo.type}</span>
+                      <h3 className="truncate text-sm font-bold text-white mt-0.5">{activeExtraVideo.name}</h3>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => window.open(`https://www.youtube.com/watch?v=${activeExtraVideo.key}`, '_blank')}
+                        className="flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-[10px] font-black uppercase tracking-wider text-white/65 hover:bg-white/10 hover:text-white transition-all"
+                      >
+                        <FocusTubeIcon size={14} />
+                        YouTube
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveExtraVideo(null)}
+                        className="rounded-lg p-1.5 text-white/50 hover:bg-white/10 hover:text-white transition-all"
+                      >
+                        <X size={18} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="relative aspect-video bg-black">
+                    <iframe
+                      key={activeExtraVideo.key}
+                      src={`https://www.youtube.com/embed/${activeExtraVideo.key}?autoplay=1&rel=0`}
+                      title={activeExtraVideo.name}
+                      className="absolute inset-0 h-full w-full"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                      referrerPolicy="no-referrer-when-downgrade"
+                      allowFullScreen
+                    />
+                  </div>
+                </div>
+              </div>,
+              document.body
+            )}
+
+            {/* Discover by Vibe Drawer */}
+            {selectedVibe !== null && createPortal(
+              <div
+                className="fixed inset-0 z-[1010] flex justify-end bg-black/70 backdrop-blur-sm animate-in fade-in duration-150"
+                onClick={() => setSelectedVibe(null)}
+              >
+                <div
+                  className={`relative flex h-full w-full max-w-[580px] flex-col border-l animate-in slide-in-from-right duration-300 ${
+                    isDrawerLight
+                      ? 'border-slate-200 bg-white text-slate-900 shadow-[-24px_0_60px_rgba(15,23,42,0.12)]'
+                      : 'keep-dark dark border-white/10 bg-[#0C1017] text-white shadow-[-32px_0_80px_rgba(0,0,0,0.65)]'
+                  }`}
+                  onClick={e => e.stopPropagation()}
+                >
+                  <div className={`flex items-center justify-between px-6 py-4 border-b ${
+                    isDrawerLight
+                      ? 'border-slate-200 bg-slate-50/80'
+                      : 'border-white/10 bg-[#0C1017]'
+                  }`}>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
+                        isDrawerLight
+                          ? 'border-violet-200 bg-violet-50 text-violet-600'
+                          : 'border-white/10 bg-white/[0.06] text-violet-300'
+                      }`}>
+                        <Sparkles size={14} />
+                      </span>
+                      <div className="min-w-0">
+                        <span className={`block text-[10px] font-black uppercase tracking-[0.2em] ${
+                          isDrawerLight ? 'text-slate-500' : 'text-white/50'
+                        }`}>Discover Vibe</span>
+                        <h3 className={`truncate text-sm font-black tracking-tight ${
+                          isDrawerLight ? 'text-slate-900' : 'text-white'
+                        }`}>{selectedVibe}</h3>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedVibe(null)}
+                      className={`rounded-lg p-1.5 transition-all ${
+                        isDrawerLight
+                          ? 'text-slate-500 hover:bg-slate-200/70 hover:text-slate-900'
+                          : 'text-white/50 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+
+                  <div className={`flex items-center justify-between gap-2 px-6 py-3 border-b ${
+                    isDrawerLight ? 'border-slate-200 bg-slate-50/40' : 'border-white/8 bg-[#0e131c]'
+                  }`}>
+                    <span className={`text-[11px] font-semibold ${isDrawerLight ? 'text-slate-500' : 'text-white/45'}`}>
+                      {vibeLoading ? 'Searching TMDB...' : `${vibeResults.filter(i => vibeMediaFilter === 'all' || i.mediaType === vibeMediaFilter).length} titles`}
+                    </span>
+                    <div className={`flex items-center gap-1 rounded-lg border p-0.5 ${
+                      isDrawerLight ? 'border-slate-200 bg-slate-100' : 'border-white/10 bg-[#121824]'
+                    }`}>
+                      {(['all', 'movie', 'series'] as const).map(filterKey => (
+                        <button
+                          key={filterKey}
+                          type="button"
+                          onClick={() => setVibeMediaFilter(filterKey)}
+                          className={`rounded-md px-2.5 py-1 text-[9px] font-black uppercase tracking-wider transition-all ${
+                            vibeMediaFilter === filterKey
+                              ? isDrawerLight
+                                ? 'bg-white text-slate-900 shadow-sm'
+                                : 'border border-white/15 bg-white/15 text-white shadow-sm'
+                              : isDrawerLight
+                                ? 'text-slate-500 hover:text-slate-900'
+                                : 'text-white/50 hover:text-white'
+                          }`}
+                        >
+                          {filterKey === 'all' ? 'All' : filterKey === 'movie' ? 'Movies' : 'Series'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto p-6 scrollbar-thin">
+                    {vibeLoading ? (
+                      <div className="grid grid-cols-3 gap-3 animate-pulse">
+                        {Array.from({ length: 9 }).map((_, i) => (
+                          <div key={i} className={`aspect-[2/3] rounded-xl ${isDrawerLight ? 'bg-slate-100' : 'bg-white/10'}`} />
+                        ))}
+                      </div>
+                    ) : (() => {
+                      const filtered = vibeResults.filter(i => vibeMediaFilter === 'all' || i.mediaType === vibeMediaFilter)
+                      if (filtered.length === 0) {
+                        return (
+                          <div className={`py-16 text-center text-xs ${isDrawerLight ? 'text-slate-500' : 'text-white/45'}`}>
+                            No matching titles found for "{selectedVibe}".
+                          </div>
+                        )
+                      }
+                      return (
+                        <div className="grid grid-cols-3 gap-3">
+                          {filtered.map(item => {
+                            const localMatch = localLibraryVideos.find(
+                              v => Number(v.tmdb_id) === Number(item.id) && v.type === item.mediaType
+                            )
+                            return (
+                              <button
+                                key={`${item.mediaType}:${item.id}`}
+                                type="button"
+                                onClick={() => {
+                                  const targetVideo: Video = localMatch ? { ...localMatch } : {
+                                    id: 0,
+                                    title: item.title,
+                                    file_path: '',
+                                    type: item.mediaType,
+                                    tmdb_id: item.id,
+                                    poster_path: item.posterPath || undefined,
+                                    backdrop_path: item.backdropPath || undefined,
+                                    overview: item.overview || undefined,
+                                    release_date: item.releaseDate || undefined,
+                                    release_year: item.releaseYear,
+                                    vote_average: item.voteAverage,
+                                    isExternal: true
+                                  }
+                                  setSelectedVibe(null)
+                                  if (onShowDetail) {
+                                    onShowDetail(targetVideo)
+                                  }
+                                }}
+                                className="group text-left transition-transform active:scale-95"
+                              >
+                                <div className={`relative aspect-[2/3] w-full overflow-hidden rounded-xl border ${
+                                  isDrawerLight ? 'border-slate-200 bg-slate-100' : 'border-white/10 bg-[#121824]'
+                                }`}>
+                                  {item.posterPath && (
+                                    <img
+                                      src={item.posterPath}
+                                      alt={item.title}
+                                      loading="lazy"
+                                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                                    />
+                                  )}
+                                  {localMatch && (
+                                    <span className="absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded-md bg-emerald-500 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-white shadow">
+                                      <HardDrive size={8} />
+                                      Saved
+                                    </span>
+                                  )}
+                                  {item.voteAverage && (
+                                    <span className="absolute top-1.5 right-1.5 flex items-center gap-0.5 rounded-full bg-black/70 px-1.5 py-0.5 text-[9px] font-bold text-amber-400 backdrop-blur-md">
+                                      <Star size={8} fill="currentColor" />
+                                      {item.voteAverage}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className={`mt-1.5 truncate text-[11px] font-semibold transition-colors ${
+                                  isDrawerLight
+                                    ? 'text-slate-900 group-hover:text-violet-600'
+                                    : 'text-white/90 group-hover:text-white'
+                                }`}>
+                                  {item.title}
+                                </p>
+                                <p className={`truncate text-[9px] ${isDrawerLight ? 'text-slate-500' : 'text-white/45'}`}>
+                                  {item.releaseYear || 'TBA'} · {item.mediaType === 'series' ? 'Series' : 'Movie'}
+                                </p>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )
+                    })()}
+                  </div>
+                </div>
+              </div>,
+              document.body
+            )}
+
+            {/* Stills & Posters Gallery Modal */}
+            {showGalleryModal && releaseInfo?.images && createPortal(
+              <div
+                className="fixed inset-0 z-[1015] flex items-center justify-center p-4 md:p-8 bg-black/75 backdrop-blur-sm animate-in fade-in duration-150"
+                onClick={() => {
+                  if (lightboxIndex !== null) setLightboxIndex(null)
+                  else setShowGalleryModal(false)
+                }}
+              >
+                {(() => {
+                  const activeList = galleryTab === 'backdrops' ? releaseInfo.images.backdrops : releaseInfo.images.posters
+                  const activeLightbox = lightboxIndex !== null ? activeList[lightboxIndex] : null
+                  const activeBackdropPath = customBackdropPath || (video.backdrop_path?.match(/\/([^/]+\.(?:jpg|jpeg|png|webp))$/i)?.[0] || null)
+
+                  if (activeLightbox && lightboxIndex !== null) {
+                    const isCurrentBackdrop = galleryTab === 'backdrops' && Boolean(
+                      activeBackdropPath && activeBackdropPath.endsWith(activeLightbox.filePath)
+                    )
+                    return (
+                      <div
+                        className={`relative flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border shadow-2xl animate-in zoom-in-95 duration-200 ${
+                          isDrawerLight
+                            ? 'border-slate-200 bg-white text-slate-900'
+                            : 'keep-dark dark border-white/10 bg-[#0C1017] text-white'
+                        }`}
+                        onClick={e => e.stopPropagation()}
+                      >
+                        <div className={`flex items-center justify-between px-5 py-3 border-b ${
+                          isDrawerLight ? 'border-slate-200 bg-slate-50' : 'border-white/10 bg-[#0C1017]'
+                        }`}>
+                          <button
+                            type="button"
+                            onClick={() => setLightboxIndex(null)}
+                            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                              isDrawerLight ? 'text-slate-600 hover:bg-slate-200/70' : 'text-white/70 hover:bg-white/10 hover:text-white'
+                            }`}
+                          >
+                            <ArrowLeft size={14} />
+                            Back to Grid
+                          </button>
+                          <div className="flex items-center gap-3">
+                            <span className={`text-[11px] font-bold tabular-nums ${isDrawerLight ? 'text-slate-500' : 'text-white/50'}`}>
+                              {lightboxIndex + 1} / {activeList.length}
+                            </span>
+                            {galleryTab === 'backdrops' && (
+                              <button
+                                type="button"
+                                onClick={() => handleSetCustomBackdrop(activeLightbox.fullUrl)}
+                                disabled={isCurrentBackdrop}
+                                style={!isCurrentBackdrop && isDrawerLight ? { color: '#ffffff' } : undefined}
+                                className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-[10px] font-black uppercase tracking-wider transition-all shadow-sm ${
+                                  isCurrentBackdrop
+                                    ? isDrawerLight
+                                      ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                                      : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
+                                    : isDrawerLight
+                                      ? 'border-sky-600 bg-sky-600 text-white hover:bg-sky-700'
+                                      : 'border-white/25 bg-white/15 text-white hover:bg-white/25'
+                                }`}
+                              >
+                                <Check size={12} />
+                                {isCurrentBackdrop ? 'Active Backdrop' : 'Set as Backdrop'}
+                              </button>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLightboxIndex(null)
+                              setShowGalleryModal(false)
+                            }}
+                            className={`rounded-lg p-1.5 transition-colors ${
+                              isDrawerLight ? 'text-slate-500 hover:bg-slate-200/70' : 'text-white/50 hover:bg-white/10 hover:text-white'
+                            }`}
+                          >
+                            <X size={18} />
+                          </button>
+                        </div>
+                        <div className={`relative flex flex-1 items-center justify-center p-4 overflow-hidden ${
+                          isDrawerLight ? 'bg-slate-100' : 'bg-black/60'
+                        }`}>
+                          <img
+                            src={activeLightbox.fullUrl}
+                            alt={displayTitle}
+                            className="max-h-[76vh] w-auto max-w-full rounded-xl object-contain shadow-xl"
+                          />
+                          {activeList.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                aria-label="Previous image"
+                                onClick={() => setLightboxIndex((lightboxIndex - 1 + activeList.length) % activeList.length)}
+                                className={`absolute left-4 top-1/2 -translate-y-1/2 flex h-10 w-10 items-center justify-center rounded-full border shadow-lg transition-transform hover:scale-105 ${
+                                  isDrawerLight
+                                    ? 'border-slate-200 bg-white/95 text-slate-800'
+                                    : 'border-white/15 bg-black/70 text-white'
+                                }`}
+                              >
+                                <ChevronLeft size={20} />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Next image"
+                                onClick={() => setLightboxIndex((lightboxIndex + 1) % activeList.length)}
+                                className={`absolute right-4 top-1/2 -translate-y-1/2 flex h-10 w-10 items-center justify-center rounded-full border shadow-lg transition-transform hover:scale-105 ${
+                                  isDrawerLight
+                                    ? 'border-slate-200 bg-white/95 text-slate-800'
+                                    : 'border-white/15 bg-black/70 text-white'
+                                }`}
+                              >
+                                <ChevronRight size={20} />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  }
+
+                  return (
+                    <div
+                      className={`relative flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border shadow-2xl animate-in slide-in-from-bottom-4 duration-200 ${
+                        isDrawerLight
+                          ? 'border-slate-200 bg-white text-slate-900'
+                          : 'keep-dark dark border-white/10 bg-[#0C1017] text-white'
+                      }`}
+                      onClick={e => e.stopPropagation()}
+                    >
+                      <div className={`flex items-center justify-between gap-4 border-b px-6 py-4 ${
+                        isDrawerLight ? 'border-slate-200 bg-slate-50/80' : 'border-white/10 bg-[#0C1017]'
+                      }`}>
+                        <div className="flex items-center gap-3">
+                          <div className={`flex h-9 w-9 items-center justify-center rounded-lg border ${
+                            isDrawerLight ? 'border-violet-200 bg-violet-50 text-violet-600' : 'border-white/10 bg-white/[0.06] text-violet-300'
+                          }`}>
+                            <ImageIcon size={17} />
+                          </div>
+                          <div>
+                            <h3 className={`text-xs font-black uppercase tracking-[0.2em] ${
+                              isDrawerLight ? 'text-slate-900' : 'text-white'
+                            }`}>Stills & Posters</h3>
+                            <p className={`text-[11px] ${isDrawerLight ? 'text-slate-500' : 'text-white/45'}`}>{displayTitle}</p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-3">
+                          {galleryTab === 'backdrops' && customBackdropPath && (
+                            <button
+                              type="button"
+                              onClick={handleResetCustomBackdrop}
+                              title="Reset to default backdrop"
+                              className={`rounded-lg border px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider transition-colors ${
+                                isDrawerLight
+                                  ? 'border-slate-200 bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                  : 'border-white/15 bg-white/[0.06] text-white/70 hover:bg-white/15 hover:text-white'
+                              }`}
+                            >
+                              Reset Default
+                            </button>
+                          )}
+                          <div className={`flex items-center gap-1 rounded-lg border p-0.5 ${
+                            isDrawerLight ? 'border-slate-200 bg-slate-100' : 'border-white/10 bg-[#121824]'
+                          }`}>
+                            {([
+                              { id: 'backdrops' as const, label: `Backdrops (${releaseInfo.images.backdrops.length})` },
+                              { id: 'posters' as const, label: `Posters (${releaseInfo.images.posters.length})` }
+                            ]).map(tab => (
+                              <button
+                                key={tab.id}
+                                type="button"
+                                onClick={() => setGalleryTab(tab.id)}
+                                className={`rounded-md px-3 py-1 text-[10px] font-black uppercase tracking-wider transition-all ${
+                                  galleryTab === tab.id
+                                    ? isDrawerLight
+                                      ? 'bg-white text-slate-900 shadow-sm'
+                                      : 'border border-white/15 bg-white/15 text-white shadow-sm'
+                                    : isDrawerLight
+                                      ? 'text-slate-500 hover:text-slate-900'
+                                      : 'text-white/50 hover:text-white'
+                                }`}
+                              >
+                                {tab.label}
+                              </button>
+                            ))}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setShowGalleryModal(false)}
+                            className={`rounded-lg p-1.5 transition-all ${
+                              isDrawerLight
+                                ? 'text-slate-500 hover:bg-slate-200/70 hover:text-slate-900'
+                                : 'text-white/50 hover:bg-white/10 hover:text-white'
+                            }`}
+                          >
+                            <X size={18} />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex-1 overflow-y-auto p-6 scrollbar-thin">
+                        {activeList.length === 0 ? (
+                          <p className={`py-12 text-center text-xs ${isDrawerLight ? 'text-slate-500' : 'text-white/45'}`}>
+                            No {galleryTab} available for this title.
+                          </p>
+                        ) : (
+                          <div className={`grid gap-3 ${
+                            galleryTab === 'backdrops' ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3' : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4'
+                          }`}>
+                            {activeList.map((img, idx) => {
+                              const isCurrentBackdrop = galleryTab === 'backdrops' && Boolean(
+                                activeBackdropPath && activeBackdropPath.endsWith(img.filePath)
+                              )
+                              return (
+                                <div
+                                  key={img.filePath}
+                                  onClick={() => setLightboxIndex(idx)}
+                                  onDoubleClick={() => {
+                                    if (galleryTab === 'backdrops') handleSetCustomBackdrop(img.fullUrl)
+                                  }}
+                                  title={galleryTab === 'backdrops' ? 'Click to preview · Double-click to set as backdrop' : 'Click to preview'}
+                                  className={`group relative cursor-pointer overflow-hidden rounded-xl border transition-all hover:-translate-y-0.5 ${
+                                    galleryTab === 'backdrops' ? 'aspect-video' : 'aspect-[2/3]'
+                                  } ${
+                                    isCurrentBackdrop
+                                      ? 'border-emerald-500 ring-2 ring-emerald-500/40'
+                                      : isDrawerLight
+                                        ? 'border-slate-200 bg-slate-100 hover:border-slate-300 shadow-sm'
+                                        : 'border-white/10 bg-[#121824] hover:border-white/25'
+                                  }`}
+                                >
+                                  <img
+                                    src={img.thumbUrl}
+                                    alt=""
+                                    loading="lazy"
+                                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                                  />
+                                  {isCurrentBackdrop && (
+                                    <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-emerald-500 px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-white shadow">
+                                      <Check size={9} />
+                                      Active
+                                    </span>
+                                  )}
+                                  {galleryTab === 'backdrops' && !isCurrentBackdrop && (
+                                    <button
+                                      type="button"
+                                      onClick={e => {
+                                        e.stopPropagation()
+                                        handleSetCustomBackdrop(img.fullUrl)
+                                      }}
+                                      style={{ color: '#ffffff' }}
+                                      className="absolute bottom-2 right-2 rounded-lg bg-black/80 px-2.5 py-1 text-[9px] font-black uppercase tracking-wider text-white opacity-0 backdrop-blur-md transition-opacity group-hover:opacity-100 hover:bg-black"
+                                    >
+                                      Set Backdrop
+                                    </button>
+                                  )}
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })()}
               </div>,
               document.body
             )}
@@ -3613,16 +4957,16 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
               document.body
             )}
 
-            {/* Franchise Timeline Rail (Prequels & Sequels - Option B) */}
+            {/* Franchise Collection (Concept 4: Spotlight Poster Deck with Frosted Bottom Dock) */}
             {video.type === 'movie' && (franchiseLoading || (franchise && franchise.parts && franchise.parts.length > 1)) && (
-              <div className="border-t border-white/[0.08] pt-8 space-y-4">
+              <div className="pt-4 space-y-4">
                 <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-3">
                     <h3 className="text-lg font-bold tracking-tight text-white">
-                      {franchise?.collectionName || 'Franchise Timeline'}
+                      {franchise?.collectionName || 'Franchise Collection'}
                     </h3>
                     {franchise?.parts && (
-                      <span className="text-[10px] font-semibold tracking-wide text-white/40 px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10">
+                      <span className="text-[11px] font-medium tracking-wide text-white/60 px-3 py-0.5 rounded-full bg-white/[0.06] border border-white/10 backdrop-blur-md">
                         {franchise.parts.length} Films · Release Order
                       </span>
                     )}
@@ -3632,27 +4976,15 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                 {franchiseLoading ? (
                   <div className="flex items-center gap-3 py-6">
                     <Loader2 size={18} className="animate-spin text-primary" />
-                    <span className="text-[11px] font-semibold uppercase tracking-widest text-white/40">Loading timeline...</span>
+                    <span className="text-[11px] font-semibold uppercase tracking-widest text-white/40">Loading collection...</span>
                   </div>
                 ) : franchise && franchise.parts ? (
-                  <div className="flex gap-4 overflow-x-auto pb-4 pt-1 scrollbar-thin">
+                  <div className="flex items-stretch gap-4 overflow-x-auto px-3 py-4 -mx-3 scrollbar-thin">
                     {franchise.parts.map((part, idx) => {
                       const isCurrent = part.id === video.tmdb_id
-                      const currentRelDate = video.release_date || (video.release_year ? `${video.release_year}-01-01` : '')
-                      const partRelDate = part.releaseDate || (part.releaseYear ? `${part.releaseYear}-01-01` : '')
-                      
-                      let partType: 'current' | 'prequel' | 'sequel' | 'upcoming' = 'sequel'
-                      if (isCurrent) {
-                        partType = 'current'
-                      } else if (partRelDate && currentRelDate && partRelDate < currentRelDate) {
-                        partType = 'prequel'
-                      } else if (partRelDate && currentRelDate && partRelDate > currentRelDate) {
-                        partType = 'sequel'
-                      } else if (!partRelDate) {
-                        partType = 'upcoming'
-                      }
-
-                      const localMatch = localLibraryVideos.find(v => v.tmdb_id === part.id || (v.title && part.title && v.title.toLowerCase() === part.title.toLowerCase()))
+                      const localMatch = localLibraryVideos.find(
+                        v => v.tmdb_id === part.id || (v.title && part.title && v.title.toLowerCase() === part.title.toLowerCase())
+                      )
 
                       return (
                         <div
@@ -3677,87 +5009,81 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                               onShowDetail(targetVideo)
                             }
                           }}
-                          className={`group relative flex-shrink-0 w-36 sm:w-40 transition-all duration-300 ${
-                            isCurrent ? 'cursor-default' : 'cursor-pointer select-none active:scale-95'
+                          style={
+                            isCurrent
+                              ? {
+                                  boxShadow:
+                                    '0 0 0 2px rgb(var(--c-accent, 229 9 20)), 0 0 26px rgb(var(--c-accent, 229 9 20) / 0.42)'
+                                }
+                              : undefined
+                          }
+                          className={`group relative flex-shrink-0 w-40 sm:w-44 flex flex-col rounded-xl overflow-hidden isolate transform-gpu bg-[#12161f] transition-all duration-300 ${
+                            isCurrent
+                              ? 'z-10 scale-[1.03] -translate-y-1 cursor-default'
+                              : 'ring-1 ring-white/10 hover:ring-white/25 hover:-translate-y-1 hover:shadow-[0_12px_24px_rgba(0,0,0,0.55)] cursor-pointer select-none active:scale-95'
                           }`}
                         >
-                          {/* Poster Container — Minimal, rounded, no bulky outer card box */}
-                          <div className={`relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-white/5 transition-all duration-300 ${
-                            isCurrent
-                              ? 'ring-2 ring-primary ring-offset-2 ring-offset-black shadow-[0_0_20px_rgba(229,9,20,0.35)] -translate-y-1'
-                              : 'hover:-translate-y-1.5 hover:shadow-xl ring-1 ring-white/10 hover:ring-white/25'
-                          }`}>
+                          {/* Clean Unobstructed Poster (4:5 balanced proportion) */}
+                          <div
+                            style={{ WebkitMaskImage: '-webkit-radial-gradient(white, black)' }}
+                            className="relative aspect-[4/5] w-full overflow-hidden rounded-t-xl isolate transform-gpu bg-white/5"
+                          >
                             {part.posterPath ? (
                               <img
                                 src={part.posterPath}
                                 alt={part.title}
                                 loading="lazy"
                                 decoding="async"
-                                className={`h-full w-full object-cover transition-transform duration-500 ${
+                                className={`h-full w-full object-cover object-top transition-transform duration-500 ${
                                   isCurrent ? 'scale-100' : 'group-hover:scale-105'
                                 }`}
                               />
                             ) : (
                               <div className="flex h-full w-full items-center justify-center text-white/20">
-                                <Film size={26} />
-                              </div>
-                            )}
-
-                            {/* Clean, frosted micro-badge top-left */}
-                            <div className="absolute top-2 left-2 z-10">
-                              {partType === 'current' ? (
-                                <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-primary text-white shadow">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                                  Now
-                                </span>
-                              ) : partType === 'prequel' ? (
-                                <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold uppercase tracking-wider bg-black/65 text-purple-300 backdrop-blur-md border border-purple-500/30 shadow-sm">
-                                  Prequel
-                                </span>
-                              ) : partType === 'sequel' ? (
-                                <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold uppercase tracking-wider bg-black/65 text-emerald-300 backdrop-blur-md border border-emerald-500/30 shadow-sm">
-                                  Sequel
-                                </span>
-                              ) : (
-                                <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold uppercase tracking-wider bg-black/65 text-amber-300 backdrop-blur-md border border-amber-500/30 shadow-sm">
-                                  Upcoming
-                                </span>
-                              )}
-                            </div>
-
-                            {/* Order Index Badge top-right */}
-                            <div className="absolute top-2 right-2 z-10">
-                              <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold tabular-nums bg-black/60 text-white/70 backdrop-blur-md border border-white/10">
-                                #{idx + 1}
-                              </span>
-                            </div>
-
-                            {/* Downloaded badge bottom-left */}
-                            {localMatch && (
-                              <div className="absolute bottom-2 left-2 z-10">
-                                <span className="flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[8px] font-bold uppercase tracking-wider bg-emerald-500 text-white shadow">
-                                  <HardDrive size={9} />
-                                  Saved
-                                </span>
+                                <Film size={24} />
                               </div>
                             )}
                           </div>
 
-                          {/* Title & Metadata below poster */}
-                          <div className="mt-2 space-y-0.5">
-                            <h4 className={`text-xs font-semibold line-clamp-1 leading-snug transition-colors ${
-                              isCurrent ? 'text-primary' : 'text-white/90 group-hover:text-primary'
-                            }`}>
-                              {part.title}
-                            </h4>
-                            <div className="flex items-center justify-between text-[11px] font-medium text-white/40">
-                              <span>{part.releaseYear || 'TBA'}</span>
-                              {part.voteAverage ? (
-                                <span className="flex items-center gap-1 text-amber-400">
-                                  <Star size={10} fill="currentColor" />
-                                  <span className="tabular-nums font-bold text-[10px]">{part.voteAverage}</span>
+                          {/* Frosted Bottom Dock */}
+                          <div className={`relative flex-1 flex flex-col justify-between px-3 py-2.5 border-t backdrop-blur-xl ${
+                            isCurrent
+                              ? 'bg-[#111824]/95 border-primary/25'
+                              : 'bg-[#161a23]/95 border-white/[0.08]'
+                          }`}>
+                            <div>
+                              <div className={`text-[10px] font-semibold tracking-wide ${
+                                isCurrent ? 'text-primary' : 'text-white/50'
+                              }`}>
+                                Part {idx + 1}{isCurrent ? ' · Now' : ''}
+                              </div>
+                              <h4 className="mt-0.5 text-xs font-bold text-white line-clamp-1 leading-snug">
+                                {part.title}
+                              </h4>
+                            </div>
+
+                            <div className="mt-1 flex items-center justify-between text-[10px] font-medium text-white/55">
+                              <div className="flex items-center gap-1 tabular-nums">
+                                <span>{part.releaseYear || 'TBA'}</span>
+                                {part.voteAverage ? (
+                                  <>
+                                    <span className="text-white/30">·</span>
+                                    <span className="inline-flex items-center gap-0.5 text-white/80 font-semibold">
+                                      <Star size={9} className="text-amber-400" fill="currentColor" />
+                                      <span>{part.voteAverage}</span>
+                                    </span>
+                                  </>
+                                ) : null}
+                              </div>
+
+                              {localMatch && (
+                                <span
+                                  title="Saved in library"
+                                  className="inline-flex items-center text-emerald-400"
+                                >
+                                  <HardDrive size={9} />
                                 </span>
-                              ) : null}
+                              )}
                             </div>
                           </div>
                         </div>
@@ -3778,14 +5104,14 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                     : collapsedPillWidth ? `${collapsedPillWidth}px` : 'max-content'
                 }}
                 className={`cinema-series-card relative ${isEpisodesExpanded ? 'w-full' : 'w-fit'} rounded-2xl border overflow-hidden ${
-                isLight
-                  ? 'border-slate-200/90 bg-white/95 shadow-[0_2px_12px_rgba(0,0,0,0.04)] hover:shadow-md hover:border-slate-300'
+                isDrawerLight
+                  ? 'is-episodes-light border-slate-200 bg-white shadow-[0_6px_24px_rgba(15,23,42,0.08)] hover:border-slate-300'
                   : 'border-white/10 bg-[#0c1017]/90 backdrop-blur-xl shadow-[0_8px_30px_rgba(0,0,0,0.4)] hover:border-white/20'
               }`}>
                 {/* Just dropped notification banner */}
                 {newDrop && (
                   <div ref={newDropRef} className={`border-b px-3.5 py-1.5 flex flex-wrap items-center gap-2.5 ${
-                    isLight ? 'border-sky-200/80 bg-sky-50/80 text-sky-900' : 'border-sky-400/20 bg-sky-500/10 backdrop-blur-md text-white'
+                    isDrawerLight ? 'border-sky-200/80 bg-sky-50/80 text-sky-900' : 'border-sky-400/20 bg-sky-500/10 backdrop-blur-md text-white'
                   }`}>
                     <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-sky-500/20 text-sky-400">
                       <BellRing size={11} />
@@ -3817,7 +5143,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                   className={`group w-full px-3 py-1.5 sm:px-3.5 sm:py-2 flex items-center ${
                     isEpisodesExpanded ? 'justify-between' : 'justify-start gap-2.5 sm:gap-3'
                   } text-left transition-colors duration-200 select-none cursor-pointer whitespace-nowrap ${
-                    isLight
+                    isDrawerLight
                       ? 'hover:bg-slate-50/90 active:bg-slate-100/80'
                       : 'hover:bg-white/[0.04] active:bg-white/[0.08]'
                   }`}
@@ -3825,18 +5151,18 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                   {/* Left: Glanceable Compact Overview */}
                   <div ref={pillLeftContentRef} className="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0">
                     <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg transition-transform duration-200 group-hover:scale-105 ${
-                      isLight ? 'bg-primary/10 text-primary' : 'bg-primary/15 text-primary'
+                      isDrawerLight ? 'bg-primary/10 text-primary' : 'bg-primary/15 text-primary'
                     }`}>
                       <Clapperboard size={12} />
                     </span>
 
                     <div className="flex items-baseline gap-1.5 flex-wrap">
                       <h4 className={`text-xs sm:text-[13px] font-bold tracking-tight transition-colors duration-200 ${
-                        isLight ? 'text-slate-900 group-hover:text-primary' : 'text-white group-hover:text-primary'
+                        isDrawerLight ? 'text-slate-900 group-hover:text-primary' : 'text-white group-hover:text-primary'
                       }`}>
                         {seasons.length > 1 ? `Season ${activeSeasonNumber}` : 'Season 1'}
                       </h4>
-                      <span className={`text-[10.5px] font-semibold ${isLight ? 'text-slate-400' : 'text-white/40'}`}>
+                      <span className={`text-[10.5px] font-semibold ${isDrawerLight ? 'text-slate-400' : 'text-white/40'}`}>
                         ({currentSeasonEpisodes.length} eps)
                       </span>
                     </div>
@@ -3844,7 +5170,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                     {/* Micro release pills */}
                     <div className="flex items-center gap-1.5 text-[9.5px] font-semibold">
                       <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full ${
-                        isLight
+                        isDrawerLight
                           ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
                           : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
                       }`}>
@@ -3854,7 +5180,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
 
                       {upcomingEpisodesCount > 0 && (
                         <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full ${
-                          isLight
+                          isDrawerLight
                             ? 'bg-amber-50 text-amber-700 border border-amber-200/70'
                             : 'bg-amber-400/10 text-amber-300 border border-amber-400/20'
                         }`}>
@@ -3865,7 +5191,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
 
                       {libraryEpisodesCount > 0 && (
                         <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full ${
-                          isLight
+                          isDrawerLight
                             ? 'bg-sky-50 text-sky-700 border border-sky-200/70'
                             : 'bg-sky-500/10 text-sky-400 border border-sky-500/20'
                         }`}>
@@ -3882,7 +5208,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                     className={`flex items-center gap-1.5 shrink-0 ${
                       isEpisodesExpanded
                         ? 'pl-1'
-                        : isLight
+                        : isDrawerLight
                           ? 'pl-2 border-l border-slate-200/90 ml-0.5'
                           : 'pl-2 border-l border-white/10 ml-0.5'
                     }`}
@@ -3890,7 +5216,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                     <span className={`text-[10.5px] font-semibold transition-colors duration-200 ${
                       isEpisodesExpanded
                         ? 'text-primary'
-                        : isLight ? 'text-slate-500 group-hover:text-slate-800' : 'text-white/50 group-hover:text-white'
+                        : isDrawerLight ? 'text-slate-500 group-hover:text-slate-800' : 'text-white/50 group-hover:text-white'
                     }`}>
                       {isEpisodesExpanded ? 'Close' : 'Episodes'}
                     </span>
@@ -3899,7 +5225,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                       className={`transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
                         isEpisodesExpanded
                           ? 'rotate-180 text-primary'
-                          : isLight
+                          : isDrawerLight
                             ? 'text-slate-400 group-hover:text-slate-700'
                             : 'text-white/40 group-hover:text-white'
                       }`}
@@ -3911,12 +5237,12 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                 <div className={`cinema-accordion-wrapper ${isEpisodesExpanded ? 'is-expanded' : ''}`}>
                   <div className="cinema-accordion-inner">
                     <div className={`cinema-accordion-content border-t ${
-                      isLight ? 'border-slate-200/80 bg-slate-50/60' : 'border-white/[0.08] bg-black/35'
+                      isDrawerLight ? 'border-slate-200/80 bg-slate-50/75' : 'border-white/[0.08] bg-black/35'
                     } p-3 sm:p-4 space-y-3 w-full min-w-[min(100%,38rem)]`}>
                       {/* Season Segmented Switcher (if multi-season) */}
                       {seasons.length > 1 && (
                         <div className={`flex items-center gap-1 overflow-x-auto p-1 rounded-xl border scrollbar-none ${
-                          isLight ? 'bg-slate-200/50 border-slate-200' : 'bg-black/50 border-white/10'
+                          isDrawerLight ? 'bg-slate-200/60 border-slate-200' : 'bg-black/50 border-white/10'
                         }`}>
                           {seasons.map(s => {
                             const isSel = (selectedSeason || seasons[0] || 1) === s
@@ -3928,7 +5254,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                 className={`h-6 sm:h-6.5 px-2.5 sm:px-3 rounded-lg text-[10.5px] font-bold transition-all duration-200 ease-out whitespace-nowrap ${
                                   isSel
                                     ? 'bg-primary text-white shadow-sm shadow-primary/25'
-                                    : isLight
+                                    : isDrawerLight
                                       ? 'text-slate-600 hover:text-slate-900 hover:bg-white/80'
                                       : 'text-white/60 hover:text-white hover:bg-white/5'
                                 }`}
@@ -3945,12 +5271,12 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                         {loading || catalogLoading ? (
                           <div className="col-span-full py-10 text-center">
                             <div className="inline-block w-5 h-5 border-2 border-primary/30 border-t-primary rounded-full animate-spin mb-2" />
-                            <div className={`font-bold uppercase tracking-widest text-[9px] ${isLight ? 'text-slate-400' : 'text-white/40'}`}>
+                            <div className={`font-bold uppercase tracking-widest text-[9px] ${isDrawerLight ? 'text-slate-400' : 'text-white/40'}`}>
                               Fetching episodes...
                             </div>
                           </div>
                         ) : currentSeasonEpisodes.length === 0 ? (
-                          <div className={`col-span-full py-8 text-center ${isLight ? 'text-slate-400' : 'text-white/40'}`}>
+                          <div className={`col-span-full py-8 text-center ${isDrawerLight ? 'text-slate-400' : 'text-white/40'}`}>
                             <Film size={20} className="mx-auto mb-1.5 opacity-40" />
                             <p className="text-[11px] font-semibold">No episodes found for this season</p>
                           </div>
@@ -3994,15 +5320,15 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                 disabled={isUpcoming}
                                 className={`group relative flex items-center gap-3 p-2.5 rounded-xl border text-left transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] overflow-hidden ${
                                   isCurrentEpisode
-                                    ? isLight
+                                    ? isDrawerLight
                                       ? 'bg-red-500/[0.06] border-primary/50 ring-1 ring-primary/20 shadow-[0_2px_10px_rgba(229,9,20,0.08)]'
                                       : 'bg-primary/10 border-primary/50 ring-1 ring-primary/30 shadow-[0_4px_20px_rgba(229,9,20,0.18)]'
                                     : isUpcoming
-                                      ? isLight
-                                        ? 'cursor-default bg-slate-100/50 border-slate-200/50 opacity-55'
+                                      ? isDrawerLight
+                                        ? 'cursor-default bg-slate-100/70 border-slate-200/70 opacity-60'
                                         : 'cursor-default bg-black/25 border-white/5 opacity-55'
-                                      : isLight
-                                        ? 'bg-white hover:bg-white border-slate-200/80 hover:border-slate-300 shadow-[0_1px_3px_rgba(0,0,0,0.04)] hover:shadow-md hover:-translate-y-0.5 active:scale-[0.99]'
+                                      : isDrawerLight
+                                        ? 'bg-white hover:bg-white border-slate-200/90 hover:border-slate-300 shadow-[0_1px_3px_rgba(0,0,0,0.04)] hover:shadow-md hover:-translate-y-0.5 active:scale-[0.99]'
                                         : 'bg-black/40 hover:bg-black/60 border-white/10 hover:border-white/25 shadow-sm hover:shadow-lg hover:-translate-y-0.5 active:scale-[0.99]'
                                 }`}
                               >
@@ -4016,7 +5342,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
 
                                 {/* Compact 16:9 Thumbnail */}
                                 <div className={`relative aspect-video w-24 sm:w-28 shrink-0 rounded-lg overflow-hidden shadow-sm ring-1 z-10 ${
-                                  isLight ? 'bg-slate-100 ring-slate-200/70' : 'bg-black/70 ring-white/10'
+                                  isDrawerLight ? 'bg-slate-100 ring-slate-200/70' : 'bg-black/70 ring-white/10'
                                 }`}>
                                   {ep.stillPath ? (
                                     <img
@@ -4027,7 +5353,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                     />
                                   ) : (
                                     <div className={`h-full w-full flex items-center justify-center text-[10px] font-bold ${
-                                      isLight ? 'text-slate-400 bg-slate-100' : 'text-white/30 bg-white/[0.03]'
+                                      isDrawerLight ? 'text-slate-400 bg-slate-100' : 'text-white/30 bg-white/[0.03]'
                                     }`}>
                                       {String(ep.episode).padStart(2, '0')}
                                     </div>
@@ -4060,7 +5386,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                   <h4 className={`text-[11.5px] font-bold line-clamp-1 leading-snug transition-colors duration-200 ${
                                     isCurrentEpisode
                                       ? 'text-primary'
-                                      : isLight
+                                      : isDrawerLight
                                         ? 'text-slate-900 group-hover:text-primary'
                                         : 'text-white/95 group-hover:text-primary'
                                   }`}>
@@ -4068,15 +5394,15 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                   </h4>
 
                                   <div className={`flex items-center gap-1.5 text-[10px] font-medium leading-none ${
-                                    isLight ? 'text-slate-500' : 'text-white/50'
+                                    isDrawerLight ? 'text-slate-500' : 'text-white/50'
                                   }`}>
-                                    <span className={`font-semibold ${isLight ? 'text-slate-700' : 'text-white/70'}`}>
+                                    <span className={`font-semibold ${isDrawerLight ? 'text-slate-700' : 'text-white/70'}`}>
                                       S{ep.season} · E{ep.episode}
                                     </span>
                                     {formattedDate && <span>• {formattedDate}</span>}
                                     {ep.versionCount > 1 && (
                                       <span className={`text-[8px] px-1 py-0.2 rounded font-semibold ${
-                                        isLight ? 'bg-slate-100 text-slate-600' : 'bg-white/10 text-white/70'
+                                        isDrawerLight ? 'bg-slate-100 text-slate-600' : 'bg-white/10 text-white/70'
                                       }`}>
                                         {ep.versionCount} versions
                                       </span>
@@ -4087,7 +5413,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                   <div className="pt-0.5">
                                     {isCurrentEpisode ? (
                                       <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[8.5px] font-bold tracking-wide ${
-                                        isLight
+                                        isDrawerLight
                                           ? 'bg-red-50 text-red-600 border border-red-200/80'
                                           : 'bg-primary/20 text-red-400 border border-primary/30'
                                       }`}>
@@ -4096,7 +5422,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                       </span>
                                     ) : ep.localVideo ? (
                                       <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[8.5px] font-bold tracking-wide ${
-                                        isLight
+                                        isDrawerLight
                                           ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
                                           : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25'
                                       }`}>
@@ -4105,7 +5431,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                       </span>
                                     ) : isDownloading ? (
                                       <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[8.5px] font-bold tracking-wide ${
-                                        isLight
+                                        isDrawerLight
                                           ? 'bg-sky-50 text-sky-700 border border-sky-200/70'
                                           : 'bg-sky-500/15 text-sky-400 border border-sky-500/25'
                                       }`}>
@@ -4114,7 +5440,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                       </span>
                                     ) : (onlineState?.completed || (ep.localVideo as any)?.completed) ? (
                                       <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[8.5px] font-bold tracking-wide ${
-                                        isLight
+                                        isDrawerLight
                                           ? 'bg-slate-100 text-slate-700 border border-slate-200'
                                           : 'bg-emerald-500/10 text-emerald-400/90 border border-emerald-500/20'
                                       }`}>
@@ -4123,7 +5449,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                       </span>
                                     ) : (onlineState && onlineState.position >= 10) ? (
                                       <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[8.5px] font-bold tracking-wide ${
-                                        isLight
+                                        isDrawerLight
                                           ? 'bg-sky-50 text-sky-700 border border-sky-200/70'
                                           : 'bg-sky-500/15 text-sky-400 border border-sky-500/25'
                                       }`}>
@@ -4132,7 +5458,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                       </span>
                                     ) : isMissing ? (
                                       <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[8.5px] font-medium tracking-wide transition-colors duration-200 ${
-                                        isLight
+                                        isDrawerLight
                                           ? 'bg-slate-100/80 text-slate-600 border border-slate-200/80 group-hover:text-primary group-hover:border-primary/30'
                                           : 'bg-white/5 text-white/60 border border-white/10 group-hover:text-primary group-hover:border-primary/40'
                                       }`}>
@@ -4141,7 +5467,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                       </span>
                                     ) : (
                                       <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[8.5px] font-medium tracking-wide ${
-                                        isLight
+                                        isDrawerLight
                                           ? 'bg-slate-100/60 text-slate-400 border border-slate-200/50'
                                           : 'bg-white/5 text-white/40 border border-white/5'
                                       }`}>
@@ -4159,9 +5485,9 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                   {ep.localVideo ? (
                                     <Play size={13} className="text-primary" fill="currentColor" />
                                   ) : isMissing || isDownloading ? (
-                                    <Download size={13} className={isLight ? 'text-slate-400 group-hover:text-primary' : 'text-white/60 group-hover:text-primary'} />
+                                    <Download size={13} className={isDrawerLight ? 'text-slate-400 group-hover:text-primary' : 'text-white/60 group-hover:text-primary'} />
                                   ) : (
-                                    <Calendar size={13} className={isLight ? 'text-slate-300' : 'text-white/30'} />
+                                    <Calendar size={13} className={isDrawerLight ? 'text-slate-300' : 'text-white/30'} />
                                   )}
                                 </div>
                               </button>
@@ -4186,10 +5512,20 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
             className="fixed inset-0 z-[1000] bg-black/70 backdrop-blur-sm animate-in fade-in duration-150"
             onClick={handleCloseDownloadOptions}
           />
-          <aside className="fixed inset-y-0 right-0 z-[1010] flex w-full max-w-[580px] flex-col border-l border-white/10 bg-[#0C1017] shadow-[-32px_0_80px_rgba(0,0,0,0.65)] animate-in slide-in-from-right duration-300 detail-source-drawer keep-dark dark">
-            <div className="relative border-b border-white/10 bg-[#0C1017] detail-source-header">
+          <aside
+            className={`fixed inset-y-0 right-0 z-[1010] flex w-full max-w-[580px] flex-col border-l animate-in slide-in-from-right duration-300 detail-source-drawer ${
+              isDrawerLight
+                ? 'is-drawer-light border-slate-200 bg-white shadow-[-24px_0_60px_rgba(15,23,42,0.12)]'
+                : 'keep-dark dark border-white/10 bg-[#0C1017] shadow-[-32px_0_80px_rgba(0,0,0,0.65)]'
+            }`}
+          >
+            <div
+              className={`relative border-b detail-source-header ${
+                isDrawerLight ? 'border-slate-200 bg-white' : 'border-white/10 bg-[#0C1017]'
+              }`}
+            >
               {/* scan progress */}
-              <div className="absolute inset-x-0 top-0 h-[2px] bg-white/5">
+              <div className={`absolute inset-x-0 top-0 h-[2px] ${isDrawerLight ? 'bg-slate-100' : 'bg-white/5'}`}>
                 {searching && sourceSearchStatus.total > 0 ? (
                   <div
                     className="h-full bg-primary transition-all duration-300"
@@ -4206,47 +5542,69 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                     alt=""
                     loading="lazy"
                     decoding="async"
-                    className="h-[68px] w-[48px] shrink-0 rounded-lg object-cover ring-1 ring-white/15"
+                    className={`h-[68px] w-[48px] shrink-0 rounded-lg object-cover ring-1 ${
+                      isDrawerLight ? 'ring-slate-200' : 'ring-white/15'
+                    }`}
                   />
                 ) : (
-                  <div className="flex h-[68px] w-[48px] shrink-0 items-center justify-center rounded-lg bg-white/5 ring-1 ring-white/10">
-                    <Film size={18} className="text-white/30" />
+                  <div className={`flex h-[68px] w-[48px] shrink-0 items-center justify-center rounded-lg ring-1 ${
+                    isDrawerLight ? 'bg-slate-100 ring-slate-200' : 'bg-white/5 ring-white/10'
+                  }`}>
+                    <Film size={18} className={isDrawerLight ? 'text-slate-400' : 'text-white/30'} />
                   </div>
                 )}
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.2em] text-white/40">
+                  <div className={`flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.2em] ${
+                    isDrawerLight ? 'text-slate-500' : 'text-white/40'
+                  }`}>
                     <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-primary/15 text-primary">
                       <Download size={12} />
                     </span>
                     {sourceActionLabel}
                     {sourceSearchStatus.cached && (
-                      <span className="rounded-full bg-white/5 px-2 py-0.5 text-[9px] font-bold tracking-widest text-white/40">
+                      <span className={`rounded-full px-2 py-0.5 text-[9px] font-bold tracking-widest ${
+                        isDrawerLight ? 'bg-slate-100 text-slate-500' : 'bg-white/5 text-white/40'
+                      }`}>
                         Cached
                       </span>
                     )}
                   </div>
-                  <h3 className="mt-1.5 truncate text-[17px] font-extrabold tracking-tight text-white">
+                  <h3 className={`mt-1.5 truncate text-[17px] font-extrabold tracking-tight ${
+                    isDrawerLight ? 'text-slate-900' : 'text-white'
+                  }`}>
                     {video.type === 'series' && video.series_name ? video.series_name : video.title}
                   </h3>
-                  <p className="mt-1 text-[11px] font-medium text-white/40">
+                  <p className={`mt-1 text-[11px] font-medium ${isDrawerLight ? 'text-slate-500' : 'text-white/40'}`}>
                     {video.release_year ? `${video.release_year} · ` : ''}{filteredSources.length} of {sources.length} sources
                     {searching && sourceSearchStatus.total > 0
                       ? ` · scanning ${sourceSearchStatus.completed}/${sourceSearchStatus.total}`
                       : searching ? ' · scanning…' : ''}
                   </p>
                   <div className="mt-2.5 flex items-center gap-2 text-[11px]">
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 font-semibold text-emerald-300 ring-1 ring-emerald-500/20">
+                    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-semibold ring-1 ${
+                      isDrawerLight
+                        ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                        : 'bg-emerald-500/10 text-emerald-300 ring-emerald-500/20'
+                    }`}>
                       <Play size={11} fill="currentColor" />
                       Stream — instant
                     </span>
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-white/5 px-2.5 py-1 font-semibold text-white/60 ring-1 ring-white/10">
+                    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-semibold ring-1 ${
+                      isDrawerLight
+                        ? 'bg-slate-100 text-slate-700 ring-slate-200'
+                        : 'bg-white/5 text-white/60 ring-white/10'
+                    }`}>
                       <Download size={11} />
                       Save — download
                     </span>
                     {(() => {
                       const hindiCount = sources.filter(s => s.isHindi).length
                       return hindiCount > 0 ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[#FF9933]/10 px-2.5 py-1 font-bold text-[#FFB76B] ring-1 ring-[#FF9933]/25">
+                        <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-bold ring-1 ${
+                          isDrawerLight
+                            ? 'bg-orange-50 text-orange-700 ring-orange-200'
+                            : 'bg-[#FF9933]/10 text-[#FFB76B] ring-[#FF9933]/25'
+                        }`}>
                           {hindiCount} Hindi
                         </span>
                       ) : null
@@ -4255,45 +5613,72 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                 </div>
                 <button
                   onClick={handleCloseDownloadOptions}
-                  className="shrink-0 rounded-full bg-white/5 p-2.5 text-white/60 ring-1 ring-white/10 transition-colors hover:bg-white/10 hover:text-white"
+                  className={`shrink-0 rounded-full p-2.5 ring-1 transition-colors ${
+                    isDrawerLight
+                      ? 'bg-slate-100 text-slate-500 ring-slate-200 hover:bg-slate-200 hover:text-slate-900'
+                      : 'bg-white/5 text-white/60 ring-white/10 hover:bg-white/10 hover:text-white'
+                  }`}
                   title="Close sources"
                 >
                   <X size={16} />
                 </button>
               </div>
 
-              <div className="border-t border-white/[0.07] px-4 py-2" style={{ backgroundColor: '#0b101b' }} ref={sourceFilterMenuRef}>
+              <div
+                className={`border-t px-4 py-2 ${isDrawerLight ? 'border-slate-200' : 'border-white/[0.07]'}`}
+                style={{ backgroundColor: isDrawerLight ? '#f8fafc' : '#0b101b' }}
+                ref={sourceFilterMenuRef}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {(() => {
-                      const triggerStyle = (isOpen: boolean, isFiltered: boolean): React.CSSProperties => ({
-                        backgroundColor: isOpen
-                          ? 'rgba(255, 255, 255, 0.16)'
-                          : isFiltered
-                            ? 'rgba(255, 255, 255, 0.11)'
-                            : 'rgba(255, 255, 255, 0.055)',
-                        borderColor: isOpen
-                          ? 'rgba(255, 255, 255, 0.38)'
-                          : isFiltered
-                            ? 'rgba(255, 255, 255, 0.24)'
-                            : 'rgba(255, 255, 255, 0.1)',
-                        color: isOpen || isFiltered ? '#ffffff' : 'rgba(255, 255, 255, 0.8)',
-                      })
+                      const triggerStyle = (isOpen: boolean, isFiltered: boolean): React.CSSProperties =>
+                        isDrawerLight
+                          ? {
+                              backgroundColor: isOpen ? '#e2e8f0' : isFiltered ? '#f1f5f9' : '#ffffff',
+                              borderColor: isOpen ? '#94a3b8' : isFiltered ? '#cbd5e1' : '#e2e8f0',
+                              color: '#0f172a',
+                            }
+                          : {
+                              backgroundColor: isOpen
+                                ? 'rgba(255, 255, 255, 0.16)'
+                                : isFiltered
+                                  ? 'rgba(255, 255, 255, 0.11)'
+                                  : 'rgba(255, 255, 255, 0.055)',
+                              borderColor: isOpen
+                                ? 'rgba(255, 255, 255, 0.38)'
+                                : isFiltered
+                                  ? 'rgba(255, 255, 255, 0.24)'
+                                  : 'rgba(255, 255, 255, 0.1)',
+                              color: isOpen || isFiltered ? '#ffffff' : 'rgba(255, 255, 255, 0.8)',
+                            }
 
-                      const menuStyle: React.CSSProperties = {
-                        backgroundColor: '#111824',
-                        borderColor: 'rgba(255, 255, 255, 0.14)',
-                        color: '#ffffff',
-                      }
+                      const menuStyle: React.CSSProperties = isDrawerLight
+                        ? {
+                            backgroundColor: '#ffffff',
+                            borderColor: '#e2e8f0',
+                            color: '#0f172a',
+                          }
+                        : {
+                            backgroundColor: '#111824',
+                            borderColor: 'rgba(255, 255, 255, 0.14)',
+                            color: '#ffffff',
+                          }
 
-                      const optionStyle = (isSelected: boolean, isEmpty = false): React.CSSProperties => ({
-                        backgroundColor: isSelected ? 'rgba(255, 255, 255, 0.12)' : 'transparent',
-                        color: isSelected
-                          ? '#ffffff'
-                          : isEmpty
-                            ? 'rgba(255, 255, 255, 0.3)'
-                            : 'rgba(255, 255, 255, 0.78)',
-                      })
+                      const optionStyle = (isSelected: boolean, isEmpty = false): React.CSSProperties =>
+                        isDrawerLight
+                          ? {
+                              backgroundColor: isSelected ? '#f1f5f9' : 'transparent',
+                              color: isSelected ? '#0f172a' : isEmpty ? '#94a3b8' : '#334155',
+                            }
+                          : {
+                              backgroundColor: isSelected ? 'rgba(255, 255, 255, 0.12)' : 'transparent',
+                              color: isSelected
+                                ? '#ffffff'
+                                : isEmpty
+                                  ? 'rgba(255, 255, 255, 0.3)'
+                                  : 'rgba(255, 255, 255, 0.78)',
+                            }
 
                       const qualityLabel =
                         sourceQualityFilters.length === 0
@@ -4332,11 +5717,11 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                               style={triggerStyle(isOpen, isFiltered)}
                               className="flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors hover:brightness-125"
                             >
-                              <span style={{ color: 'rgba(255, 255, 255, 0.48)' }}>{prefix}:</span>
+                              <span style={{ color: isDrawerLight ? '#64748b' : 'rgba(255, 255, 255, 0.48)' }}>{prefix}:</span>
                               <span>{displayValue}</span>
                               <ChevronDown
                                 size={12}
-                                style={{ color: 'rgba(255, 255, 255, 0.55)' }}
+                                style={{ color: isDrawerLight ? '#64748b' : 'rgba(255, 255, 255, 0.55)' }}
                                 className={`transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}`}
                               />
                             </button>
@@ -4344,7 +5729,9 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                             {isOpen && (
                               <div
                                 style={menuStyle}
-                                className="absolute left-0 top-full z-30 mt-1.5 max-h-64 w-44 overflow-y-auto rounded-xl border p-1 shadow-[0_16px_48px_rgba(0,0,0,0.75)]"
+                                className={`absolute left-0 top-full z-30 mt-1.5 max-h-64 w-44 overflow-y-auto rounded-xl border p-1 ${
+                                  isDrawerLight ? 'shadow-xl' : 'shadow-[0_16px_48px_rgba(0,0,0,0.75)]'
+                                }`}
                               >
                                 {options.map((option) => {
                                   const isActive = selectedValue === option.value
@@ -4357,13 +5744,15 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                         setOpenSourceFilterDropdown(null)
                                       }}
                                       style={optionStyle(isActive, option.count === 0 && sources.length > 0)}
-                                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors hover:bg-white/[0.07]"
+                                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                                        isDrawerLight ? 'hover:bg-slate-100' : 'hover:bg-white/[0.07]'
+                                      }`}
                                     >
                                       <span className="flex items-center gap-1.5">
                                         <Check size={11} strokeWidth={3} style={{ opacity: isActive ? 1 : 0 }} />
                                         {option.label}
                                       </span>
-                                      <span style={{ color: 'rgba(255, 255, 255, 0.4)' }} className="text-[10px]">
+                                      <span style={{ color: isDrawerLight ? '#64748b' : 'rgba(255, 255, 255, 0.4)' }} className="text-[10px]">
                                         {option.count}
                                       </span>
                                     </button>
@@ -4413,11 +5802,11 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                               style={triggerStyle(openSourceFilterDropdown === 'quality', sourceQualityFilters.length > 0)}
                               className="flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors hover:brightness-125"
                             >
-                              <span style={{ color: 'rgba(255, 255, 255, 0.48)' }}>Quality:</span>
+                              <span style={{ color: isDrawerLight ? '#64748b' : 'rgba(255, 255, 255, 0.48)' }}>Quality:</span>
                               <span>{qualityLabel}</span>
                               <ChevronDown
                                 size={12}
-                                style={{ color: 'rgba(255, 255, 255, 0.55)' }}
+                                style={{ color: isDrawerLight ? '#64748b' : 'rgba(255, 255, 255, 0.55)' }}
                                 className={`transition-transform duration-150 ${openSourceFilterDropdown === 'quality' ? 'rotate-180' : ''}`}
                               />
                             </button>
@@ -4425,23 +5814,27 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                             {openSourceFilterDropdown === 'quality' && (
                               <div
                                 style={menuStyle}
-                                className="absolute left-0 top-full z-30 mt-1.5 w-44 rounded-xl border p-1 shadow-[0_16px_48px_rgba(0,0,0,0.75)]"
+                                className={`absolute left-0 top-full z-30 mt-1.5 w-44 rounded-xl border p-1 ${
+                                  isDrawerLight ? 'shadow-xl' : 'shadow-[0_16px_48px_rgba(0,0,0,0.75)]'
+                                }`}
                               >
                                 <button
                                   type="button"
                                   onClick={() => setSourceQualityFilters([])}
                                   style={optionStyle(sourceQualityFilters.length === 0)}
-                                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors hover:bg-white/[0.07]"
+                                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                                    isDrawerLight ? 'hover:bg-slate-100' : 'hover:bg-white/[0.07]'
+                                  }`}
                                 >
                                   <span className="flex items-center gap-1.5">
                                     <Check size={11} strokeWidth={3} style={{ opacity: sourceQualityFilters.length === 0 ? 1 : 0 }} />
                                     All Qualities
                                   </span>
-                                  <span style={{ color: 'rgba(255, 255, 255, 0.4)' }} className="text-[10px]">
+                                  <span style={{ color: isDrawerLight ? '#64748b' : 'rgba(255, 255, 255, 0.4)' }} className="text-[10px]">
                                     {sources.length}
                                   </span>
                                 </button>
-                                <div className="my-1 border-t" style={{ borderColor: 'rgba(255, 255, 255, 0.08)' }} />
+                                <div className="my-1 border-t" style={{ borderColor: isDrawerLight ? '#e2e8f0' : 'rgba(255, 255, 255, 0.08)' }} />
                                 {(['2160p', '1080p', '720p', '480p'] as const).map((quality) => {
                                   const isSelected = sourceQualityFilters.includes(quality)
                                   const count = sourceQualityCounts[quality]
@@ -4452,14 +5845,20 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                       type="button"
                                       onClick={() => toggleQualityFilter(quality)}
                                       style={optionStyle(isSelected, count === 0 && sources.length > 0)}
-                                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors hover:bg-white/[0.07]"
+                                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                                        isDrawerLight ? 'hover:bg-slate-100' : 'hover:bg-white/[0.07]'
+                                      }`}
                                     >
                                       <span className="flex items-center gap-1.5">
                                         <span
                                           style={{
-                                            borderColor: isSelected ? '#ffffff' : 'rgba(255, 255, 255, 0.28)',
-                                            backgroundColor: isSelected ? '#ffffff' : 'transparent',
-                                            color: '#0b101b',
+                                            borderColor: isSelected
+                                              ? isDrawerLight ? '#0f172a' : '#ffffff'
+                                              : isDrawerLight ? '#cbd5e1' : 'rgba(255, 255, 255, 0.28)',
+                                            backgroundColor: isSelected
+                                              ? isDrawerLight ? '#0f172a' : '#ffffff'
+                                              : 'transparent',
+                                            color: isDrawerLight ? '#ffffff' : '#0b101b',
                                           }}
                                           className="flex h-3.5 w-3.5 items-center justify-center rounded border"
                                         >
@@ -4467,7 +5866,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                         </span>
                                         {label}
                                       </span>
-                                      <span style={{ color: 'rgba(255, 255, 255, 0.4)' }} className="text-[10px]">
+                                      <span style={{ color: isDrawerLight ? '#64748b' : 'rgba(255, 255, 255, 0.4)' }} className="text-[10px]">
                                         {count}
                                       </span>
                                     </button>
@@ -4538,8 +5937,10 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                       <button
                         type="button"
                         onClick={clearSourceFilters}
-                        style={{ color: 'rgba(255, 255, 255, 0.55)' }}
-                        className="flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-semibold transition-colors hover:bg-white/[0.06] hover:text-white"
+                        style={{ color: isDrawerLight ? '#64748b' : 'rgba(255, 255, 255, 0.55)' }}
+                        className={`flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-semibold transition-colors ${
+                          isDrawerLight ? 'hover:bg-slate-200/70 hover:text-slate-900' : 'hover:bg-white/[0.06] hover:text-white'
+                        }`}
                         title="Reset all filters"
                       >
                         <X size={12} />
@@ -4550,12 +5951,22 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                       type="button"
                       onClick={() => handleSearchSources(true)}
                       disabled={searching || !video.tmdb_id}
-                      style={{
-                        backgroundColor: 'rgba(255, 255, 255, 0.055)',
-                        borderColor: 'rgba(255, 255, 255, 0.1)',
-                        color: 'rgba(255, 255, 255, 0.78)',
-                      }}
-                      className="flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors hover:brightness-125 disabled:opacity-50"
+                      style={
+                        isDrawerLight
+                          ? {
+                              backgroundColor: '#ffffff',
+                              borderColor: '#e2e8f0',
+                              color: '#334155',
+                            }
+                          : {
+                              backgroundColor: 'rgba(255, 255, 255, 0.055)',
+                              borderColor: 'rgba(255, 255, 255, 0.1)',
+                              color: 'rgba(255, 255, 255, 0.78)',
+                            }
+                      }
+                      className={`flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                        isDrawerLight ? 'hover:bg-slate-100' : 'hover:brightness-125'
+                      }`}
                       title="Refresh sources"
                     >
                       {searching ? <Loader2 size={12} className="animate-spin" /> : <Search size={12} />}
@@ -4566,7 +5977,9 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto bg-[#080B10] px-4 py-4 scrollbar-thin detail-source-body">
+            <div className={`flex-1 overflow-y-auto px-4 py-4 scrollbar-thin detail-source-body ${
+              isDrawerLight ? 'bg-slate-50' : 'bg-[#080B10]'
+            }`}>
               {torrentStreamError && (
                 <div className="mb-3 flex items-start gap-2 rounded-xl border border-red-500/25 bg-red-500/10 px-3.5 py-2.5 text-[10px] font-bold leading-relaxed text-red-300">
                   <AlertTriangle size={14} className="mt-px shrink-0" />
@@ -4574,42 +5987,61 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                 </div>
               )}
               {localVersions.length > 0 && (
-                <div className="mb-4 overflow-hidden rounded-2xl bg-emerald-400/[0.05] ring-1 ring-emerald-400/15">
+                <div className={`mb-4 overflow-hidden rounded-2xl ring-1 ${
+                  isDrawerLight ? 'bg-emerald-50/70 ring-emerald-200' : 'bg-emerald-400/[0.05] ring-emerald-400/15'
+                }`}>
                   <div className="flex items-center gap-3 px-4 py-3">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-400/15 text-emerald-300 ring-1 ring-emerald-400/25">
+                    <span className={`flex h-8 w-8 items-center justify-center rounded-full ring-1 ${
+                      isDrawerLight ? 'bg-emerald-100 text-emerald-700 ring-emerald-200' : 'bg-emerald-400/15 text-emerald-300 ring-emerald-400/25'
+                    }`}>
                       <HardDrive size={15} />
                     </span>
                     <div className="flex-1">
-                      <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-emerald-200">On this device</p>
-                      <p className="text-[11px] font-medium text-white/45">
+                      <p className={`text-[11px] font-bold uppercase tracking-[0.14em] ${
+                        isDrawerLight ? 'text-emerald-800' : 'text-emerald-200'
+                      }`}>On this device</p>
+                      <p className={`text-[11px] font-medium ${isDrawerLight ? 'text-slate-600' : 'text-white/45'}`}>
                         {localVersions.length} {localVersions.length === 1 ? 'file' : 'files'} ready to play
                       </p>
                     </div>
                   </div>
                   <div className="space-y-2 px-3 pb-3">
                     {localVersions.map(version => (
-                      <div key={version.id} className="flex items-center gap-3 rounded-xl bg-black/30 px-3 py-2.5 ring-1 ring-white/[0.06]">
+                      <div key={version.id} className={`flex items-center gap-3 rounded-xl px-3 py-2.5 ring-1 ${
+                        isDrawerLight ? 'bg-white ring-slate-200' : 'bg-black/30 ring-white/[0.06]'
+                      }`}>
                         <button
                           onClick={() => onPlay(version)}
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-black transition-transform hover:scale-105"
+                          style={{ color: isDrawerLight ? '#ffffff' : '#000000' }}
+                          className={`detail-play-circle-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-transform hover:scale-105 ${
+                            isDrawerLight ? 'bg-emerald-500 hover:bg-emerald-600 shadow-sm' : 'bg-white'
+                          }`}
                           title="Play this version"
                         >
-                          <Play size={14} fill="currentColor" />
+                          <Play size={14} fill="currentColor" className="ml-0.5" />
                         </button>
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-[13px] font-semibold text-white">{getVersionLabel(version)}</p>
-                          <p className="truncate text-[10px] font-medium text-white/35" title={version.file_path}>
+                          <p className={`truncate text-[13px] font-semibold ${isDrawerLight ? 'text-slate-900' : 'text-white'}`}>{getVersionLabel(version)}</p>
+                          <p className={`truncate text-[10px] font-medium ${isDrawerLight ? 'text-slate-500' : 'text-white/35'}`} title={version.file_path}>
                             {version.file_path.split(/[\\/]/).pop()}
                           </p>
                         </div>
                         {version.is_preferred || (localVersions.length === 1 && version.id === localVersions[0].id) ? (
-                          <span className="shrink-0 rounded-full bg-emerald-400/15 px-2.5 py-1 text-[9px] font-bold uppercase tracking-widest text-emerald-200 ring-1 ring-emerald-400/25">
+                          <span className={`shrink-0 rounded-full px-2.5 py-1 text-[9px] font-bold uppercase tracking-widest ring-1 ${
+                            isDrawerLight
+                              ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                              : 'bg-emerald-400/15 text-emerald-200 ring-emerald-400/25'
+                          }`}>
                             Default
                           </span>
                         ) : (
                           <button
                             onClick={() => handleSetPreferredVersion(version)}
-                            className="shrink-0 rounded-full px-2.5 py-1 text-[9px] font-bold uppercase tracking-widest text-white/40 ring-1 ring-white/10 transition-colors hover:text-emerald-200 hover:ring-emerald-400/30"
+                            className={`shrink-0 rounded-full px-2.5 py-1 text-[9px] font-bold uppercase tracking-widest ring-1 transition-colors ${
+                              isDrawerLight
+                                ? 'text-slate-600 ring-slate-200 hover:text-emerald-700 hover:ring-emerald-300'
+                                : 'text-white/40 ring-white/10 hover:text-emerald-200 hover:ring-emerald-400/30'
+                            }`}
                           >
                             Set default
                           </button>
@@ -4622,30 +6054,38 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
 
               {(searching || !sourceSearchStatus.done) && filteredSources.length === 0 ? (
                 <div className="flex flex-col gap-3">
-                  <div className="flex items-center gap-3 rounded-2xl bg-white/[0.03] px-4 py-3.5 ring-1 ring-white/[0.07]">
-                    <div className="h-8 w-8 shrink-0 animate-spin rounded-full border-2 border-white/10 border-t-primary" />
+                  <div className={`flex items-center gap-3 rounded-2xl px-4 py-3.5 ring-1 ${
+                    isDrawerLight ? 'bg-white ring-slate-200' : 'bg-white/[0.03] ring-white/[0.07]'
+                  }`}>
+                    <div className={`h-8 w-8 shrink-0 animate-spin rounded-full border-2 border-t-primary ${
+                      isDrawerLight ? 'border-slate-200' : 'border-white/10'
+                    }`} />
                     <div className="min-w-0">
-                      <p className="text-[13px] font-semibold text-white">
+                      <p className={`text-[13px] font-semibold ${isDrawerLight ? 'text-slate-900' : 'text-white'}`}>
                         {sourceSearchStatus.total > 0
                           ? `Checking ${sourceSearchStatus.completed} of ${sourceSearchStatus.total} providers`
                           : 'Finding the best sources'}
                       </p>
-                      <p className="text-[11px] text-white/40">High-seed results appear first — you can start before it finishes.</p>
+                      <p className={`text-[11px] ${isDrawerLight ? 'text-slate-500' : 'text-white/40'}`}>
+                        High-seed results appear first — you can start before it finishes.
+                      </p>
                     </div>
                   </div>
                   {[0, 1, 2, 3].map(i => (
-                    <div key={i} className="animate-pulse rounded-xl bg-white/[0.03] px-3 py-2.5 ring-1 ring-white/[0.06]">
+                    <div key={i} className={`rounded-xl px-3 py-2.5 ring-1 ${
+                      isDrawerLight ? 'bg-white ring-slate-200' : 'bg-white/[0.03] ring-white/[0.06]'
+                    }`}>
                       <div className="flex items-center gap-2.5">
-                        <div className="h-11 w-[54px] shrink-0 rounded-lg bg-white/[0.06]" />
+                        <div className="h-11 w-[54px] shrink-0 rounded-lg skeleton" />
                         <div className="flex-1 space-y-1.5 py-0.5">
-                          <div className="h-3 w-11/12 rounded bg-white/[0.07]" />
+                          <div className="h-3 w-11/12 rounded skeleton" />
                           <div className="flex gap-1.5">
-                            <div className="h-4 w-12 rounded-full bg-white/[0.06]" />
-                            <div className="h-4 w-14 rounded-full bg-white/[0.06]" />
-                            <div className="h-4 w-10 rounded-full bg-white/[0.06]" />
+                            <div className="h-4 w-12 rounded-full skeleton" />
+                            <div className="h-4 w-14 rounded-full skeleton" />
+                            <div className="h-4 w-10 rounded-full skeleton" />
                           </div>
                         </div>
-                        <div className="h-8 w-[76px] shrink-0 rounded-lg bg-white/[0.06]" />
+                        <div className="h-8 w-[76px] shrink-0 rounded-lg skeleton" />
                       </div>
                     </div>
                   ))}
@@ -4666,16 +6106,26 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                     const isSharedSource = initialSharedSource?.magnet && src.magnet === initialSharedSource.magnet
                     const sharedSourceHasLiveStats = isSharedSource && ((Number(src.seeds) || 0) > 0 || (Number(src.peers) || 0) > 0)
                     const quality = String(src.quality || 'HD').toUpperCase()
-                    const qualityStyle = quality.includes('2160') || quality.includes('4K') || quality.includes('UHD')
-                      ? 'bg-amber-400/12 text-amber-300 ring-amber-400/30'
-                      : quality.includes('1080')
-                        ? 'bg-sky-400/12 text-sky-300 ring-sky-400/30'
-                        : quality.includes('720')
-                          ? 'bg-emerald-400/12 text-emerald-300 ring-emerald-400/30'
-                          : 'bg-white/[0.05] text-white/70 ring-white/15'
+                    const qualityStyle = isDrawerLight
+                      ? quality.includes('2160') || quality.includes('4K') || quality.includes('UHD')
+                        ? 'bg-amber-50 text-amber-700 ring-amber-200'
+                        : quality.includes('1080')
+                          ? 'bg-sky-50 text-sky-700 ring-sky-200'
+                          : quality.includes('720')
+                            ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                            : 'bg-slate-100 text-slate-700 ring-slate-200'
+                      : quality.includes('2160') || quality.includes('4K') || quality.includes('UHD')
+                        ? 'bg-amber-400/12 text-amber-300 ring-amber-400/30'
+                        : quality.includes('1080')
+                          ? 'bg-sky-400/12 text-sky-300 ring-sky-400/30'
+                          : quality.includes('720')
+                            ? 'bg-emerald-400/12 text-emerald-300 ring-emerald-400/30'
+                            : 'bg-white/[0.05] text-white/70 ring-white/15'
                     const seedCount = Number(src.seeds) || 0
-                    const seedDot = seedCount >= 100 ? 'bg-emerald-400' : seedCount >= 25 ? 'bg-green-400' : seedCount >= 5 ? 'bg-amber-400' : 'bg-red-400'
-                    const speedStyle = speedLabel === 'FAST' ? 'text-emerald-300' : speedLabel === 'GOOD' ? 'text-green-300' : speedLabel === 'OK' ? 'text-amber-300' : 'text-red-300'
+                    const seedDot = seedCount >= 100 ? 'bg-emerald-500' : seedCount >= 25 ? 'bg-green-500' : seedCount >= 5 ? 'bg-amber-500' : 'bg-red-500'
+                    const speedStyle = isDrawerLight
+                      ? speedLabel === 'FAST' ? 'text-emerald-600' : speedLabel === 'GOOD' ? 'text-green-600' : speedLabel === 'OK' ? 'text-amber-600' : 'text-red-600'
+                      : speedLabel === 'FAST' ? 'text-emerald-300' : speedLabel === 'GOOD' ? 'text-green-300' : speedLabel === 'OK' ? 'text-amber-300' : 'text-red-300'
                     const episodeBadge = video.type === 'series' && (typeof src.parsedSeason === 'number' || typeof src.parsedEpisode === 'number')
                       ? src.isSeasonPack
                         ? `S${src.parsedSeason} Pack`
@@ -4686,11 +6136,17 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                       <div
                         key={`${src.magnet || src.title}-${idx}`}
                         className={`rounded-xl px-3 py-2.5 ring-1 transition-colors ${
-                          isSharedSource
-                            ? 'bg-cyan-400/[0.06] ring-cyan-400/30'
-                            : idx === 0
-                              ? 'bg-[#131A26] ring-white/15'
-                              : 'bg-[#111823] ring-white/[0.07] hover:bg-[#141C2A] hover:ring-white/15'
+                          isDrawerLight
+                            ? isSharedSource
+                              ? 'bg-cyan-50/70 ring-cyan-200'
+                              : idx === 0
+                                ? 'bg-white ring-slate-300/90 shadow-sm'
+                                : 'bg-white ring-slate-200/80 hover:ring-slate-300 hover:shadow-sm'
+                            : isSharedSource
+                              ? 'bg-cyan-400/[0.06] ring-cyan-400/30'
+                              : idx === 0
+                                ? 'bg-[#131A26] ring-white/15'
+                                : 'bg-[#111823] ring-white/[0.07] hover:bg-[#141C2A] hover:ring-white/15'
                         }`}
                       >
                         <div className="flex items-center gap-2.5">
@@ -4701,16 +6157,18 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
                               {idx === 0 && !isSharedSource && (
-                                <Star size={11} className="shrink-0 text-amber-300" fill="currentColor" />
+                                <Star size={11} className={`shrink-0 ${isDrawerLight ? 'text-amber-500' : 'text-amber-300'}`} fill="currentColor" />
                               )}
                               {isSharedSource && (
-                                <Share2 size={11} className="shrink-0 text-cyan-300" />
+                                <Share2 size={11} className={`shrink-0 ${isDrawerLight ? 'text-cyan-600' : 'text-cyan-300'}`} />
                               )}
-                              <p className="truncate text-[12px] font-semibold text-white/90" title={src.title}>
+                              <p className={`truncate text-[12px] font-semibold ${isDrawerLight ? 'text-slate-900' : 'text-white/90'}`} title={src.title}>
                                 {src.title}
                               </p>
                             </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] font-medium text-white/45">
+                            <div className={`mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] font-medium ${
+                              isDrawerLight ? 'text-slate-500' : 'text-white/45'
+                            }`}>
                               <span className="inline-flex items-center gap-1">
                                 <span className={`h-1.5 w-1.5 rounded-full ${seedDot}`} />
                                 {src.seeds}
@@ -4723,11 +6181,15 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                 {speedLabel}
                               </span>
                               {episodeBadge && (
-                                <span className="font-bold text-white/50">{episodeBadge}</span>
+                                <span className={`font-bold ${isDrawerLight ? 'text-slate-600' : 'text-white/50'}`}>{episodeBadge}</span>
                               )}
                               {isHevc && (
                                 <span
-                                  className="inline-flex items-center gap-0.5 rounded-full bg-violet-400/15 px-1.5 py-px text-[9px] font-bold text-violet-200 ring-1 ring-violet-400/30"
+                                  className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-px text-[9px] font-bold ring-1 ${
+                                    isDrawerLight
+                                      ? 'bg-violet-50 text-violet-700 ring-violet-200'
+                                      : 'bg-violet-400/15 text-violet-200 ring-violet-400/30'
+                                  }`}
                                   title="HEVC / H.265 — recommended for smooth streaming"
                                 >
                                   <Zap size={8} fill="currentColor" />
@@ -4735,7 +6197,11 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                                 </span>
                               )}
                               {src.isHindi && (
-                                <span className="rounded-full bg-[#FF9933]/12 px-1.5 py-px text-[9px] font-bold text-[#FFB76B] ring-1 ring-[#FF9933]/30">
+                                <span className={`rounded-full px-1.5 py-px text-[9px] font-bold ring-1 ${
+                                  isDrawerLight
+                                    ? 'bg-orange-50 text-orange-700 ring-orange-200'
+                                    : 'bg-[#FF9933]/12 text-[#FFB76B] ring-[#FF9933]/30'
+                                }`}>
                                   Hindi
                                 </span>
                               )}
@@ -4761,8 +6227,12 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                               disabled={isStarting || isStarted}
                               className={`flex h-8 w-8 items-center justify-center rounded-lg ring-1 transition-all active:scale-[0.98] disabled:opacity-60 ${
                                 isStarted
-                                  ? 'bg-green-500/10 text-green-300 ring-green-500/25'
-                                  : 'bg-white/5 text-white/70 ring-white/10 hover:bg-white/10 hover:text-white'
+                                  ? isDrawerLight
+                                    ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                                    : 'bg-green-500/10 text-green-300 ring-green-500/25'
+                                  : isDrawerLight
+                                    ? 'bg-slate-100 text-slate-600 ring-slate-200 hover:bg-slate-200 hover:text-slate-900'
+                                    : 'bg-white/5 text-white/70 ring-white/10 hover:bg-white/10 hover:text-white'
                               }`}
                               title={isStarted ? 'Download started' : 'Save to device'}
                             >
@@ -4781,11 +6251,15 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                   })}
                 </div>
               ) : (
-                <div className="flex min-h-[340px] flex-col items-center justify-center gap-3 rounded-2xl bg-white/[0.02] px-8 text-center ring-1 ring-dashed ring-white/10">
-                  <span className="flex h-12 w-12 items-center justify-center rounded-full bg-amber-400/10 text-amber-300 ring-1 ring-amber-400/25">
+                <div className={`flex min-h-[340px] flex-col items-center justify-center gap-3 rounded-2xl px-8 text-center ring-1 ring-dashed ${
+                  isDrawerLight ? 'bg-white ring-slate-200' : 'bg-white/[0.02] ring-white/10'
+                }`}>
+                  <span className={`flex h-12 w-12 items-center justify-center rounded-full ring-1 ${
+                    isDrawerLight ? 'bg-amber-50 text-amber-600 ring-amber-200' : 'bg-amber-400/10 text-amber-300 ring-amber-400/25'
+                  }`}>
                     <AlertTriangle size={20} />
                   </span>
-                  <p className="text-[13px] font-bold text-white">
+                  <p className={`text-[13px] font-bold ${isDrawerLight ? 'text-slate-900' : 'text-white'}`}>
                     {sources.length > 0 ? 'No sources match these filters.' : 'No sources found for this title.'}
                   </p>
                   <p className="max-w-[280px] text-[11px] leading-relaxed text-white/40">

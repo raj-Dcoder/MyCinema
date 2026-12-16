@@ -88,6 +88,8 @@ interface Api {
     release_year: number | null
   } | null>
   getTmdbReleaseInfo: (id: number, type: 'movie' | 'series') => Promise<import('./types').TmdbReleaseInfo | null>
+  getTmdbPersonDetails: (personId: number) => Promise<import('./types').TmdbPersonDetails | null>
+  discoverTmdbByKeyword: (keyword: string) => Promise<import('./types').TmdbDiscoverVibeResult[]>
   getTmdbFranchise: (movieId: number) => Promise<import('./types').TmdbFranchise | null>
   getTmdbKeywords: (id: number, type: 'movie' | 'series') => Promise<string[]>
   saveVideoKeywords: (id: number, keywords: string[]) => Promise<any>
@@ -139,7 +141,29 @@ interface Api {
   exportCollection: (collectionId: number) => Promise<{ exported: boolean; canceled?: boolean; filePath?: string; items?: number; error?: string }>
   importCollection: () => Promise<{ imported: boolean; canceled?: boolean; filePath?: string; id?: number; matched?: number; addedOnline?: number; total?: number; error?: string }>
   onUpdateDownloaded: (callback: (info: { version?: string }) => void) => () => void
-  getUpdateStatus: () => Promise<{ ready: boolean; version?: string }>
+  onUpdateStatusChanged: (callback: (status: {
+    status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
+    version?: string
+    percent?: number
+    error?: string
+    checkedAt?: string
+  }) => void) => () => void
+  getUpdateStatus: () => Promise<{
+    ready: boolean
+    version?: string
+    status?: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
+    percent?: number
+    error?: string
+    checkedAt?: string
+  }>
+  checkForUpdates: () => Promise<{
+    status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
+    version?: string
+    percent?: number
+    error?: string
+    checkedAt?: string
+    devMode?: boolean
+  }>
   installUpdate: () => void
   // Torrent download APIs
   searchTMDB: (query: string) => Promise<any[]>
@@ -154,6 +178,14 @@ interface Api {
   retryTorrentDownload: (id: string) => Promise<boolean>
   getMaxConcurrentDownloads: () => Promise<number>
   setMaxConcurrentDownloads: (value: number) => Promise<number>
+  getDownloadSpeedLimit: () => Promise<number>
+  setDownloadSpeedLimit: (bytesPerSec: number) => Promise<number>
+  reorderQueuedDownload: (id: string, direction: 'top' | 'up' | 'down') => Promise<boolean>
+  getPostDownloadAction: () => Promise<'none' | 'close-app' | 'sleep' | 'shutdown'>
+  setPostDownloadAction: (action: 'none' | 'close-app' | 'sleep' | 'shutdown') => Promise<'none' | 'close-app' | 'sleep' | 'shutdown'>
+  cancelPostDownloadAction: () => Promise<'none'>
+  onPostDownloadActionChanged: (callback: (action: 'none' | 'close-app' | 'sleep' | 'shutdown') => void) => () => void
+  onPostDownloadActionPending: (callback: (payload: { action: 'close-app' | 'sleep' | 'shutdown'; countdownSeconds: number }) => void) => () => void
   setTaskbarProgress?: (progress: number, mode?: 'normal' | 'paused' | 'error' | 'indeterminate' | 'none') => Promise<void>
   getActiveDownloads: () => Promise<any[]>
   getPlayableVideoForDownload?: (downloadId: string) => Promise<any | null>
@@ -293,6 +325,8 @@ interface Api {
   deleteStreamProgress: (tmdbId: number, mediaType: string, season?: number | null, episode?: number | null) => Promise<any>
   onAppSettingsChanged: (callback: (settings: { launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; moviePlayerEngine?: 'mpv' | 'chromium'; showDownloadTray?: boolean; downloadPath?: string; userName?: string; profileImage?: string | null }) => void) => () => void
   getTmdbReleaseInfo: (id: number, type: 'movie' | 'series') => Promise<import('./types').TmdbReleaseInfo | null>
+  getTmdbPersonDetails: (personId: number) => Promise<import('./types').TmdbPersonDetails | null>
+  discoverTmdbByKeyword: (keyword: string) => Promise<import('./types').TmdbDiscoverVibeResult[]>
 
   // ─── Focus Tube ────────────────────────────────────────────────────────────
   ftListCategories: () => Promise<import('./types').FtCategory[]>
@@ -326,7 +360,7 @@ interface Api {
   ftSearchVideos: (input: string | { query: string; limit?: number; uploadDate?: 'today' | 'this_week' | 'this_month' | 'this_year' | 'relevance' | 'all'; sp?: string }, limit?: number) => Promise<import('./types').FtVideo[]>
   ftGetVideoDetails: (videoId: string) => Promise<import('./types').FtVideoDetails>
   ftRefreshChannelAvatars: () => Promise<{ checked: number; updated: number } | { error: string }>
-  ftSubscribeChannel: (channel: { channelId: string; title: string; handle?: string | null; avatarUrl?: string | null; url?: string | null }, categoryIds: number[]) => Promise<import('./types').FtChannel | { error: string }>
+  ftSubscribeChannel: (channel: { channelId: string; title: string; handle?: string | null; avatarUrl?: string | null; url?: string | null; videoId?: string }, categoryIds: number[]) => Promise<import('./types').FtChannel | { error: string }>
   ftAddChannel: (query: string, categoryIds: number[]) => Promise<import('./types').FtChannel | { error: string }>
   ftYouTubeImportStatus: () => Promise<import('./types').FtYouTubeImportStatus>
   ftYouTubeImportConnect: () => Promise<import('./types').FtYouTubeImportLoadResult | { error: string; cancelled?: boolean }>

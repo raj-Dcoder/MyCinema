@@ -1,6 +1,6 @@
 import React from 'react'
 import { Layers3, Play, Star, X } from 'lucide-react'
-import { Video } from '../types'
+import { Video, WatchlistIntent } from '../types'
 import { groupSeriesCards } from '../utils/seriesCards'
 
 interface VideoCardProps {
@@ -14,6 +14,7 @@ interface VideoCardProps {
   // When provided (with compactTopBar), renders a remove button in line with
   // the rating — it fades and travels with the card hover as one unit.
   onRemove?: () => void
+  watchlistIntent?: WatchlistIntent | null
 }
 
 const getHighQualityTmdbImageUrl = (url: string) => {
@@ -22,7 +23,15 @@ const getHighQualityTmdbImageUrl = (url: string) => {
     : url
 }
 
-const VideoCard: React.FC<VideoCardProps> = ({ video, onPlay, onShowDetail, isContinueWatching, compactTopBar, onRemove }) => {
+const getLocalDateString = () => {
+  const d = new Date()
+  const year = d.getFullYear()
+  const month = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+const VideoCard: React.FC<VideoCardProps> = ({ video, onPlay, onShowDetail, isContinueWatching, compactTopBar, onRemove, watchlistIntent = null }) => {
   const posterUrl = video.poster_path 
     ? (video.poster_path.startsWith('http') 
         ? getHighQualityTmdbImageUrl(video.poster_path)
@@ -52,7 +61,14 @@ const VideoCard: React.FC<VideoCardProps> = ({ video, onPlay, onShowDetail, isCo
      : []
 
   const resolveCardTarget = async () => {
-    if (video.isExternal || video.type !== 'series' || !video.series_name) return video
+    if (
+      video.isExternal ||
+      video.type !== 'series' ||
+      !video.series_name ||
+      (typeof video.episode_count === 'number' && Boolean(video.file_path))
+    ) {
+      return video
+    }
 
     try {
       const allVideos: Video[] = await window.api.getVideos()
@@ -147,7 +163,10 @@ const VideoCard: React.FC<VideoCardProps> = ({ video, onPlay, onShowDetail, isCo
         }
       }}
     >
-      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-2xl bg-secondary shadow-lg ring-1 ring-white/5 isolate transform-gpu transition-[transform,box-shadow] duration-300 [backface-visibility:hidden] group-hover:-translate-y-1.5 group-hover:scale-[1.025] group-hover:shadow-2xl group-hover:shadow-red-950/40 group-hover:ring-red-600/70 group-focus-visible:-translate-y-1.5 group-focus-visible:scale-[1.025] group-focus-visible:outline-none group-focus-visible:ring-2 group-focus-visible:ring-red-600/80">
+      <div
+        style={{ clipPath: 'inset(0 round 1rem)' }}
+        className="relative aspect-[2/3] w-full overflow-hidden rounded-2xl bg-secondary shadow-lg ring-1 ring-white/5 isolate transform-gpu transition-[transform,box-shadow] duration-300 [backface-visibility:hidden] group-hover:-translate-y-1.5 group-hover:scale-[1.025] group-hover:shadow-2xl group-hover:shadow-red-950/40 group-hover:ring-red-600/70 group-focus-visible:-translate-y-1.5 group-focus-visible:scale-[1.025] group-focus-visible:outline-none group-focus-visible:ring-2 group-focus-visible:ring-red-600/80"
+      >
         {posterUrl ? (
           <img
             src={posterUrl}
@@ -162,9 +181,35 @@ const VideoCard: React.FC<VideoCardProps> = ({ video, onPlay, onShowDetail, isCo
           </div>
         )}
 
+        {/* Option 2: Left Glowing Spine + Side Wash for Watchlist lanes */}
+        {watchlistIntent && (
+          <>
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-y-0 left-0 z-10 w-1/2 bg-gradient-to-r to-transparent ${
+                watchlistIntent === 'asap'
+                  ? 'from-red-500/35'
+                  : watchlistIntent === 'weekend'
+                    ? 'from-violet-500/35'
+                    : 'from-teal-500/35'
+              }`}
+            />
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-y-0 left-0 z-10 w-[3.5px] bg-gradient-to-b ${
+                watchlistIntent === 'asap'
+                  ? 'from-red-500 to-orange-400 shadow-[0_0_12px_rgba(239,68,68,0.9)]'
+                  : watchlistIntent === 'weekend'
+                    ? 'from-violet-500 to-indigo-400 shadow-[0_0_12px_rgba(139,92,246,0.9)]'
+                    : 'from-teal-400 to-emerald-400 shadow-[0_0_12px_rgba(20,184,166,0.9)]'
+              }`}
+            />
+          </>
+        )}
+
         <div className="poster-overlay absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-black via-black/75 to-black/10 p-3 opacity-0 transition-opacity duration-300 group-hover:opacity-100 group-focus-visible:opacity-100">
           <div className="mb-auto flex items-start justify-between gap-2">
-            {compactTopBar && video.isExternal ? (
+            {compactTopBar ? (
               <>
                 {video.vote_average && video.vote_average > 0 ? (
                   <span className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-black/70 px-2 py-1 text-[10px] font-black text-white">
@@ -179,6 +224,7 @@ const VideoCard: React.FC<VideoCardProps> = ({ video, onPlay, onShowDetail, isCo
                       onRemove()
                     }}
                     title="Remove from collection"
+                    aria-label="Remove from collection"
                     className="flex h-7 w-7 items-center justify-center rounded-full bg-black/60 text-white/60 backdrop-blur transition-colors hover:bg-red-500/80 hover:text-white"
                   >
                     <X size={13} />
@@ -203,34 +249,6 @@ const VideoCard: React.FC<VideoCardProps> = ({ video, onPlay, onShowDetail, isCo
                   </span>
                 )
               }
-              if (!compactTopBar && video.isExternal && !video.is_watchlist) {
-                const todayStr = new Date().toISOString().substring(0, 10)
-                const releaseDateStr = video.release_date ? String(video.release_date).trim().substring(0, 10) : ''
-
-                if (!releaseDateStr) {
-                  return (
-                    <span className="rounded-md border border-red-500/30 bg-red-600/25 px-2 py-1 text-[8px] font-black uppercase tracking-widest text-white">
-                      Trending
-                    </span>
-                  )
-                }
-
-                const isUpcoming = releaseDateStr >= todayStr
-
-                if (!isUpcoming) {
-                  return (
-                    <span className="rounded-md border border-emerald-500/30 bg-emerald-600/25 px-2 py-1 text-[8px] font-black uppercase tracking-widest text-emerald-200">
-                      Released
-                    </span>
-                  )
-                } else {
-                  return (
-                    <span className="rounded-md border border-amber-500/30 bg-amber-600/25 px-2 py-1 text-[8px] font-black uppercase tracking-widest text-amber-200">
-                      Coming Soon
-                    </span>
-                  )
-                }
-              }
               return <span />
             })()}
             {!compactTopBar && video.vote_average && video.vote_average > 0 && (
@@ -249,7 +267,7 @@ const VideoCard: React.FC<VideoCardProps> = ({ video, onPlay, onShowDetail, isCo
                 {title}
               </h3>
               {(() => {
-                const todayStr = new Date().toISOString().substring(0, 10)
+                const todayStr = getLocalDateString()
                 const releaseDateStr = video.release_date ? String(video.release_date).trim().substring(0, 10) : ''
                 const isUpcomingCard = Boolean(releaseDateStr && releaseDateStr >= todayStr)
                 const formattedUpcoming = (() => {
@@ -300,7 +318,7 @@ const VideoCard: React.FC<VideoCardProps> = ({ video, onPlay, onShowDetail, isCo
             )}
 
             {(() => {
-              const todayStr = new Date().toISOString().substring(0, 10)
+              const todayStr = getLocalDateString()
               const releaseDateStr = video.release_date ? String(video.release_date).trim().substring(0, 10) : ''
               const isUpcoming = Boolean(releaseDateStr && releaseDateStr >= todayStr)
 
@@ -324,23 +342,34 @@ const VideoCard: React.FC<VideoCardProps> = ({ video, onPlay, onShowDetail, isCo
   )
 }
 
-export default VideoCard
+export default React.memo(VideoCard)
 
-export const VideoCardSkeleton: React.FC<{ isContinueWatching?: boolean }> = ({ isContinueWatching }) => {
-  if (isContinueWatching) {
+export const VideoCardSkeleton: React.FC<{
+  isContinueWatching?: boolean
+  variant?: 'poster' | 'landscape' | 'continue'
+}> = ({ isContinueWatching, variant }) => {
+  const mode = variant || (isContinueWatching ? 'continue' : 'poster')
+
+  if (mode === 'continue') {
     return (
       <div className="flex items-center gap-4 p-2 rounded-2xl">
         <div className="relative w-24 aspect-video rounded-xl overflow-hidden skeleton" />
         <div className="flex-1 min-w-0 space-y-2">
-          <div className="h-4 bg-white/5 rounded w-3/4 skeleton" />
-          <div className="h-3 bg-white/5 rounded w-1/2 skeleton" />
+          <div className="h-4 rounded w-3/4 skeleton" />
+          <div className="h-3 rounded w-1/2 skeleton" />
         </div>
-        <div className="w-8 h-4 bg-white/5 rounded skeleton" />
+        <div className="w-8 h-4 rounded skeleton" />
       </div>
     )
   }
 
+  if (mode === 'landscape') {
+    return (
+      <div className="aspect-video w-full rounded-2xl skeleton shadow-lg ring-1 ring-line/5" />
+    )
+  }
+
   return (
-    <div className="aspect-[2/3] w-full rounded-2xl skeleton shadow-lg ring-1 ring-white/5" />
+    <div className="aspect-[2/3] w-full rounded-2xl skeleton shadow-lg ring-1 ring-line/5" />
   )
 }

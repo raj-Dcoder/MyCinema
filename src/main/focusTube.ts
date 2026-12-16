@@ -86,6 +86,7 @@ export interface FtFeedOptions {
   limit: number
   search: string | null
   sortOrder?: 'newest' | 'oldest'
+  dateFilter?: 'all' | 'today' | 'week'
 }
 
 function toCategory(row: any): FtCategory {
@@ -1033,8 +1034,11 @@ export function getFeed(options: FtFeedOptions): FtVideo[] {
 
   if (options.includeSavedOnly) {
     where.push('COALESCE(s.saved, 0) = 1')
-  } else if (!options.includeSeen) {
-    where.push('COALESCE(s.seen, 0) = 0')
+  } else {
+    where.push('COALESCE(v.embeddable, 1) = 1')
+    if (!options.includeSeen) {
+      where.push('COALESCE(s.seen, 0) = 0')
+    }
   }
 
   if (options.hideShorts) {
@@ -1045,6 +1049,16 @@ export function getFeed(options: FtFeedOptions): FtVideo[] {
     where.push('(v.title LIKE ? OR c.title LIKE ?)')
     const like = `%${String(options.search).trim()}%`
     params.push(like, like)
+  }
+
+  if (options.dateFilter === 'today' || options.dateFilter === 'week') {
+    const now = new Date()
+    const windowMs = options.dateFilter === 'today'
+      ? Math.max(25 * 60 * 60 * 1000, now.getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() + 60 * 60 * 1000)
+      : 7 * 24 * 60 * 60 * 1000 + 60 * 60 * 1000
+    const cutoffIso = new Date(now.getTime() - windowMs).toISOString()
+    where.push('datetime(v.published_at) >= datetime(?)')
+    params.push(cutoffIso)
   }
 
   const limit = Math.min(Math.max(Number(options.limit) || 60, 1), 200)
@@ -1070,7 +1084,7 @@ export function getFeed(options: FtFeedOptions): FtVideo[] {
     LEFT JOIN ft_channels c ON c.channel_id = v.channel_id
     LEFT JOIN ft_video_state s ON s.video_id = v.video_id
     ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-    ORDER BY v.is_live DESC, v.published_at ${sortDir}, v.rowid ${sortDir}
+    ORDER BY v.is_live DESC, datetime(v.published_at) ${sortDir}, v.rowid ${sortDir}
     LIMIT ?
   `).all(...selectParams, ...params) as any[]
 

@@ -8,7 +8,7 @@ import * as focusTubeFeed from './focusTubeFeed'
 import * as focusTubeYouTubeImport from './focusTubeYouTubeImport'
 import * as sponsorBlock from './sponsorBlock'
 import * as downloadSites from './downloadSites'
-import { POPUP_PARTITION, POPUP_COSMETIC_CSS, isBlockedAdUrl, registerPopupAdblock } from './popupAdblock'
+import { POPUP_PARTITION, POPUP_COSMETIC_CSS, getPopupSession, isBlockedAdUrl, registerPopupAdblock } from './popupAdblock'
 import { scanFolder, getEmbeddedSubtitles, getEmbeddedAudio, extractOfflineThumbnail, isRootOrSystemDirectory } from './scanner'
 import * as tmdb from './tmdb'
 import { fetchEndScreenFacts } from './wikiFacts'
@@ -24,8 +24,13 @@ import { pathToFileURL } from 'url'
 import https from 'https'
 import dns from 'dns'
 import { AsyncLocalStorage } from 'async_hooks'
-import { execFileSync } from 'child_process'
+import { exec, execFileSync } from 'child_process'
 import { MpvPlayerManager } from './mpvPlayer'
+import {
+  detectDigitalPlatformFromTorrentText,
+  isFutureDate,
+  parseMovieOttStatus
+} from './ottRelease'
 import {
   detectArchiveType,
   isGenericMediaTitle,
@@ -212,6 +217,7 @@ function nodeHttpsRequestOnce(
       }
 
       req = https.request(requestOpts, (res) => {
+        res.setEncoding('utf8')
         let data = ''
         res.on('data', (chunk: string) => { data += chunk })
         res.on('end', () => {
@@ -275,6 +281,7 @@ async function nodeHttpRequest(
     } catch (cachedErr) {
       if (signal?.aborted || isAbortError(cachedErr)) throw cachedErr
       hostDnsCache.delete(parsed.hostname)
+      if (isTmdb) tmdb.clearCachedTmdbIp()
     }
   }
 
@@ -325,6 +332,8 @@ function attachFolderWatcher(folderPath: string): void {
   try {
     const watcher = fs.watch(folderPath, { recursive: true }, (_event, filename) => {
       if (!filename) return
+      // Never rescan temporary archive extraction staging directories
+      if (filename.startsWith('._extract_') || /[/\\]\._extract_/.test(filename)) return
       const ext = path.extname(filename).toLowerCase()
       if (VIDEO_EXTS.has(ext)) {
         console.log(`[Watcher] Video file event: ${filename}`)
@@ -359,12 +368,25 @@ function detachFolderWatcher(folderPath: string): void {
  * craft a URL like media://file/C:/sensitive/passwords.txt to exfiltrate
  * arbitrary files from the user's system.
  */
+let cachedSafeFolderRoots: string[] | null = null
+
+function invalidateSafePathCache(): void {
+  cachedSafeFolderRoots = null
+}
+
+function getCachedSafeFolderRoots(): string[] {
+  if (!cachedSafeFolderRoots) {
+    cachedSafeFolderRoots = (db.getFolders() as any[]).map((f: any) => path.normalize(f.path).toLowerCase())
+  }
+  return cachedSafeFolderRoots
+}
+
 function isSafeFilePath(inputPath: string): boolean {
   try {
     const normalized = path.normalize(inputPath).toLowerCase()
     const allowedRoots = [
-      // User's registered library folders (dynamically checked each call)
-      ...(db.getFolders() as any[]).map((f: any) => path.normalize(f.path).toLowerCase()),
+      // User's registered library folders (cached in memory; invalidated on add/remove)
+      ...getCachedSafeFolderRoots(),
       // The MyCinema default download destination
       path.normalize(path.join(app.getPath('downloads'), 'MyCinema')).toLowerCase(),
       // Configured download destination (custom or default)
@@ -645,6 +667,8 @@ type AppSettings = {
   downloadPath?: string
   // Floating download progress HUD in bottom right corner
   showDownloadTray?: boolean
+  // Global download bandwidth cap in bytes/sec (0 = unlimited)
+  downloadSpeedLimitBytes?: number
   // User profile
   userName?: string
   profileImage?: string | null
@@ -659,6 +683,7 @@ const defaultAppSettings: AppSettings = {
   moviePlayerEngine: 'mpv',
   downloadPath: '',
   showDownloadTray: true,
+  downloadSpeedLimitBytes: 0,
   userName: 'User',
   profileImage: null
 }
@@ -677,11 +702,16 @@ function normalizeBuiltinProfileImage(image: string | null | undefined): string 
   return avatarId ? `${BUILTIN_PROFILE_AVATAR_PREFIX}${avatarId}` : image
 }
 
+let cachedAppSettings: AppSettings | null = null
+let cachedDownloadDirPath: string | null = null
+let concurrencyEnforceTimer: NodeJS.Timeout | null = null
+
 function getAppSettingsPath() {
   return join(app.getPath('userData'), 'app-settings.json')
 }
 
 function loadAppSettings(): AppSettings {
+  if (cachedAppSettings) return cachedAppSettings
   try {
     const raw = fs.readFileSync(getAppSettingsPath(), 'utf8')
     const settings = { ...defaultAppSettings, ...JSON.parse(raw) }
@@ -691,17 +721,24 @@ function loadAppSettings(): AppSettings {
       saveAppSettings(migratedSettings)
       return migratedSettings
     }
+    cachedAppSettings = settings
     return settings
   } catch {
-    return defaultAppSettings
+    cachedAppSettings = { ...defaultAppSettings }
+    return cachedAppSettings
   }
 }
 
 function saveAppSettings(settings: AppSettings) {
+  cachedAppSettings = settings
+  cachedDownloadDirPath = null
   fs.writeFileSync(getAppSettingsPath(), JSON.stringify(settings))
 }
 
 function getDownloadPath(): string {
+  if (cachedDownloadDirPath && fs.existsSync(cachedDownloadDirPath)) {
+    return cachedDownloadDirPath
+  }
   try {
     const settings = loadAppSettings()
     const custom = settings.downloadPath?.trim()
@@ -709,6 +746,7 @@ function getDownloadPath(): string {
       if (!fs.existsSync(custom)) {
         fs.mkdirSync(custom, { recursive: true })
       }
+      cachedDownloadDirPath = custom
       return custom
     }
   } catch (err) {
@@ -718,6 +756,7 @@ function getDownloadPath(): string {
   if (!fs.existsSync(defaultPath)) {
     try { fs.mkdirSync(defaultPath, { recursive: true }) } catch {}
   }
+  cachedDownloadDirPath = defaultPath
   return defaultPath
 }
 
@@ -782,6 +821,7 @@ function createWindow(): void {
     setImmediate(() => {
       runStartupScan().catch(err => console.error('[Startup] Scan error:', err))
       backfillDownloadQueueOrder()
+      applyDownloadSpeedLimit(Number(settings.downloadSpeedLimitBytes) || 0)
       autoResumeDownloads().catch(err => console.error('[Startup] Auto-resume error:', err))
     })
     setTimeout(() => {
@@ -789,7 +829,8 @@ function createWindow(): void {
     }, 2500) // Delayed past fullscreen-enforcement window to avoid stealing focus
     // Keep the simultaneous-download limit enforced even if extra downloads
     // slipped past the gate (stale rows, races). No-op when Unlimited.
-    setInterval(() => enforceDownloadConcurrency(), 5000)
+    if (concurrencyEnforceTimer) clearInterval(concurrencyEnforceTimer)
+    concurrencyEnforceTimer = setInterval(() => enforceDownloadConcurrency(), 5000)
     handleCommandLine(process.argv, mainWindow)
   })
 
@@ -861,14 +902,18 @@ function createWindow(): void {
       return
     }
 
-    if (activeTorrents.size > 0) {
+    const activeDownloadCount = activeTorrents.size + httpDownloader.getActiveHttpDownloadCount()
+    const activeExtractions = activeExtractionControllers.size
+    if (activeDownloadCount > 0 || activeExtractions > 0) {
       const choice = dialog.showMessageBoxSync(mainWindow, {
         type: 'warning',
         buttons: ['Cancel', 'Yes, Quit Application'],
         defaultId: 0,
         cancelId: 0,
-        title: 'Active Downloads',
-        message: 'There are ongoing downloads. Closing the app will cancel them. Are you sure you want to quit?'
+        title: activeExtractions > 0 ? 'Active Tasks in Progress' : 'Active Downloads',
+        message: activeExtractions > 0
+          ? 'An archive extraction or download is currently in progress. Closing the app will interrupt it. Are you sure you want to quit?'
+          : 'There are ongoing downloads. Closing the app will pause/cancel them. Are you sure you want to quit?'
       })
       if (choice === 0) {
         e.preventDefault()
@@ -1046,7 +1091,16 @@ function findLargestVideoInDir(dirPath: string): string | null {
 
 function probeVideoDuration(filePath: string): Promise<number> {
   return new Promise((resolve) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      resolve(0)
+    }, 15000)
     ffmpeg.ffprobe(filePath, (err, metadata) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
       if (err) {
         resolve(0)
         return
@@ -1391,6 +1445,7 @@ function registerSubtitleProtocol(): void {
           if (!request.signal?.aborted) {
             console.error('FFmpeg subtitle extr error:', err.message)
           }
+          if (!pass.destroyed) pass.destroy()
         })
 
       cmd.pipe(pass)
@@ -1720,12 +1775,14 @@ function registerAudioProtocol(): void {
               console.error('FFmpeg audio extr error:', err.message)
             }
           }
+          if (!pass.destroyed) pass.destroy()
         })
         
       cmd.pipe(pass)
       
       request.signal.addEventListener('abort', () => {
-        cmd.kill('SIGKILL')
+        try { cmd.kill('SIGKILL') } catch {}
+        try { if (!pass.destroyed) pass.destroy() } catch {}
       })
 
       return new Response(pass as any, {
@@ -2399,6 +2456,10 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   clearAutoUpdaterTimers()
+  if (concurrencyEnforceTimer) {
+    clearInterval(concurrencyEnforceTimer)
+    concurrencyEnforceTimer = null
+  }
   try { mpvPlayerManager?.dispose() } catch {}
   try { closeFtPip() } catch {}
   folderWatchers.forEach(w => w.close())
@@ -2795,6 +2856,11 @@ const POPUP_ANTI_AD_SCRIPT = `(() => {
           console.warn('[MyCinema AdBlock] Blocked window.open popunder features:', features, url);
           return null;
         }
+        // Block explicit ad/tracker domains BEFORE checking permissive download host keywords.
+        if (/\b(ad|ads|popunder|popup|adserver|doubleclick|googlesyndication|propeller|propush|onclick|bonuscaf)\b/i.test(host)) {
+          console.warn('[MyCinema AdBlock] Blocked window.open ad keyword domain:', host);
+          return null;
+        }
         // Block if host looks like an ad / tracker rotator domain, but allow trusted download & mediator domains
         const isTrustedHost = /hub|drive|cloud|stream|movie|kat|movies4u|m4u|rockybhai|greenmotors|hblinks|gamerxyt|cryptonewz|fast|storage|drain|file/i.test(host);
         if (!isTrustedHost && /\b(ad|ads|pop|bet|affiliate|promo|banner|bonus)\b/i.test(host)) {
@@ -2920,7 +2986,8 @@ const POPUP_ANTI_AD_SCRIPT = `(() => {
     };
 
     defuseOverlays();
-    setInterval(defuseOverlays, 2500);
+    if (window.__mycinemaDefuseInterval) clearInterval(window.__mycinemaDefuseInterval);
+    window.__mycinemaDefuseInterval = setInterval(defuseOverlays, 2500);
   } catch (e) {}
 })()`;
 
@@ -3776,6 +3843,163 @@ ipcMain.handle('set-max-concurrent-downloads', (_, value: number) => {
   return settings.maxConcurrentDownloads
 })
 
+function applyDownloadSpeedLimit(bytesPerSec: number): number {
+  const clean = Number.isFinite(bytesPerSec) && bytesPerSec > 0 ? Math.floor(bytesPerSec) : 0
+  httpDownloader.setGlobalHttpSpeedLimit(clean)
+  if (webtorrentClient && typeof webtorrentClient.throttleDownload === 'function') {
+    try {
+      webtorrentClient.throttleDownload(clean > 0 ? Math.max(4096, Math.floor(clean * 0.95)) : -1)
+    } catch { /* ignore */ }
+  }
+  return clean
+}
+
+ipcMain.handle('get-download-speed-limit', () => {
+  const settings = loadAppSettings()
+  return Number(settings.downloadSpeedLimitBytes) > 0 ? Math.floor(Number(settings.downloadSpeedLimitBytes)) : 0
+})
+
+ipcMain.handle('set-download-speed-limit', (_, bytesPerSec: number) => {
+  const clean = applyDownloadSpeedLimit(Number(bytesPerSec))
+  const settings = {
+    ...loadAppSettings(),
+    downloadSpeedLimitBytes: clean
+  }
+  saveAppSettings(settings)
+  BrowserWindow.getAllWindows().forEach(window => {
+    window.webContents.send('app-settings-changed', settings)
+  })
+  return clean
+})
+
+type PostDownloadAction = 'none' | 'close-app' | 'sleep' | 'shutdown'
+let currentPostDownloadAction: PostDownloadAction = 'none'
+let postDownloadActionTimer: NodeJS.Timeout | null = null
+let postDownloadCheckTimer: NodeJS.Timeout | null = null
+
+function clearPostDownloadTimers(): void {
+  if (postDownloadActionTimer) {
+    clearTimeout(postDownloadActionTimer)
+    postDownloadActionTimer = null
+  }
+  if (postDownloadCheckTimer) {
+    clearTimeout(postDownloadCheckTimer)
+    postDownloadCheckTimer = null
+  }
+}
+
+function executePostDownloadPowerAction(action: PostDownloadAction): void {
+  currentPostDownloadAction = 'none'
+  broadcastToWindows('post-download-action-changed', 'none')
+  if (action === 'close-app') {
+    app.quit()
+  } else if (action === 'sleep') {
+    if (process.platform === 'win32') {
+      exec('powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState(\'Suspend\', $false, $false)"')
+    } else if (process.platform === 'darwin') {
+      exec('pmset sleepnow')
+    } else {
+      exec('systemctl suspend')
+    }
+  } else if (action === 'shutdown') {
+    if (process.platform === 'win32') {
+      exec('shutdown /s /t 5')
+    } else if (process.platform === 'darwin') {
+      exec('osascript -e \'tell app "System Events" to shut down\'')
+    } else {
+      exec('systemctl poweroff')
+    }
+  }
+}
+
+function schedulePostDownloadPowerActionCheck(): void {
+  if (currentPostDownloadAction === 'none') return
+  if (postDownloadCheckTimer) clearTimeout(postDownloadCheckTimer)
+  postDownloadCheckTimer = setTimeout(() => {
+    postDownloadCheckTimer = null
+    if (currentPostDownloadAction === 'none') return
+    try {
+      const hasPendingOrActive = db.getDownloads().some((d: any) => {
+        const cached = downloadRecordsCache.get(d.id)
+        const status = cached?.status || d.status
+        return status === 'downloading' || status === 'connecting' || status === 'queued' || status === 'extracting'
+      })
+      if (hasPendingOrActive || claimedDownloadSlots.size > 0) return
+
+      const pendingAction = currentPostDownloadAction
+      const countdownSeconds = 30
+      broadcastToWindows('post-download-action-pending', { action: pendingAction, countdownSeconds })
+      if (postDownloadActionTimer) clearTimeout(postDownloadActionTimer)
+      postDownloadActionTimer = setTimeout(() => {
+        postDownloadActionTimer = null
+        executePostDownloadPowerAction(pendingAction)
+      }, countdownSeconds * 1000)
+    } catch (err: any) {
+      console.warn('[PowerAction] Failed to evaluate completion state:', err?.message || err)
+    }
+  }, 600)
+}
+
+ipcMain.handle('get-post-download-action', () => currentPostDownloadAction)
+
+ipcMain.handle('set-post-download-action', (_, action: PostDownloadAction) => {
+  const valid: PostDownloadAction =
+    action === 'close-app' || action === 'sleep' || action === 'shutdown' ? action : 'none'
+  clearPostDownloadTimers()
+  currentPostDownloadAction = valid
+  broadcastToWindows('post-download-action-changed', valid)
+  return valid
+})
+
+ipcMain.handle('cancel-post-download-action', () => {
+  clearPostDownloadTimers()
+  currentPostDownloadAction = 'none'
+  broadcastToWindows('post-download-action-changed', 'none')
+  return 'none'
+})
+
+ipcMain.handle('reorder-queued-download', (_, id: string, direction: 'top' | 'up' | 'down') => {
+  try {
+    const queued = getQueuedDownloads()
+    const idx = queued.findIndex((d: any) => d.id === id)
+    if (idx === -1 || queued.length < 2) return false
+
+    const slotOrders = queued
+      .map((d: any, i: number) => (Number.isFinite(Number(d.queueOrder)) ? Number(d.queueOrder) : i + 1))
+      .sort((a: number, b: number) => a - b)
+
+    const reordered = [...queued]
+    if (direction === 'top' && idx > 0) {
+      const [moved] = reordered.splice(idx, 1)
+      reordered.unshift(moved)
+    } else if (direction === 'up' && idx > 0) {
+      ;[reordered[idx - 1], reordered[idx]] = [reordered[idx], reordered[idx - 1]]
+    } else if (direction === 'down' && idx < reordered.length - 1) {
+      ;[reordered[idx], reordered[idx + 1]] = [reordered[idx + 1], reordered[idx]]
+    } else {
+      return false
+    }
+
+    reordered.forEach((item: any, i: number) => {
+      const nextOrder = slotOrders[i]
+      db.setDownloadQueueOrder(item.id, nextOrder)
+      const cached = downloadRecordsCache.get(item.id)
+      const updated = { ...(cached || item), queueOrder: nextOrder, status: 'queued' }
+      downloadRecordsCache.set(item.id, updated)
+      broadcastToWindows('torrent-progress', {
+        ...updated,
+        status: 'queued',
+        downloadSpeed: '0 B/s',
+        timeRemaining: '—'
+      })
+    })
+    return true
+  } catch (err: any) {
+    console.warn('[Queue] Reorder failed:', err?.message || err)
+    return false
+  }
+})
+
 ipcMain.handle('set-taskbar-progress', (event, progress: number, mode?: 'normal' | 'paused' | 'error' | 'indeterminate' | 'none') => {
   try {
     const win = BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getAllWindows()[0]
@@ -3909,12 +4133,24 @@ function backfillDownloadQueueOrder(): void {
   }
 }
 
-// ─── Followed series: new-episode alerts (#3) ────────────────────────────────
+// Followed series: new-episode alerts (#3)
 const FOLLOW_CHECK_THROTTLE_MS = 2 * 3600 * 1000 // max one TMDB check per series per 2h
+
+function parseSqliteUtcMs(value?: string | null): number {
+  if (!value) return 0
+  const trimmed = String(value).trim()
+  if (!trimmed) return 0
+  const iso = trimmed.includes('T') || trimmed.endsWith('Z')
+    ? trimmed
+    : `${trimmed.replace(' ', 'T')}Z`
+  const ms = Date.parse(iso)
+  return Number.isFinite(ms) ? ms : 0
+}
 
 function isFollowCheckDue(lastChecked?: string | null) {
   if (!lastChecked) return true
-  return Date.now() - new Date(lastChecked).getTime() > FOLLOW_CHECK_THROTTLE_MS
+  const ms = parseSqliteUtcMs(lastChecked)
+  return !ms || Date.now() - ms > FOLLOW_CHECK_THROTTLE_MS
 }
 
 ipcMain.handle('follow-series', async (_, input) => {
@@ -4042,8 +4278,8 @@ async function checkOneFollowedSeries(f: any, opts: { explicit?: boolean } = {})
 
   // Never-baselined: if the user followed before initial check, adopt baseline
   if (!known) {
-    const followedAtMs = f.added_at ? new Date(f.added_at).getTime() : 0
-    const airedAtMs = latest.airDate ? new Date(latest.airDate).getTime() : 0
+    const followedAtMs = parseSqliteUtcMs(f.added_at)
+    const airedAtMs = latest.airDate ? Date.parse(`${latest.airDate}T23:59:59Z`) : 0
     const droppedAfterFollow = followedAtMs > 0 && Number.isFinite(airedAtMs) && airedAtMs > followedAtMs
     if (!droppedAfterFollow || !newerThanWatched) {
       db.setFollowedBaseline(f.tmdb_id, newest.season, newest.episode)
@@ -4105,42 +4341,6 @@ ipcMain.handle('check-series-updates', async (_, tmdbId) => {
 
 // ─── Followed movies: OTT release alerts ──────────────────────────────────
 
-function parseMovieOttStatus(info: any): { isReleased: boolean; ottPlatform: string | null; digitalDate: string | null } {
-  if (!info) return { isReleased: false, ottPlatform: null, digitalDate: null }
-
-  let isReleased = false
-  let ottPlatform: string | null = null
-  let digitalDate: string | null = info.digitalReleaseDate || null
-
-  // 1. Flatrate watch providers present (e.g. Netflix, Prime Video, JioHotstar, etc.)
-  if (Array.isArray(info.providers) && info.providers.length > 0) {
-    isReleased = true
-    ottPlatform = info.providers[0].provider_name || null
-  }
-
-  // 2. Digital release date passed (in UTC or local time)
-  if (digitalDate) {
-    const dTime = new Date(digitalDate).getTime()
-    if (Number.isFinite(dTime) && dTime <= Date.now()) {
-      isReleased = true
-      if (!ottPlatform) {
-        ottPlatform = info.digitalNote || 'Digital / VOD'
-      }
-    }
-  }
-
-  // 3. Fallback: if releaseType is 'digital' and releaseDate <= now
-  if (!isReleased && info.type === 'digital' && info.releaseDate) {
-    const rTime = new Date(info.releaseDate).getTime()
-    if (Number.isFinite(rTime) && rTime <= Date.now()) {
-      isReleased = true
-      if (!ottPlatform) ottPlatform = 'Digital / VOD'
-    }
-  }
-
-  return { isReleased, ottPlatform, digitalDate }
-}
-
 async function detectMovieDigitalDrop(
   tmdbId: number,
   title: string,
@@ -4149,6 +4349,11 @@ async function detectMovieDigitalDrop(
   const tmdbParsed = parseMovieOttStatus(info)
   if (tmdbParsed.isReleased) {
     return tmdbParsed
+  }
+
+  // Never probe torrent feeds for a movie whose theatrical release hasn't even occurred yet.
+  if (isFutureDate(info?.releaseDate)) {
+    return { isReleased: false, ottPlatform: null, digitalDate: info?.digitalReleaseDate || null }
   }
 
   // Fallback: If TMDB hasn't updated watch providers or digital release dates yet,
@@ -4172,23 +4377,10 @@ async function detectMovieDigitalDrop(
       if (Array.isArray(streams) && streams.length > 0) {
         for (const s of streams) {
           const rawText = `${s.name || ''} ${s.title || ''}`
-          // Reject any CAM / screener that might slip through
-          if (/\b(cam|hdcam|camrip|ts|telesync|screener|scr|dvdscr)\b/i.test(rawText)) continue
-
           // If searchTitle is provided, verify title relevance
           if (searchTitle && !isRelevanceMatch(rawText, searchTitle, 'movie', yearStr)) continue
 
-          let detectedPlatform: string | null = null
-          if (/\b(NF|Netflix)\b/i.test(rawText)) detectedPlatform = 'Netflix'
-          else if (/\b(AMZN|PrimeVideo|Prime)\b/i.test(rawText)) detectedPlatform = 'Prime Video'
-          else if (/\b(DSNP|Hotstar|Disney)\b/i.test(rawText)) detectedPlatform = 'Hotstar'
-          else if (/\b(ZEE5)\b/i.test(rawText)) detectedPlatform = 'Zee5'
-          else if (/\b(JIO|JioCinema)\b/i.test(rawText)) detectedPlatform = 'JioCinema'
-          else if (/\b(ATVP|AppleTV|Apple)\b/i.test(rawText)) detectedPlatform = 'Apple TV'
-          else if (/\b(HMAX|MAX|HBO)\b/i.test(rawText)) detectedPlatform = 'Max'
-          else if (/\b(SONY|SonyLiv)\b/i.test(rawText)) detectedPlatform = 'SonyLIV'
-          else if (/\b(WEB-?DL|WEBRip|BluRay|BRRip|BDRip)\b/i.test(rawText)) detectedPlatform = 'Digital / OTT'
-
+          const detectedPlatform = detectDigitalPlatformFromTorrentText(rawText)
           if (detectedPlatform) {
             console.log(`[Followed Movie] Real-world digital drop confirmed for ${searchTitle || tmdbId} on ${detectedPlatform}`)
             return {
@@ -4204,7 +4396,7 @@ async function detectMovieDigitalDrop(
     console.warn('[detectMovieDigitalDrop] Fallback check skipped:', err)
   }
 
-  return { isReleased: false, ottPlatform: null, digitalDate: null }
+  return { isReleased: false, ottPlatform: null, digitalDate: info?.digitalReleaseDate || null }
 }
 
 async function checkOneFollowedMovie(f: any, opts: { explicit?: boolean } = {}): Promise<{ hasNew: boolean; isReleased: boolean; ottPlatform?: string | null }> {
@@ -4328,13 +4520,18 @@ ipcMain.handle('select-folder', async () => {
   const selectedPath = result.filePaths[0]
 
   if (isRootOrSystemDirectory(selectedPath)) {
-    const parentWin = getDialogParentWindow()
-    dialog.showMessageBoxSync(parentWin || (BrowserWindow.getFocusedWindow() as any), {
-      type: 'warning',
+    const parentWin = getDialogParentWindow() || BrowserWindow.getFocusedWindow()
+    const boxOpts = {
+      type: 'warning' as const,
       title: 'Invalid Media Folder',
       message: 'Scanning an entire drive root (like C:\\) or system directories is not allowed.',
       detail: 'Please select a specific folder where your movies or videos are located (such as Downloads, Movies, or Videos) to ensure fast and smooth app performance.'
-    })
+    }
+    if (parentWin) {
+      dialog.showMessageBoxSync(parentWin, boxOpts)
+    } else {
+      dialog.showMessageBoxSync(boxOpts)
+    }
     return null
   }
 
@@ -4379,9 +4576,13 @@ ipcMain.on('update-stream-progress', (_, entry) => {
   try {
     if (!loadAppSettings().rememberOnlineProgress) return
   } catch { /* default to writing if settings unreadable */ }
-  db.upsertStreamProgress(entry)
-  if (entry.isClosing) {
-    broadcastLibraryUpdated()
+  try {
+    db.upsertStreamProgress(entry)
+    if (entry.isClosing) {
+      broadcastLibraryUpdated()
+    }
+  } catch (err) {
+    console.error('[StreamProgress] update failed:', err)
   }
 })
 
@@ -4517,6 +4718,7 @@ ipcMain.handle('import-user-backup', async (): Promise<BackupImportSummary | { i
       if (!folderPath || typeof folderPath !== 'string') continue
 
       const addResult = db.addFolder(folderPath)
+      invalidateSafePathCache()
       summary.foldersAdded += addResult.changes
 
       if (!fs.existsSync(folderPath)) {
@@ -4613,6 +4815,7 @@ ipcMain.handle('import-user-backup', async (): Promise<BackupImportSummary | { i
 ipcMain.handle('remove-folder', (_, folderPath: string) => {
   detachFolderWatcher(folderPath) // stop watching before removing
   db.removeFolder(folderPath)
+  invalidateSafePathCache()
   broadcastLibraryUpdated()
   return true
 })
@@ -4650,6 +4853,10 @@ ipcMain.handle('delete-video-file', async (_, video: any) => {
     let deletedAny = false
     const deletedTorrentDirs = new Set<string>()
     for (const item of itemsToDelete) {
+      if (item.file_path && !isSafeFilePath(item.file_path)) {
+        console.warn('[DeleteVideo] Blocked unsafe file_path deletion:', item.file_path)
+        continue
+      }
       let fileDeleted = false
       if (item.file_path && fs.existsSync(item.file_path)) {
         for (const delay of [0, 500, 1500]) {
@@ -4695,9 +4902,20 @@ ipcMain.handle('delete-video-file', async (_, video: any) => {
             const allDownloads = db.getDownloads()
             for (const dl of allDownloads) {
               const matchesPath = dl.downloadPath && (dl.downloadPath === item.file_path || isPathInsideRoot(item.file_path, dl.downloadPath))
-              const matchesTmdb = dl.tmdbId && video?.tmdb_id && Number(dl.tmdbId) === Number(video.tmdb_id)
-              const matchesTitle = dl.title && video?.title && dl.title.trim().toLowerCase() === video.title.trim().toLowerCase()
-              if (matchesPath || matchesTmdb || matchesTitle) {
+              const matchesExactSeriesEp = Boolean(
+                dl.tmdbId && video?.tmdb_id &&
+                Number(dl.tmdbId) === Number(video.tmdb_id) &&
+                video?.type === 'series' &&
+                dl.season != null && dl.episode != null &&
+                Number(dl.season) === Number(video?.season) &&
+                Number(dl.episode) === Number(video?.episode)
+              )
+              const matchesMovie = Boolean(
+                dl.tmdbId && video?.tmdb_id &&
+                Number(dl.tmdbId) === Number(video.tmdb_id) &&
+                video?.type === 'movie'
+              )
+              if (matchesPath || matchesExactSeriesEp || matchesMovie) {
                 db.removeDownloadRow(dl.id)
                 downloadRecordsCache.delete(dl.id)
               }
@@ -4727,11 +4945,13 @@ ipcMain.handle('delete-video-file', async (_, video: any) => {
 ipcMain.handle('scan-folder', async (_, folderPath) => {
   if (!folderPath || isRootOrSystemDirectory(folderPath)) {
     console.warn(`[Scanner] Blocked attempt to scan root/system directory: "${folderPath}"`)
-    return
+    return { ok: false, error: 'Root or system directories cannot be added.' }
   }
   db.addFolder(folderPath)
+  invalidateSafePathCache()
   attachFolderWatcher(folderPath) // start watching immediately after adding
-  return await scanFolder(folderPath)
+  await scanFolder(folderPath)
+  return { ok: true }
 })
 
 ipcMain.handle('get-embedded-subtitles', async (_, filePath: string) => {
@@ -4999,15 +5219,31 @@ ipcMain.handle('pre-convert-subtitle', async (_, filePath: string, trackIndex: n
         : [targetPath]           // embedded: input the video file
       
       const mapTrack = isExternal ? '0:0' : `0:${trackIndex}`
-      
-      const cmd = ffmpeg(inputArgs[0])
+      let settled = false
+      let cmd: any = null
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        console.warn(`[Subtitle] Pre-conversion timed out after 90s for ${targetPath}`)
+        try { cmd?.kill('SIGKILL') } catch {}
+        if (fs.existsSync(outPath)) try { fs.unlinkSync(outPath) } catch {}
+        resolve(null)
+      }, 90000)
+
+      cmd = ffmpeg(inputArgs[0])
         .outputOptions([`-map ${mapTrack}`, '-c:s webvtt', '-f webvtt'])
         .output(outPath)
         .on('end', () => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
           console.log(`[Subtitle] Pre-conversion done: ${outPath}`)
           resolve(outPath)
         })
         .on('error', (err) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
           console.error(`[Subtitle] Pre-conversion failed:`, err.message)
           // Clean up partial file
           if (fs.existsSync(outPath)) try { fs.unlinkSync(outPath) } catch {}
@@ -5306,22 +5542,46 @@ ipcMain.handle('get-seek-preview-thumbnail', async (_event, filePath: string, ti
 
 ipcMain.handle('clear-all-data', async () => {
   try {
-    const { response } = await dialog.showMessageBox({
-      type: 'warning',
+    const parentWin = getDialogParentWindow()
+    const boxOpts = {
+      type: 'warning' as const,
       buttons: ['Cancel', 'Clear Everything'],
       defaultId: 0,
+      cancelId: 0,
       title: 'Clear All Data',
       message: 'Are you absolutely sure?',
       detail: 'This will delete your entire library, all watch progress, and reset all settings. This action cannot be undone.',
       noLink: true
-    })
+    }
+    const { response } = parentWin
+      ? await dialog.showMessageBox(parentWin, boxOpts)
+      : await dialog.showMessageBox(boxOpts)
 
     if (response === 0) return false
 
     console.log('[Main] Starting full data wipe...')
 
+    // 0. Stop active workers & handles before deleting files (prevents Windows EBUSY/EPERM locks)
+    try { folderWatchers.forEach(w => w.close()); folderWatchers.clear() } catch {}
+    try { stopFocusTubePolling() } catch {}
+    try { mpvPlayerManager?.dispose() } catch {}
+    try { closeFtPip() } catch {}
+    try { httpDownloader.pauseAllActiveHttpDownloads() } catch {}
+    try {
+      torrentProgressIntervals.forEach(interval => clearInterval(interval))
+      torrentProgressIntervals.clear()
+      activeTorrents.forEach(t => { try { t.destroy() } catch {} })
+      activeTorrents.clear()
+      cleanupAllTempStreams()
+      activeExtractionControllers.forEach(c => { try { c.abort() } catch {} })
+      activeExtractionControllers.clear()
+    } catch {}
+
     // 1. Close database
-    db.default.close()
+    try { db.default.close() } catch {}
+    cachedAppSettings = null
+    cachedDownloadDirPath = null
+    invalidateSafePathCache()
 
     // 2. Clear Electron session (localStorage, cookies, IndexedDB, etc)
     await session.defaultSession.clearStorageData()
@@ -5330,15 +5590,20 @@ ipcMain.handle('clear-all-data', async () => {
     const userData = app.getPath('userData')
     const toDelete = [
       join(userData, 'mycinema.db'),
+      join(userData, 'mycinema.db-wal'),
+      join(userData, 'mycinema.db-shm'),
       join(userData, 'poster_cache'),
       join(userData, 'posters'),
       join(userData, 'subtitles'),
+      join(userData, 'tmdb_list_cache'),
+      join(userData, 'seek_previews'),
       join(userData, 'window-state.json'),
       join(userData, 'app-settings.json'),
       join(userData, 'Local Storage'),
       join(userData, 'Session Storage'),
       join(userData, 'Cache'),
-      join(userData, 'Network')
+      join(userData, 'Network'),
+      join(app.getPath('temp'), 'MyCinemaStreams')
     ]
 
     // 4. Delete files/folders
@@ -5369,15 +5634,29 @@ ipcMain.handle('clear-all-data', async () => {
 
 const UPDATE_STARTUP_DELAY_MS = 15 * 1000
 const UPDATE_CHECK_INTERVAL_MS = 2 * 60 * 60 * 1000
-// Cap the isolated updater session (~512 KB/s) so silent background downloads
-// never saturate the user's connection while streaming or browsing.
-const UPDATE_BACKGROUND_THROUGHPUT_BPS = 512 * 1024
+
+export interface UpdaterStatusPayload {
+  status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
+  version?: string
+  percent?: number
+  error?: string
+  checkedAt?: string
+}
 
 let isInstallingUpdate = false
 let autoUpdaterInitialized = false
 let readyUpdateVersion: string | null = null
 let updateStartupTimer: NodeJS.Timeout | null = null
 let updatePollInterval: NodeJS.Timeout | null = null
+let currentUpdaterState: UpdaterStatusPayload = { status: 'idle' }
+
+function setUpdaterState(patch: UpdaterStatusPayload): void {
+  currentUpdaterState = {
+    ...patch,
+    checkedAt: patch.checkedAt ?? currentUpdaterState.checkedAt ?? new Date().toISOString()
+  }
+  broadcastToWindows('update-status-changed', currentUpdaterState)
+}
 
 function clearAutoUpdaterTimers(): void {
   if (updateStartupTimer) {
@@ -5391,17 +5670,51 @@ function clearAutoUpdaterTimers(): void {
 }
 
 ipcMain.handle('get-update-status', () => ({
+  ...currentUpdaterState,
   ready: Boolean(readyUpdateVersion),
-  version: readyUpdateVersion ?? undefined
+  version: readyUpdateVersion ?? currentUpdaterState.version ?? undefined
 }))
+
+ipcMain.handle('check-for-updates', async () => {
+  if (!app.isPackaged) {
+    const devState: UpdaterStatusPayload = {
+      status: 'not-available',
+      version: app.getVersion(),
+      checkedAt: new Date().toISOString()
+    }
+    setUpdaterState(devState)
+    return { ...devState, devMode: true }
+  }
+  if (currentUpdaterState.status === 'checking' || currentUpdaterState.status === 'downloading') {
+    return currentUpdaterState
+  }
+  try {
+    setUpdaterState({ status: 'checking', checkedAt: new Date().toISOString() })
+    await autoUpdater.checkForUpdates()
+    return currentUpdaterState
+  } catch (err: any) {
+    const errState: UpdaterStatusPayload = {
+      status: 'error',
+      error: err?.message || 'Could not check for updates.',
+      checkedAt: new Date().toISOString()
+    }
+    setUpdaterState(errState)
+    return errState
+  }
+})
 
 ipcMain.on('install-update', () => {
   if (isInstallingUpdate) return
   isInstallingUpdate = true
   clearAutoUpdaterTimers()
-  // With nsis.oneClick: true, isSilent=false displays NSIS's minimal centered
-  // progress dialog with zero prompts and relaunches the app automatically.
-  autoUpdater.quitAndInstall(false, true)
+  try {
+    // With nsis.oneClick: true, isSilent=false displays NSIS's minimal centered
+    // progress dialog with zero prompts and relaunches the app automatically.
+    autoUpdater.quitAndInstall(false, true)
+  } catch (err) {
+    isInstallingUpdate = false
+    console.error('[AutoUpdater] quitAndInstall failed:', err)
+  }
 })
 
 function setupAutoUpdater(_win: BrowserWindow): void {
@@ -5415,21 +5728,36 @@ function setupAutoUpdater(_win: BrowserWindow): void {
   autoUpdater.autoInstallOnAppQuit = false
   autoUpdater.autoRunAppAfterInstall = true
 
-  try {
-    autoUpdater.netSession.enableNetworkEmulation({
-      downloadThroughput: UPDATE_BACKGROUND_THROUGHPUT_BPS
+  autoUpdater.on('checking-for-update', () => {
+    setUpdaterState({ status: 'checking', checkedAt: new Date().toISOString() })
+  })
+
+  autoUpdater.on('update-available', (info) => {
+    setUpdaterState({ status: 'available', version: info?.version ?? undefined, checkedAt: new Date().toISOString() })
+  })
+
+  autoUpdater.on('update-not-available', (info) => {
+    setUpdaterState({ status: 'not-available', version: info?.version ?? app.getVersion(), checkedAt: new Date().toISOString() })
+  })
+
+  autoUpdater.on('download-progress', (progress) => {
+    setUpdaterState({
+      status: 'downloading',
+      version: currentUpdaterState.version,
+      percent: Math.round(Number(progress?.percent || 0))
     })
-  } catch (err) {
-    console.warn('[AutoUpdater] Could not apply background bandwidth cap:', err)
-  }
+  })
 
   autoUpdater.on('update-downloaded', (info) => {
     readyUpdateVersion = info?.version ?? null
+    setUpdaterState({ status: 'downloaded', version: readyUpdateVersion ?? undefined, percent: 100 })
     broadcastToWindows('update-downloaded', { version: readyUpdateVersion ?? undefined })
   })
 
   autoUpdater.on('error', (err) => {
+    isInstallingUpdate = false
     console.error('Auto updater error:', err.message)
+    setUpdaterState({ status: 'error', error: err?.message || 'Update failed.' })
   })
 
   // Delay initial check past app startup & media warmup so boot stays instant
@@ -5669,6 +5997,10 @@ async function getWebTorrentClient(): Promise<any> {
     webtorrentClient.on('error', (err: Error) => {
       console.error('[WebTorrent] Client error:', err.message)
     })
+    const savedLimit = Number(loadAppSettings().downloadSpeedLimitBytes) || 0
+    if (savedLimit > 0 && typeof webtorrentClient.throttleDownload === 'function') {
+      try { webtorrentClient.throttleDownload(savedLimit) } catch {}
+    }
   }
   return webtorrentClient
 }
@@ -5821,6 +6153,7 @@ httpDownloader.registerHttpProgressBroadcaster(broadcastProgress)
 httpDownloader.registerDownloadDirResolver(getDownloadPath)
 httpDownloader.registerHttpCompleteCallback((item) => {
   void pumpDownloadQueue()
+  schedulePostDownloadPowerActionCheck()
   const diskInfo = inspectDownloadPathArchiveState([item.savePath], isVideoFilePath)
   const existingCached = downloadRecordsCache.get(item.id)
   const archiveType = diskInfo.hasPlayableVideo
@@ -6026,6 +6359,14 @@ ipcMain.handle('get-tmdb-release-info', async (_, id: number, type: 'movie' | 's
     }
   }
   return info
+})
+
+ipcMain.handle('get-tmdb-person-details', async (_, personId: number) => {
+  return await tmdb.fetchTmdbPersonDetails(personId)
+})
+
+ipcMain.handle('discover-tmdb-by-keyword', async (_, keyword: string) => {
+  return await tmdb.fetchTmdbDiscoverByKeyword(keyword)
 })
 
 ipcMain.handle('get-tmdb-keywords', async (_, id: number, type: 'movie' | 'series') => {
@@ -8167,6 +8508,15 @@ function countRunningDownloads(): number {
 // True FIFO: monotonic queue_order (set when the download was added), with
 // added_at only as a legacy fallback. Sorting by added_at alone was unstable
 // for downloads created within the same second.
+function compareDownloadQueueOrder(a: any, b: any): number {
+  const aOrder = Number(a.queueOrder)
+  const bOrder = Number(b.queueOrder)
+  if (Number.isFinite(aOrder) && Number.isFinite(bOrder) && aOrder !== bOrder) {
+    return aOrder - bOrder
+  }
+  return new Date(a.addedAt || 0).getTime() - new Date(b.addedAt || 0).getTime()
+}
+
 function getQueuedDownloads(): any[] {
   try {
     return db.getDownloads()
@@ -8175,14 +8525,7 @@ function getQueuedDownloads(): any[] {
         const status = cached?.status || d.status
         return status === 'queued'
       })
-      .sort((a: any, b: any) => {
-        const aOrder = Number(a.queueOrder)
-        const bOrder = Number(b.queueOrder)
-        if (Number.isFinite(aOrder) && Number.isFinite(bOrder) && aOrder !== bOrder) {
-          return aOrder - bOrder
-        }
-        return new Date(a.addedAt || 0).getTime() - new Date(b.addedAt || 0).getTime()
-      })
+      .sort(compareDownloadQueueOrder)
   } catch {
     return []
   }
@@ -8198,6 +8541,11 @@ function broadcastQueuedState(id: string): void {
     timeRemaining: '—'
   })
 }
+
+const httpDownloadSessionContextMap = new Map<string, {
+  referrer?: string
+  resolveCookies?: (url: string) => Promise<string | undefined>
+}>()
 
 // Start now if a slot is free, otherwise park as queued. The slot is claimed
 // synchronously so a burst of starts can't all pass the same check.
@@ -8220,7 +8568,7 @@ async function startDownloadRespectingQueue(id: string, magnetOrUrl: string, tit
   try {
     if (isHttp) {
       console.log(`[HttpDownloader] Starting download within queue budget: "${title}" (${countRunningDownloads() + 1}/${max || '∞'})`)
-      await httpDownloader.resumeHttpDownload(id)
+      await httpDownloader.resumeHttpDownload(id, httpDownloadSessionContextMap.get(id))
     } else {
       console.log(`[Torrent] Starting download within queue budget: "${title}" (${countRunningDownloads() + 1}/${max || '∞'})`)
       await startWebTorrent(id, magnetOrUrl, title, progress || 0)
@@ -8247,7 +8595,7 @@ function enforceDownloadConcurrency(): void {
         const status = cached?.status || d.status
         return status === 'downloading' || status === 'connecting'
       })
-      .sort((a: any, b: any) => new Date(a.addedAt || 0).getTime() - new Date(b.addedAt || 0).getTime())
+      .sort(compareDownloadQueueOrder)
     if (running.length <= max) return
     for (const extra of running.slice(max)) {
       if (httpDownloader.isHttpDownload(extra.id)) {
@@ -8298,7 +8646,7 @@ async function pumpDownloadQueue(): Promise<void> {
         console.log(`[HttpDownloader] Starting queued download: "${next.title}" (${countRunningDownloads() + 1}/${max || '∞'})`)
         claimedDownloadSlots.add(next.id)
         try {
-          await httpDownloader.resumeHttpDownload(next.id)
+          await httpDownloader.resumeHttpDownload(next.id, httpDownloadSessionContextMap.get(next.id))
         } catch (err: any) {
           console.error(`[HttpDownloader] Queued start failed for "${next.title}":`, err?.message || err)
         } finally {
@@ -8422,6 +8770,7 @@ async function startWebTorrent(torrentId: string, magnetUrl: string, title: stri
     console.log(`[Torrent] Download complete: ${torrent._myCinemaTitle || title}`)
     // A slot just freed up — start the next queued download.
     void pumpDownloadQueue()
+    schedulePostDownloadPowerActionCheck()
 
     const shouldAutoExtract = Boolean(torrent._myCinemaArchiveType && !diskInfo.hasPlayableVideo)
     if (!shouldAutoExtract) {
@@ -8522,6 +8871,26 @@ function extractDownloadArchiveById(
     return Promise.resolve({ ok: true })
   }
   pendingExtractionIds.add(id)
+
+  // Surface queued feedback immediately if another extraction is already running.
+  if (activeExtractionControllers.size > 0) {
+    const dbRow = db.getDownloads().find((d: any) => d.id === id)
+    const live = downloadRecordsCache.get(id)
+    const queuedRecord = live ? { ...(dbRow || {}), ...live } : dbRow
+    if (queuedRecord) {
+      const next = {
+        ...queuedRecord,
+        status: 'extracting',
+        progress: 0,
+        downloadSpeed: 'Queued for extraction...',
+        timeRemaining: 'Waiting in extraction queue',
+        extractPhase: 'checking',
+        errorMessage: null,
+      }
+      downloadRecordsCache.set(id, next)
+      broadcastToWindows('torrent-progress', next)
+    }
+  }
 
   const run = async () => {
     const controller = new AbortController()
@@ -8706,9 +9075,7 @@ ipcMain.handle('extract-download-archive', async (_, id: string) => {
 
 async function autoResumeDownloads() {
   cleanupStaleExtractionStagingDirs(getDownloadPath())
-  const downloads = [...db.getDownloads()].sort(
-    (a: any, b: any) => new Date(a.addedAt || 0).getTime() - new Date(b.addedAt || 0).getTime()
-  )
+  const downloads = [...db.getDownloads()].sort(compareDownloadQueueOrder)
   // Stale 'downloading' rows from the last session aren't actually running —
   // if left as-is they'd occupy phantom slots and deadlock the queue.
   // Stale 'extracting' rows are restored to 'done' so the user can trigger Extract cleanly.
@@ -8763,6 +9130,13 @@ async function handleStartTorrentDownload(
       download.magnet === enrichedMagnetUrl && download.status !== 'error'
     ))
     if (existingDownload) {
+      if (existingDownload.status === 'paused') {
+        pausedTorrentIds.delete(existingDownload.id)
+        await startDownloadRespectingQueue(existingDownload.id, enrichedMagnetUrl, existingDownload.title || title || 'Torrent Download', existingDownload.progress || 0)
+        BrowserWindow.getAllWindows().forEach(w => {
+          if (!w.isDestroyed()) w.webContents.send('downloads-changed')
+        })
+      }
       notifyDownloadAdded(existingDownload.name || existingDownload.title || 'Torrent Download')
       return existingDownload.id
     }
@@ -8825,15 +9199,42 @@ async function handleStartHttpDownload(params: {
   popupContext?: PopupMediaContext
 }): Promise<string | false> {
   try {
+    const targetSession = (params.triggeringWc && !params.triggeringWc.isDestroyed())
+      ? params.triggeringWc.session
+      : getPopupSession()
+    const buildCookieResolver = () => async (targetUrl: string): Promise<string | undefined> => {
+      try {
+        const cookies = await targetSession.cookies.get({ url: targetUrl })
+        if (!cookies.length) return undefined
+        return cookies.map(c => `${c.name}=${c.value}`).join('; ')
+      } catch {
+        return undefined
+      }
+    }
+
     const existingDownload = db.getDownloads().find((download: any) => (
       download.magnet === params.url && download.status !== 'error'
     ))
     if (existingDownload) {
+      httpDownloadSessionContextMap.set(existingDownload.id, {
+        referrer: params.referrer,
+        resolveCookies: buildCookieResolver(),
+      })
+      if (existingDownload.status === 'paused') {
+        await startDownloadRespectingQueue(existingDownload.id, params.url, existingDownload.title || params.fileName, existingDownload.progress || 0)
+        BrowserWindow.getAllWindows().forEach(w => {
+          if (!w.isDestroyed()) w.webContents.send('downloads-changed')
+        })
+      }
       notifyDownloadAdded(existingDownload.name || existingDownload.title || params.fileName, params.triggeringWc)
       return existingDownload.id
     }
 
     const id = crypto.randomUUID()
+    httpDownloadSessionContextMap.set(id, {
+      referrer: params.referrer,
+      resolveCookies: buildCookieResolver(),
+    })
     const resolved = resolveHttpDownloadInfo({
       url: params.url,
       urlChain: params.urlChain,
@@ -10323,6 +10724,7 @@ ipcMain.handle('ft-get-feed', (_e, options?: Partial<{
   limit: number
   search: string | null
   sortOrder: 'newest' | 'oldest'
+  dateFilter: 'all' | 'today' | 'week'
 }>) => ftGuard('getFeed', () => {
   const feed = focusTube.getFeed({
     categoryId: options?.categoryId ?? null,
@@ -10332,6 +10734,7 @@ ipcMain.handle('ft-get-feed', (_e, options?: Partial<{
     limit: options?.limit ?? 60,
     search: options?.search ?? null,
     sortOrder: options?.sortOrder ?? 'newest',
+    dateFilter: options?.dateFilter ?? 'all',
   })
   // Automatically queue background duration enrichment for videos in active feed missing duration
   const missing = feed
@@ -10474,7 +10877,7 @@ ipcMain.handle('ft-search-videos', async (_e, input: { query: string; limit?: nu
     return await focusTubeFeed.searchYouTubeVideos(q, limit, sp)
   } catch (err: any) {
     console.error('[FocusTube] Video search failed:', err?.message)
-    return []
+    throw new Error(err?.message || 'Failed to search YouTube.')
   }
 })
 
@@ -10574,7 +10977,9 @@ ipcMain.handle('ft-youtube-import-refresh', async (_event, input: { channelIds?:
     : []
   const requestId = typeof input?.requestId === 'string' ? input.requestId.slice(0, 100) : ''
   try {
+    const refreshedChannelIds: string[] = []
     const result = await focusTubeFeed.refreshChannels(channelIds, ({ completed, total, result: item }) => {
+      if (item.ok) refreshedChannelIds.push(item.channelId)
       for (const window of BrowserWindow.getAllWindows()) {
         if (window.isDestroyed()) continue
         window.webContents.send('ft-youtube-import-refresh-progress', {
@@ -10586,9 +10991,11 @@ ipcMain.handle('ft-youtube-import-refresh', async (_event, input: { channelIds?:
           added: item.added,
           error: item.error,
         })
-        if (item.ok) broadcastFeedUpdated({ added: item.added, channelIds: [item.channelId] })
       }
     })
+    if (refreshedChannelIds.length > 0) {
+      broadcastFeedUpdated({ added: result.added, channelIds: refreshedChannelIds })
+    }
     return result
   } catch (err: any) {
     console.error('[FocusTube] Imported feed refresh failed:', err?.message || 'Unknown error')
@@ -10636,19 +11043,38 @@ ipcMain.handle('ft-add-channel', async (_e, input: { query: string; categoryIds:
 // Subscribes directly from a search result (avatar/handle already known — no
 // re-resolve, so the search-list logo is what gets stored).
 ipcMain.handle('ft-subscribe-channel', async (_e, input: {
-  channel: { channelId: string; title: string; handle?: string | null; avatarUrl?: string | null; url?: string | null }
+  channel: { channelId: string; title: string; handle?: string | null; avatarUrl?: string | null; url?: string | null; videoId?: string }
   categoryIds: number[]
 }) => {
   try {
     const picked = input.channel
-    if (!picked || !picked.channelId) throw new Error('Pick a channel from the results first')
+    if (!picked) throw new Error('Pick a channel from the results first')
+
+    let channelId = String(picked.channelId || '').trim()
+    let title = String(picked.title || '').trim()
+    let handle = picked.handle ?? null
+    let avatarUrl = picked.avatarUrl ?? null
+
+    if (!channelId && picked.videoId) {
+      const details = await focusTubeFeed.fetchVideoDetails(picked.videoId)
+      if (details?.channelId) {
+        channelId = details.channelId
+        if (!title || /\band\s+\d+\s+more\b/i.test(title)) {
+          title = details.channelTitle || title || channelId
+        }
+        if (!handle && details.channelHandle) handle = details.channelHandle
+        if (!avatarUrl && details.channelAvatarUrl) avatarUrl = details.channelAvatarUrl
+      }
+    }
+
+    if (!channelId) throw new Error('Could not resolve this channel ID. Please try again.')
     return await subscribeResolvedChannel(
       {
-        channelId: picked.channelId,
-        title: picked.title || picked.channelId,
-        handle: picked.handle ?? null,
-        avatarUrl: picked.avatarUrl ?? null,
-        url: picked.url ?? `https://www.youtube.com/channel/${picked.channelId}`,
+        channelId,
+        title: title || channelId,
+        handle,
+        avatarUrl,
+        url: picked.url ?? `https://www.youtube.com/channel/${channelId}`,
       },
       input.categoryIds,
     )

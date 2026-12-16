@@ -35,7 +35,7 @@ export interface DownloadSiteConfig {
 export const DOWNLOAD_SITES: DownloadSiteConfig[] = [
   {
     id: 'hdmovies',
-    name: 'HD Movies Hub',
+    name: 'HDHub4u',
     shortLabel: 'HD',
     portalUrl: 'https://hdhub4u.bi/',
     searchTemplate: '/search.html?q={query}',
@@ -45,8 +45,8 @@ export const DOWNLOAD_SITES: DownloadSiteConfig[] = [
   },
   {
     id: 'catmovies',
-    name: 'Cat Movies HD',
-    shortLabel: 'CAT',
+    name: 'KatmovieHD',
+    shortLabel: 'KAT',
     portalUrl: 'https://katworld.net/',
     // SPA with JS-only inline search: URL query params are ignored, so open
     // the homepage and let the app auto-type the title into its search box.
@@ -669,7 +669,10 @@ async function scrapePortal(config: DownloadSiteConfig): Promise<{ domain: strin
   } catch {
     const fallback = DEFAULT_FALLBACK_MIRRORS[config.id]
     if (fallback) {
-      return { domain: fallback, verified: true }
+      const status = await verifyMirrorAlive(fallback, 2500)
+      if (status !== 'dead') {
+        return { domain: fallback, verified: status === 'alive' }
+      }
     }
     throw new Error('Failed to reach portal page')
   }
@@ -722,7 +725,12 @@ async function scrapePortal(config: DownloadSiteConfig): Promise<{ domain: strin
 
   if (candidates.length === 0) {
     const fallback = DEFAULT_FALLBACK_MIRRORS[config.id]
-    if (fallback) return { domain: fallback, verified: true }
+    if (fallback) {
+      const status = await verifyMirrorAlive(fallback, 2500)
+      if (status !== 'dead') {
+        return { domain: fallback, verified: status === 'alive' }
+      }
+    }
     throw new Error('No mirror link found on portal page')
   }
 
@@ -739,9 +747,12 @@ async function scrapePortal(config: DownloadSiteConfig): Promise<{ domain: strin
     }
   }
 
-  if (firstUnknown) return { domain: firstUnknown, verified: true }
+  if (firstUnknown) return { domain: firstUnknown, verified: false }
   const fallback = DEFAULT_FALLBACK_MIRRORS[config.id]
-  if (fallback) return { domain: fallback, verified: true }
+  if (fallback) {
+    const status = await verifyMirrorAlive(fallback, 2500)
+    return { domain: fallback, verified: status === 'alive' }
+  }
   throw new Error('NO_LIVE_MIRROR')
 }
 
@@ -754,11 +765,16 @@ async function doResolveDomain(
   const config = getConfig(siteId)
   if (!config) throw new Error(`Unknown download site: ${siteId}`)
 
-  // 1. Try remote links first (quick-verified with 2.5s timeout)
+  // 1. Try fresh remote links first when not forcing a live scrape
+  let remoteCache: { updatedAt: string | null; sites: Record<string, RemoteSiteEntry> } | null = null
+  const getRemoteOnce = async () => {
+    if (!remoteCache) remoteCache = await fetchRemoteDomains()
+    return remoteCache?.sites[siteId] || null
+  }
+
   if (!options.forceRefresh) {
     try {
-      const remote = await fetchRemoteDomains()
-      const remoteEntry = remote?.sites[siteId]
+      const remoteEntry = await getRemoteOnce()
       if (remoteEntry?.domain && isRemoteFresh(remoteEntry)) {
         const liveness = await verifyMirrorAlive(remoteEntry.domain, 2500)
         if (liveness !== 'dead') {
@@ -776,19 +792,37 @@ async function doResolveDomain(
     console.error(`[DownloadSites] Portal resolve failed for ${siteId}:`, err)
   }
 
-  // 3. Fallback to cached entry if present
+  // 3. Fallback to remote sites.json even during forceRefresh or if > 7 days old,
+  // as long as the mirror responds alive.
+  try {
+    const remoteEntry = await getRemoteOnce()
+    if (remoteEntry?.domain) {
+      const liveness = await verifyMirrorAlive(remoteEntry.domain, 2500)
+      if (liveness !== 'dead') {
+        return rememberResolvedDomain(siteId, remoteEntry.domain, 'remote', liveness === 'alive')
+      }
+    }
+  } catch {}
+
+  // 3. Fallback to verified default working mirror or cached entry
   const cache = loadCache()
   if (cache[siteId]?.domain) {
-    return cache[siteId]
+    const cacheStatus = await verifyMirrorAlive(cache[siteId].domain, 2000).catch(() => 'unknown' as const)
+    if (cacheStatus !== 'dead') {
+      return { ...cache[siteId], verified: cacheStatus === 'alive' }
+    }
   }
 
   // 4. Fallback to known default working mirror
   const fallback = DEFAULT_FALLBACK_MIRRORS[siteId]
   if (fallback) {
-    return rememberResolvedDomain(siteId, fallback, 'portal-fallback', true)
+    const status = await verifyMirrorAlive(fallback, 2000).catch(() => 'unknown' as const)
+    if (status !== 'dead') {
+      return rememberResolvedDomain(siteId, fallback, 'portal-fallback', status === 'alive')
+    }
   }
 
-  throw new Error('Is site ka koi working link abhi live nahi lag raha. Thodi der baad retry karo ya dusri site try karo.')
+  throw new Error('No working mirror for this site appears live right now. Please retry in a moment or try another site.')
 }
 
 function resolveDomain(siteId: string, options: { forceRefresh?: boolean } = {}): Promise<DownloadSiteCacheEntry> {
@@ -807,7 +841,7 @@ const inFlightRefreshes = new Set<string>()
 function refreshInBackground(siteId: string): void {
   if (inFlightRefreshes.has(siteId)) return
   inFlightRefreshes.add(siteId)
-  doResolveDomain(siteId, { forceRefresh: true })
+  doResolveDomain(siteId, { forceRefresh: false })
     .catch((err) => {
       console.warn(`[DownloadSites] Background refresh for ${siteId} failed:`, err)
     })
@@ -868,21 +902,7 @@ export async function resolveDownloadSiteUrl(
     }
   }
 
-  // 3. Stale-While-Revalidate: If we have an existing cached domain within 7 days and not force-refreshing,
-  // return immediately to avoid blocking user interaction, and update in background!
-  if (!options.forceRefresh && cached?.domain && cacheAge < 7 * 24 * 60 * 60 * 1000) {
-    refreshInBackground(siteId)
-    return {
-      siteId,
-      domain: cached.domain,
-      searchUrl: buildSearchUrl(cached.domain, config.searchTemplate, cleanTitle, year),
-      source: 'cache',
-      updatedAt: cached.updatedAt,
-      stale: false
-    }
-  }
-
-  // 4. No cache / force refresh: resolve fast
+  // 3. Expired (> 24h) / No cache / force refresh: resolve live mirror before opening
   const resolved = await resolveDomain(siteId, options)
   return {
     siteId,

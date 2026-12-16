@@ -10,6 +10,7 @@ interface QuickSubscribeModalProps {
     title: string
     handle?: string | null
     avatarUrl?: string | null
+    videoId?: string
   }
   categories: FtCategory[]
   onClose: () => void
@@ -50,6 +51,7 @@ const QuickSubscribeModal: React.FC<QuickSubscribeModalProps> = ({
           title: channel.title,
           handle: channel.handle ?? null,
           avatarUrl: channel.avatarUrl ?? null,
+          videoId: channel.videoId,
         },
         [catId],
       )
@@ -58,7 +60,8 @@ const QuickSubscribeModal: React.FC<QuickSubscribeModalProps> = ({
         setSubscribingId(null)
         return
       }
-      onSubscribed(channel.channelId)
+      const subscribedId = (res && 'channelId' in res && res.channelId) ? res.channelId : channel.channelId
+      onSubscribed(subscribedId)
       onClose()
     } catch (err: any) {
       setError(err?.message || 'Failed to subscribe')

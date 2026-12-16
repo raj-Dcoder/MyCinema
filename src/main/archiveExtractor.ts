@@ -344,7 +344,9 @@ export async function inspectZipCentralDirectory(archivePath: string): Promise<A
 async function inspectWithTarListing(archivePath: string, format: ArchiveFormat, archiveSizeBytes: number): Promise<ArchiveInspection> {
   return await new Promise((resolve) => {
     const tarBin = process.platform === 'win32' ? 'tar.exe' : 'tar'
-    execFile(tarBin, ['-tvf', archivePath], { timeout: 15000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+    execFile(tarBin, ['-tvf', archivePath], { timeout: 15000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const diag = `${stderr || ''} ${err?.message || ''}`
+      const detectedEncrypted = /(passphrase|password|encrypted|wrong key|headers are encrypted)/i.test(diag)
       if (err || !stdout) {
         resolve({
           archivePath,
@@ -353,7 +355,7 @@ async function inspectWithTarListing(archivePath: string, format: ArchiveFormat,
           totalUncompressedBytes: Math.ceil(archiveSizeBytes * 1.15),
           isSizeEstimated: true,
           entryCount: 1,
-          isEncrypted: false,
+          isEncrypted: detectedEncrypted,
           hasUnsupportedZipMethod: false,
           entries: []
         })
@@ -380,7 +382,7 @@ async function inspectWithTarListing(archivePath: string, format: ArchiveFormat,
         totalUncompressedBytes: totalSize > 0 ? totalSize : Math.ceil(archiveSizeBytes * 1.15),
         isSizeEstimated: totalSize <= 0,
         entryCount: Math.max(1, count),
-        isEncrypted: false,
+        isEncrypted: detectedEncrypted,
         hasUnsupportedZipMethod: false,
         entries: []
       })
@@ -797,7 +799,22 @@ export async function extractDownloadArchive(opts: ExtractArchiveOptions): Promi
     }
 
     const finalTargetDir = resolveUniqueFolderPath(destinationRoot, preferredFolderName)
-    await fs.promises.rename(sourceContentDir, finalTargetDir)
+    let renamed = false
+    let lastRenameErr: any = null
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        await fs.promises.rename(sourceContentDir, finalTargetDir)
+        renamed = true
+        break
+      } catch (renameErr: any) {
+        lastRenameErr = renameErr
+        if (renameErr?.code !== 'EBUSY' && renameErr?.code !== 'EPERM' && renameErr?.code !== 'EACCES') {
+          throw renameErr
+        }
+        await new Promise(r => setTimeout(r, 250 * (attempt + 1)))
+      }
+    }
+    if (!renamed && lastRenameErr) throw lastRenameErr
     if (sourceContentDir !== stageDir) {
       await fs.promises.rm(stageDir, { recursive: true, force: true }).catch(() => {})
     }
@@ -815,6 +832,9 @@ export async function extractDownloadArchive(opts: ExtractArchiveOptions): Promi
 
     const totalCommittedBytes = committedVideos.reduce((sum, v) => sum + v.size, 0)
     const archiveDeleted = await removeFileWithRetry(archivePath)
+    if (archiveDeleted) {
+      await cleanupMultipartSiblings(archivePath)
+    }
 
     // If the archive lived alone inside its per-torrent UUID directory, remove the empty wrapper folder
     if (archiveDeleted && opts.wrapperFolderToCleanIfEmpty) {
@@ -853,6 +873,34 @@ export async function extractDownloadArchive(opts: ExtractArchiveOptions): Promi
       error: err?.message || 'Unable to extract archive.'
     }
   }
+}
+
+async function cleanupMultipartSiblings(primaryArchivePath: string): Promise<void> {
+  try {
+    const dir = path.dirname(primaryArchivePath)
+    const base = path.basename(primaryArchivePath)
+    const entries = await fs.promises.readdir(dir)
+
+    const partRarMatch = base.match(/^(.*)\.part\d+\.rar$/i)
+    const splitNumMatch = base.match(/^(.*\.(?:zip|7z|rar))\.001$/i)
+    const oldRarMatch = !partRarMatch && /\.rar$/i.test(base) ? base.slice(0, -4) : null
+
+    for (const entry of entries) {
+      if (entry === base) continue
+      const lower = entry.toLowerCase()
+      let isSibling = false
+      if (partRarMatch && lower.startsWith(`${partRarMatch[1].toLowerCase()}.part`) && lower.endsWith('.rar')) {
+        isSibling = true
+      } else if (splitNumMatch && lower.startsWith(`${splitNumMatch[1].toLowerCase()}.`) && /\.\d{3}$/.test(lower)) {
+        isSibling = true
+      } else if (oldRarMatch && lower.startsWith(`${oldRarMatch.toLowerCase()}.`) && /\.(?:r\d{2,3}|rev)$/.test(lower)) {
+        isSibling = true
+      }
+      if (isSibling) {
+        await removeFileWithRetry(path.join(dir, entry))
+      }
+    }
+  } catch {}
 }
 
 export function cleanupStaleExtractionStagingDirs(downloadRoot: string): void {

@@ -1,12 +1,24 @@
-import React, { useState, useMemo } from 'react'
-import { Megaphone, Search, Tag, CheckCircle2, ChevronDown, ChevronUp, Clock, Filter, ArrowUpRight, ShieldCheck, Wrench, Layers, Bug } from 'lucide-react'
+import React, { useState, useMemo, useEffect } from 'react'
+import { Megaphone, Search, Tag, CheckCircle2, ChevronDown, ChevronUp, Clock, Filter, ArrowUpRight, ShieldCheck, Wrench, Layers, Bug, RefreshCw, Download, AlertTriangle } from 'lucide-react'
 import { APP_UPDATES, AppRelease, normalizeUpdate, ReleaseUpdateItem } from '../data/updates'
 import { ReportBugModal } from '../components/ReportBugModal'
+import PageHeader from '../components/PageHeader'
+
+interface LiveUpdaterState {
+  status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
+  version?: string
+  percent?: number
+  error?: string
+  checkedAt?: string
+  ready?: boolean
+}
 
 const Updates: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedVersion, setSelectedVersion] = useState<string>('all')
   const [isBugModalOpen, setIsBugModalOpen] = useState(false)
+  const [appVersion, setAppVersion] = useState<string | null>(null)
+  const [updaterState, setUpdaterState] = useState<LiveUpdaterState>({ status: 'idle' })
   const [showReportBugNewBadge, setShowReportBugNewBadge] = useState(() => {
     try {
       return localStorage.getItem('mycinema_report_bug_badge_seen_v1') !== 'true'
@@ -14,6 +26,64 @@ const Updates: React.FC = () => {
       return false
     }
   })
+
+  useEffect(() => {
+    window.api?.getAppVersion?.().then((v: string) => {
+      if (v) setAppVersion(v.startsWith('v') ? v : `v${v}`)
+    }).catch(() => {})
+    window.api?.getUpdateStatus?.().then((status: any) => {
+      if (status) {
+        setUpdaterState({
+          status: status.ready ? 'downloaded' : (status.status || 'idle'),
+          version: status.version,
+          percent: status.percent,
+          error: status.error,
+          checkedAt: status.checkedAt,
+          ready: Boolean(status.ready)
+        })
+      }
+    }).catch(() => {})
+    const unsubStatus = window.api?.onUpdateStatusChanged?.((next: any) => {
+      if (next) {
+        setUpdaterState((prev) => ({
+          ...prev,
+          ...next,
+          ready: next.status === 'downloaded' ? true : prev.ready
+        }))
+      }
+    })
+    const unsubDownloaded = window.api?.onUpdateDownloaded?.((info: { version?: string }) => {
+      setUpdaterState({
+        status: 'downloaded',
+        version: info?.version,
+        percent: 100,
+        ready: true
+      })
+    })
+    return () => {
+      unsubStatus?.()
+      unsubDownloaded?.()
+    }
+  }, [])
+
+  const handleCheckForUpdates = async () => {
+    setUpdaterState((prev) => ({ ...prev, status: 'checking', error: undefined }))
+    try {
+      const next = await window.api?.checkForUpdates?.()
+      if (next) {
+        setUpdaterState((prev) => ({
+          ...prev,
+          ...next,
+          ready: next.status === 'downloaded' ? true : prev.ready
+        }))
+      }
+    } catch (err: any) {
+      setUpdaterState({
+        status: 'error',
+        error: err?.message || 'Could not check for updates.'
+      })
+    }
+  }
 
   const handleOpenBugModal = () => {
     setShowReportBugNewBadge(false)
@@ -33,11 +103,23 @@ const Updates: React.FC = () => {
     return initial
   })
 
+  const isFiltering = searchQuery.trim().length > 0 || selectedVersion !== 'all'
+  const [filterExpandOverrides, setFilterExpandOverrides] = useState<Record<string, boolean>>({})
+
+  useEffect(() => {
+    setFilterExpandOverrides({})
+  }, [searchQuery, selectedVersion])
+
   const toggleExpand = (version: string) => {
+    if (isFiltering) {
+      setFilterExpandOverrides((prev) => {
+        const current = prev[version] !== undefined ? prev[version] : true
+        return { ...prev, [version]: !current }
+      })
+      return
+    }
     setExpandedVersions((prev) => {
-      const current = prev[version] !== undefined
-        ? prev[version]
-        : (searchQuery.trim().length > 0 || selectedVersion !== 'all' || false)
+      const current = Boolean(prev[version])
       return {
         ...prev,
         [version]: !current
@@ -50,7 +132,8 @@ const Updates: React.FC = () => {
     APP_UPDATES.forEach((rel) => {
       next[rel.version] = true
     })
-    setExpandedVersions(next)
+    if (isFiltering) setFilterExpandOverrides(next)
+    else setExpandedVersions(next)
   }
 
   const collapseAll = () => {
@@ -58,7 +141,8 @@ const Updates: React.FC = () => {
     APP_UPDATES.forEach((rel) => {
       next[rel.version] = false
     })
-    setExpandedVersions(next)
+    if (isFiltering) setFilterExpandOverrides(next)
+    else setExpandedVersions(next)
   }
 
   // Filtered releases based on search query and version filter
@@ -109,32 +193,49 @@ const Updates: React.FC = () => {
   }
 
   const latestVersion = APP_UPDATES[0]?.version || 'v1.45.0'
+  const displayedCurrentVersion = appVersion || latestVersion
 
   return (
-    <div className="updates-page space-y-8 pb-16 font-sans">
+    <div className="updates-page space-y-6 pb-16 font-sans">
       {/* Page Header */}
-      <div className="updates-header flex flex-col md:flex-row md:items-center justify-between gap-6 pb-4 border-b border-white/5">
-        <div className="flex items-center gap-4">
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-primary/20 to-primary/5 text-primary border border-primary/20 shadow-lg shadow-primary/10">
-            <Megaphone size={26} strokeWidth={2.2} />
-          </div>
-          <div>
-            <div className="flex items-center gap-3">
-              <h2 className="text-3xl font-black text-white tracking-tighter uppercase italic">
-                Updates
-              </h2>
-              <span className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/15 px-2.5 py-0.5 text-xs font-bold text-primary">
-                Current {latestVersion}
+      <PageHeader
+        icon={<Megaphone size={22} />}
+        title="Updates"
+        subtitle="Release notes, improvements, and live app updater status"
+        className="updates-header"
+        titleExtra={
+          <span className="updates-installed-badge inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/15 px-2.5 py-0.5 text-xs font-bold text-primary">
+            Installed {displayedCurrentVersion}
+          </span>
+        }
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+          {updaterState.ready || updaterState.status === 'downloaded' ? (
+            <button
+              type="button"
+              onClick={() => window.api?.installUpdate?.()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/20 px-3 py-1.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/30 transition-all"
+            >
+              <Download size={13} />
+              <span>Restart &amp; Install{updaterState.version ? ` v${updaterState.version.replace(/^v/, '')}` : ''}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleCheckForUpdates()}
+              disabled={updaterState.status === 'checking' || updaterState.status === 'downloading'}
+              className="updates-action-btn inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-bold text-white/80 hover:bg-white/10 hover:text-white transition-all disabled:opacity-50"
+            >
+              <RefreshCw size={13} className={updaterState.status === 'checking' || updaterState.status === 'downloading' ? 'animate-spin' : ''} />
+              <span>
+                {updaterState.status === 'checking'
+                  ? 'Checking…'
+                  : updaterState.status === 'downloading'
+                    ? `Downloading ${updaterState.percent ?? 0}%`
+                    : 'Check for Updates'}
               </span>
-            </div>
-            <p className="text-white/40 font-medium text-xs mt-0.5">
-              Release notes, improvements, and changes across every version
-            </p>
-          </div>
-        </div>
-
-        {/* Quick actions & stats */}
-        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+            </button>
+          )}
           <button
             type="button"
             onClick={handleOpenBugModal}
@@ -166,7 +267,49 @@ const Updates: React.FC = () => {
             Collapse All
           </button>
         </div>
-      </div>
+        }
+      />
+
+      {/* Live Updater Status Banner */}
+      {updaterState.status !== 'idle' && (
+        <div
+          role={updaterState.status === 'error' ? 'alert' : 'status'}
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs font-semibold ${
+            updaterState.status === 'error'
+              ? 'border-red-400/25 bg-red-500/10 text-red-200'
+              : updaterState.status === 'downloaded' || updaterState.ready
+                ? 'border-emerald-400/25 bg-emerald-500/10 text-emerald-200'
+                : 'border-white/10 bg-white/[0.03] text-white/75'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            {updaterState.status === 'error' ? (
+              <AlertTriangle size={15} className="shrink-0 text-red-400" />
+            ) : updaterState.status === 'checking' || updaterState.status === 'downloading' ? (
+              <RefreshCw size={15} className="shrink-0 animate-spin text-primary" />
+            ) : (
+              <CheckCircle2 size={15} className="shrink-0 text-emerald-400" />
+            )}
+            <span className="break-words">
+              {updaterState.status === 'checking' && 'Checking for new releases…'}
+              {updaterState.status === 'available' && `Update v${String(updaterState.version || '').replace(/^v/, '')} found — preparing download…`}
+              {updaterState.status === 'downloading' && `Downloading update${updaterState.version ? ` v${updaterState.version.replace(/^v/, '')}` : ''} (${updaterState.percent ?? 0}%)…`}
+              {updaterState.status === 'downloaded' && `Update${updaterState.version ? ` v${updaterState.version.replace(/^v/, '')}` : ''} is downloaded and ready to install.`}
+              {updaterState.status === 'not-available' && `You are up to date on ${displayedCurrentVersion}.`}
+              {updaterState.status === 'error' && (updaterState.error || 'Could not check for updates.')}
+            </span>
+          </div>
+          {(updaterState.status === 'downloaded' || updaterState.ready) && (
+            <button
+              type="button"
+              onClick={() => window.api?.installUpdate?.()}
+              className="rounded-lg bg-emerald-500 px-3 py-1.5 text-[11px] font-black uppercase tracking-wider text-black hover:bg-emerald-400 transition-colors"
+            >
+              Restart &amp; Install
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Filter and Search Bar */}
       <div className="flex flex-col sm:flex-row items-center gap-3">
@@ -228,11 +371,11 @@ const Updates: React.FC = () => {
         </div>
       ) : (
         <div className="space-y-6">
-          {filteredReleases.map((release, index) => {
+          {filteredReleases.map((release) => {
             const isLatest = release.version === latestVersion
-            const isExpanded = expandedVersions[release.version] !== undefined
-              ? expandedVersions[release.version]
-              : (searchQuery.trim().length > 0 || selectedVersion !== 'all')
+            const isExpanded = isFiltering
+              ? (filterExpandOverrides[release.version] !== undefined ? filterExpandOverrides[release.version] : true)
+              : Boolean(expandedVersions[release.version])
             const normalizedUpdates = release.updates.map((u) => normalizeUpdate(u))
             const updateCount = normalizedUpdates.length
 
@@ -241,14 +384,16 @@ const Updates: React.FC = () => {
                 key={release.version}
                 className={`updates-release-card relative overflow-hidden rounded-2xl border transition-all duration-200 ${
                   isLatest
-                    ? 'is-latest border-primary/30 bg-gradient-to-b from-primary/[0.08] via-white/[0.02] to-[#070b11] shadow-[0_8px_30px_rgba(229,9,20,0.06)]'
-                    : 'border-white/5 bg-[#0a0f18]/80 hover:border-white/10'
+                    ? 'is-latest border-primary/35 bg-[#0d121b] shadow-[0_8px_30px_rgba(229,9,20,0.08)]'
+                    : 'border-white/10 bg-[#0d121b] hover:border-white/20'
                 }`}
               >
                 {/* Header banner */}
-                <div
+                <button
+                  type="button"
                   onClick={() => toggleExpand(release.version)}
-                  className="updates-release-header flex items-center justify-between p-5 cursor-pointer select-none gap-4"
+                  aria-expanded={isExpanded}
+                  className="updates-release-header flex w-full items-center justify-between p-5 text-left cursor-pointer select-none gap-4"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
                     <span
@@ -277,24 +422,20 @@ const Updates: React.FC = () => {
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 shrink-0">
                     <span className="text-[11px] font-semibold text-white/40 hidden sm:inline">
                       {isExpanded ? 'Hide' : 'View'}
                     </span>
-                    <button
-                      type="button"
-                      className="updates-chevron-btn flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-white/60 hover:text-white"
-                      aria-label={isExpanded ? 'Collapse' : 'Expand'}
-                    >
+                    <span className="updates-chevron-btn flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-white/60">
                       {isExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                    </button>
+                    </span>
                   </div>
-                </div>
+                </button>
 
                 {/* Summary (always visible if available) */}
                 {release.summary && (
                   <div className="updates-release-summary px-5 pb-3 -mt-1">
-                    <p className="text-xs font-medium text-white/60 leading-relaxed">
+                    <p className="text-xs font-medium text-white/70 leading-relaxed">
                       {release.summary}
                     </p>
                   </div>
@@ -325,7 +466,7 @@ const Updates: React.FC = () => {
                               )}
                             </div>
                             {update.description && (
-                              <p className="updates-item-desc text-[11px] font-medium leading-relaxed text-white/50">
+                              <p className="updates-item-desc text-[11px] font-medium leading-relaxed text-white/60">
                                 {update.description}
                               </p>
                             )}

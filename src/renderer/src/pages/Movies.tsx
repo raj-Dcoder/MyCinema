@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState, useRef, useCallback } from 'react'
 import { Video } from '../types'
-import VideoCard from '../components/VideoCard'
-import { ArrowUpDown, Check, Film, Search, X, BellRing } from 'lucide-react'
+import VideoCard, { VideoCardSkeleton } from '../components/VideoCard'
+import PageHeader from '../components/PageHeader'
+import { ArrowUpDown, Check, Film, Search, X, BellRing, AlertCircle, RefreshCw } from 'lucide-react'
 import { groupMovieCards } from '../utils/mediaVersions'
 import { safeGetFollowedMovies } from '../utils/streamResume'
 import FollowedMoviesModal from '../components/FollowedMoviesModal'
@@ -14,6 +15,7 @@ interface MoviesProps {
 const Movies: React.FC<MoviesProps> = ({ onPlay, onShowDetail }) => {
   const [movies, setMovies] = useState<Video[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [activeFilter, setActiveFilter] = useState('All')
   const [sortBy, setSortBy] = useState('newest')
@@ -33,28 +35,32 @@ const Movies: React.FC<MoviesProps> = ({ onPlay, onShowDetail }) => {
     void loadFollowed()
   }, [loadFollowed])
 
-  const fetchMovies = async () => {
+  const fetchMovies = useCallback(async () => {
     if (isInitialLoad.current) {
       setLoading(true)
     }
 
     try {
+      setLoadError(null)
       const allVideos: Video[] = await window.api.getVideos()
       
       const isMovie = (v: Video) => 
         v.type === 'movie'
 
       setMovies(groupMovieCards(allVideos.filter(isMovie)))
+    } catch (err) {
+      console.error('[Movies] Failed to fetch movies:', err)
+      setLoadError('Could not load your movie library.')
     } finally {
       setLoading(false)
       isInitialLoad.current = false
     }
-  }
+  }, [])
 
   useEffect(() => {
-    fetchMovies()
-    return window.api.onLibraryUpdated(fetchMovies)
-  }, [])
+    void fetchMovies()
+    return window.api.onLibraryUpdated(() => { void fetchMovies() })
+  }, [fetchMovies])
 
   const filteredMovies = useMemo(() => {
     const query = searchQuery.trim().toLowerCase()
@@ -85,7 +91,23 @@ const Movies: React.FC<MoviesProps> = ({ onPlay, onShowDetail }) => {
       if (sortBy === 'name') return (a.title || '').localeCompare(b.title || '', undefined, { numeric: true, sensitivity: 'base' })
       if (sortBy === 'year') return (b.release_year || 0) - (a.release_year || 0)
       if (sortBy === 'rating') return (b.vote_average || 0) - (a.vote_average || 0)
-      if (sortBy === 'progress') return (b.last_watched_time || 0) - (a.last_watched_time || 0)
+      if (sortBy === 'progress') {
+        const ratioOf = (v: Video) => {
+          if (v.completed) return 1
+          if (v.isExternal && typeof v.progress_percent === 'number') {
+            return Math.max(0, Math.min(1, v.progress_percent / 100))
+          }
+          const duration = v.duration || 0
+          const watched = v.last_watched_time || 0
+          if (duration > 0) return Math.max(0, Math.min(1, watched / duration))
+          return watched > 0 ? 0.01 : 0
+        }
+        const ratioDiff = ratioOf(b) - ratioOf(a)
+        if (Math.abs(ratioDiff) > 0.0001) return ratioDiff
+        const timeDiff = (b.last_watched_time || 0) - (a.last_watched_time || 0)
+        if (timeDiff !== 0) return timeDiff
+        return (b.id || 0) - (a.id || 0)
+      }
       return (b.id || 0) - (a.id || 0)
     })
   }, [movies, searchQuery, activeFilter, sortBy])
@@ -107,19 +129,12 @@ const Movies: React.FC<MoviesProps> = ({ onPlay, onShowDetail }) => {
           : 'Progress'
 
   return (
-    <div className="space-y-10">
-      <div className="flex flex-wrap items-start justify-between gap-5">
-        <div className="flex items-center gap-4">
-          <div className="p-4 bg-primary/10 rounded-2xl text-primary">
-            <Film size={32} />
-          </div>
-          <div>
-            <h2 className="text-4xl font-black text-white tracking-tighter uppercase italic">Movies</h2>
-            <p className="text-white/30 font-bold text-sm tracking-wide">Your collection of cinema</p>
-          </div>
-        </div>
-
-        <div className="flex max-w-full flex-col items-stretch gap-3 lg:items-end">
+    <div className="space-y-6">
+      <PageHeader
+        icon={<Film size={22} />}
+        title="Movies"
+        subtitle="Your collection of cinema"
+        actions={
           <div className="flex flex-wrap items-center justify-end gap-3">
             <div className="cinema-search-box group relative w-full sm:w-[280px]">
               <Search className="cinema-search-icon absolute left-3 top-1/2 -translate-y-1/2 text-white/35 transition-colors group-focus-within:text-primary" size={17} />
@@ -146,7 +161,7 @@ const Movies: React.FC<MoviesProps> = ({ onPlay, onShowDetail }) => {
               <button
                 type="button"
                 onClick={() => setShowSortMenu(value => !value)}
-                className="flex h-11 items-center gap-2 rounded-xl border border-white/10 bg-white/[0.035] px-4 text-[10px] font-black uppercase tracking-widest text-white/70 transition-all hover:bg-white/5 hover:text-white"
+                className="flex h-11 items-center gap-2 rounded-xl border border-line/10 bg-surface/80 px-4 text-[10px] font-black uppercase tracking-widest text-text/75 transition-all hover:bg-surface hover:text-text"
               >
                 <ArrowUpDown size={14} className="text-primary" />
                 {sortLabel}
@@ -155,7 +170,7 @@ const Movies: React.FC<MoviesProps> = ({ onPlay, onShowDetail }) => {
               {showSortMenu && (
                 <>
                   <div className="fixed inset-0 z-[60]" onClick={() => setShowSortMenu(false)} />
-                  <div className="absolute right-0 z-[70] mt-2 w-52 overflow-hidden rounded-xl border border-white/10 bg-[#0b1018] p-1 shadow-2xl backdrop-blur-xl">
+                  <div className="absolute right-0 z-[70] mt-2 w-52 overflow-hidden rounded-xl border border-line/10 bg-surface/95 p-1 shadow-2xl backdrop-blur-xl">
                     {[
                       { id: 'newest', label: 'Recently Added' },
                       { id: 'name', label: 'Name (A-Z)' },
@@ -169,7 +184,7 @@ const Movies: React.FC<MoviesProps> = ({ onPlay, onShowDetail }) => {
                           setSortBy(option.id)
                           setShowSortMenu(false)
                         }}
-                        className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[10px] font-black uppercase tracking-widest text-white/65 transition-colors hover:bg-white/5 hover:text-white"
+                        className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[10px] font-black uppercase tracking-widest text-text/70 transition-colors hover:bg-line/5 hover:text-text"
                       >
                         {option.label}
                         {sortBy === option.id && <Check size={14} className="text-primary" />}
@@ -213,30 +228,46 @@ const Movies: React.FC<MoviesProps> = ({ onPlay, onShowDetail }) => {
               )}
             </button>
           </div>
+        }
+      />
 
-          <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-white/5 bg-white/[0.03] p-1">
-            {['All', 'Unwatched', 'In Progress', 'Watched', 'Watchlist'].map(filter => (
-              <button
-                key={filter}
-                onClick={() => setActiveFilter(filter)}
-                className={`shrink-0 rounded-lg px-3 py-1.5 text-[10px] font-black uppercase tracking-widest transition-all ${
-                  activeFilter === filter
-                    ? 'bg-primary text-white shadow-lg shadow-primary/20'
-                    : 'text-white/40 hover:bg-white/5 hover:text-white'
-                }`}
-              >
-                {filter}
-              </button>
-            ))}
-          </div>
-        </div>
+      <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-line/10 bg-surface/80 p-1 w-fit">
+        {['All', 'Unwatched', 'In Progress', 'Watched', 'Watchlist'].map(filter => (
+          <button
+            key={filter}
+            onClick={() => setActiveFilter(filter)}
+            className={`shrink-0 rounded-lg px-3 py-1.5 text-[10px] font-black uppercase tracking-widest transition-all ${
+              activeFilter === filter
+                ? 'bg-primary text-white shadow-lg shadow-primary/20'
+                : 'text-text/55 hover:bg-line/5 hover:text-text'
+            }`}
+          >
+            {filter}
+          </button>
+        ))}
       </div>
 
       {loading ? (
         <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-6">
           {[1,2,3,4,5,6].map(i => (
-            <div key={i} className="aspect-[2/3] bg-white/5 rounded-2xl animate-pulse" />
+            <VideoCardSkeleton key={i} />
           ))}
+        </div>
+      ) : loadError && movies.length === 0 ? (
+        <div className="flex flex-col items-center justify-center py-32 text-center space-y-4">
+          <AlertCircle size={56} className="text-amber-400/70" />
+          <div className="space-y-1">
+            <h3 className="text-xl font-black uppercase italic text-white/80">Failed to Load Movies</h3>
+            <p className="text-xs font-bold text-white/45">{loadError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => { void fetchMovies() }}
+            className="inline-flex items-center gap-2 rounded-xl border border-primary/35 bg-primary/15 px-4 py-2 text-xs font-black uppercase tracking-widest text-primary hover:bg-primary/25 transition-colors"
+          >
+            <RefreshCw size={14} />
+            Retry
+          </button>
         </div>
       ) : movies.length > 0 ? (
         filteredMovies.length > 0 ? (

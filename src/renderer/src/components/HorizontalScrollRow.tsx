@@ -68,7 +68,7 @@ const HorizontalScrollRow = forwardRef<HorizontalScrollRowHandle, HorizontalScro
 
   return (
     <div
-      className={`relative -mx-8 ${compact ? '' : '-mt-8'} ${className}`}
+      className={`relative -mx-8 ${compact ? '' : '-mt-5'} ${className}`}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
     >
@@ -91,7 +91,7 @@ const HorizontalScrollRow = forwardRef<HorizontalScrollRowHandle, HorizontalScro
       <div
         ref={scrollRef}
         className={`flex overflow-x-auto px-8 scrollbar-hide scroll-smooth ${
-          innerClassName || (compact ? 'pt-1.5 pb-2.5' : 'pt-8 pb-8')
+          innerClassName || (compact ? 'pt-1.5 pb-2.5' : 'pt-5 pb-5')
         } ${contentClassName}`}
       >
         {children}

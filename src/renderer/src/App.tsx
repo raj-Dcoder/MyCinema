@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
-import { Home as HomeIcon, Film, Tv, Settings as SettingsIcon, Video as VideoIcon, Download as DownloadIcon, Menu, Bookmark, Settings, Maximize2, Minimize2, Loader2, PauseCircle, AlertCircle, X, Minus, ArrowUpRight, Image as ImageIcon, ChevronLeft, ChevronRight, Layers, Compass, Megaphone } from 'lucide-react'
+import { Home as HomeIcon, Film, Tv, Settings as SettingsIcon, Video as VideoIcon, Download as DownloadIcon, Menu, Bookmark, Settings, Maximize2, Minimize2, X, Minus, ArrowUpRight, Image as ImageIcon, ChevronLeft, ChevronRight, Layers, Compass, Megaphone, Power, Sun, Moon, Sparkles } from 'lucide-react'
 import { Video } from './types'
 import Home from './pages/Home'
 import Videos from './pages/Videos'
@@ -21,52 +21,196 @@ import FocusTubeIcon from './components/focus/FocusTubeIcon'
 import Updates from './pages/Updates'
 import appLogo from './assets/mycinema-logo.png'
 import AmbientAtmosphere from './components/AmbientAtmosphere'
-import { useTheme } from './theme/ThemeContext'
+import {
+  SidebarDownloadNavItem,
+  DownloadFloatingTray,
+  TaskbarDownloadProgress
+} from './components/DownloadStatusWidgets'
+import { useTheme, FLUID_AMBIENT_STYLES } from './theme/ThemeContext'
 import { normalizeProfileImage, resolveProfileImageUrl } from './utils/profileImage'
-import { detectArchiveType, parseTorrentTitle } from './utils/torrentTitleParser'
 
 const getWhatsNewStorageKey = (version: string) => `mycinema_whats_new_seen_${version}`
 const SIDEBAR_EXPANDED_STORAGE_KEY = 'mycinema_sidebar_expanded'
 const DOUBLE_TAP_WINDOW_MS = 300
 type AppTab = 'home' | 'videos' | 'movies' | 'series' | 'collections' | 'download' | 'settings' | 'watchlist' | 'focustube' | 'updates'
 
-type ActiveDownload = {
-  id: string
-  title?: string
-  name?: string | null
-  magnet?: string
-  downloadPath?: string
-  archiveType?: string | null
-  hasPlayableVideo?: boolean
-  progress?: number
-  status?: 'downloading' | 'done' | 'error' | 'paused' | 'connecting' | 'pending' | string
-  downloadSpeed?: string
-  timeRemaining?: string
-  addedAt?: string
+type DetailEntry = {
+  video: Video
+  sharedSource: any | null
 }
 
-const getDownloadTime = (download: ActiveDownload) => {
-  const time = download.addedAt ? new Date(download.addedAt).getTime() : 0
-  return Number.isFinite(time) ? time : 0
+const isSameDetailVideo = (a: Video, b: Video) => {
+  if (a.type !== b.type) return false
+  if (a.tmdb_id && b.tmdb_id) return a.tmdb_id === b.tmdb_id
+  if (a.id > 0 && b.id > 0) return a.id === b.id
+  if (a.file_path && b.file_path) return a.file_path.toLowerCase() === b.file_path.toLowerCase()
+  return false
 }
 
-const sortDownloadsForTray = (items: ActiveDownload[]) => (
-  [...items].sort((a, b) => {
-    const statusRank = (status?: string) => {
-      if (status === 'downloading' || status === 'connecting') return 0
-      if (status === 'paused' || status === 'pending') return 1
-      if (status === 'error') return 2
-      return 3
-    }
+interface WindowControlsProps {
+  launchFullscreen: boolean
+  isFullscreen: boolean
+  controlsVisible: boolean
+  isOnVideo: boolean
+  onReveal: () => void
+  onScheduleReveal: () => void
+  onHideSoon: () => void
+  onMinimize: () => void
+  onToggleFullscreen: () => void
+  onClose: () => void
+}
 
-    const statusDiff = statusRank(a.status) - statusRank(b.status)
-    if (statusDiff !== 0) return statusDiff
-    return getDownloadTime(b) - getDownloadTime(a)
-  })
-)
+const WindowControls: React.FC<WindowControlsProps> = React.memo(({
+  launchFullscreen,
+  isFullscreen,
+  controlsVisible,
+  isOnVideo,
+  onReveal,
+  onScheduleReveal,
+  onHideSoon,
+  onMinimize,
+  onToggleFullscreen,
+  onClose
+}) => {
+  if (!launchFullscreen) return null
+
+  const controlButtonClass = 'window-control-btn flex h-6 w-7 items-center justify-center rounded-full transition-all duration-150 active:scale-90 focus:outline-none'
+
+  if (isFullscreen) {
+    const showDots = !controlsVisible && !isOnVideo
+    const capsuleVisible = controlsVisible || showDots
+
+    return (
+      <div
+        className={`fixed right-0 top-0 z-[260] flex items-start justify-end pr-1.5 pt-1.5 ${
+          controlsVisible ? 'h-10 w-28' : 'h-8 w-12'
+        }`}
+        onMouseEnter={onScheduleReveal}
+        onMouseMove={onScheduleReveal}
+        onMouseLeave={onHideSoon}
+        onFocus={onReveal}
+        onBlur={onHideSoon}
+      >
+        <div
+          className={`window-controls-capsule ${isOnVideo ? 'on-video' : ''} relative flex origin-top-right items-center justify-center overflow-hidden rounded-full transition-[width,height,opacity,transform,box-shadow] duration-300 ease-[cubic-bezier(0.22,1.28,0.36,1)] ${
+            controlsVisible
+              ? 'pointer-events-auto h-7 w-[90px] px-0.5 opacity-100 scale-100'
+              : capsuleVisible
+                ? 'pointer-events-auto h-[18px] w-[34px] px-1.5 opacity-75 scale-100 hover:opacity-100'
+                : 'pointer-events-none h-[18px] w-[34px] px-1.5 opacity-0 scale-75'
+          }`}
+        >
+          {/* Compact 3-dot indicator that morphs into the controls on hover */}
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-0 flex items-center justify-center gap-1 transition-all duration-200 ease-out ${
+              controlsVisible ? 'scale-150 opacity-0' : 'scale-100 opacity-100'
+            }`}
+          >
+            <span className="h-1 w-1 rounded-full bg-text/75" />
+            <span className="h-1 w-1 rounded-full bg-text/75" />
+            <span className="h-1 w-1 rounded-full bg-text/75" />
+          </div>
+
+          {/* Expanded window control buttons */}
+          <div
+            aria-hidden={!controlsVisible}
+            className={`flex items-center gap-px transition-all duration-200 ease-[cubic-bezier(0.22,1.28,0.36,1)] ${
+              controlsVisible
+                ? 'pointer-events-auto scale-100 opacity-100 delay-75'
+                : 'pointer-events-none scale-50 opacity-0'
+            }`}
+          >
+            <button
+              type="button"
+              title="Minimize"
+              aria-label="Minimize"
+              tabIndex={controlsVisible ? 0 : -1}
+              onClick={onMinimize}
+              className={controlButtonClass}
+            >
+              <Minus size={12} strokeWidth={2.4} />
+            </button>
+            <button
+              type="button"
+              title="Exit fullscreen"
+              aria-label="Exit fullscreen"
+              tabIndex={controlsVisible ? 0 : -1}
+              onClick={onToggleFullscreen}
+              className={controlButtonClass}
+            >
+              <Minimize2 size={11} strokeWidth={2.2} />
+            </button>
+            <button
+              type="button"
+              title="Close"
+              aria-label="Close"
+              tabIndex={controlsVisible ? 0 : -1}
+              onClick={onClose}
+              className={`${controlButtonClass} window-control-close hover:bg-red-500 hover:text-white`}
+            >
+              <X size={12} strokeWidth={2.4} />
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className={`fixed right-0 top-0 z-[260] flex items-start justify-end pr-1.5 pt-1.5 ${
+        controlsVisible ? 'h-10 w-14' : 'h-7 w-7'
+      }`}
+      onMouseEnter={onScheduleReveal}
+      onMouseMove={onScheduleReveal}
+      onMouseLeave={onHideSoon}
+      onFocus={onReveal}
+      onBlur={onHideSoon}
+    >
+      <div
+        className={`window-controls-capsule ${isOnVideo ? 'on-video' : ''} pointer-events-auto flex origin-top-right items-center gap-px rounded-full py-0.5 px-0.5 transition-all duration-300 ease-[cubic-bezier(0.22,1.28,0.36,1)] ${
+          controlsVisible ? 'translate-y-0 scale-100 opacity-100' : 'pointer-events-none -translate-y-1 scale-75 opacity-0'
+        }`}
+        aria-hidden={!controlsVisible}
+      >
+        <button
+          type="button"
+          title="Enter fullscreen"
+          aria-label="Enter fullscreen"
+          tabIndex={controlsVisible ? 0 : -1}
+          onClick={onToggleFullscreen}
+          className={controlButtonClass}
+        >
+          <Maximize2 size={11} strokeWidth={2.2} />
+        </button>
+      </div>
+    </div>
+  )
+})
 
 const App: React.FC = () => {
-  const { theme } = useTheme()
+  const {
+    theme,
+    toggleTheme,
+    fluidAmbient,
+    setFluidAmbient,
+    fluidAmbientStyle,
+    setFluidAmbientStyle
+  } = useTheme()
+  const [appearanceToast, setAppearanceToast] = useState<{ id: number; kind: 'dark' | 'light' | 'ambient'; title: string; subtitle?: string } | null>(null)
+
+  const showAppearanceToast = useCallback((toast: { kind: 'dark' | 'light' | 'ambient'; title: string; subtitle?: string }) => {
+    setAppearanceToast({ ...toast, id: Date.now() })
+  }, [])
+
+  useEffect(() => {
+    if (!appearanceToast) return
+    const timer = window.setTimeout(() => {
+      setAppearanceToast(null)
+    }, 2200)
+    return () => window.clearTimeout(timer)
+  }, [appearanceToast])
   const [activeTab, setActiveTab] = useState<AppTab>('home')
   // Focus Tube is opt-out. While off the tab is not rendered at all, which also
   // means its page never mounts and therefore issues no feed requests. The
@@ -107,8 +251,8 @@ const App: React.FC = () => {
   const [isMpvPlaying, setIsMpvPlaying] = useState<boolean>(() => Boolean(initialExternalFile))
   const moviePlayerEngineRef = useRef<'mpv' | 'chromium'>('mpv')
   const mpvAvailableRef = useRef(true)
-  const [selectedVideo, setSelectedVideo] = useState<Video | null>(null)
-  const [sharedSource, setSharedSource] = useState<any | null>(null)
+  const [detailStack, setDetailStack] = useState<DetailEntry[]>([])
+  const currentDetail = detailStack.length > 0 ? detailStack[detailStack.length - 1] : null
   const [homeRefreshKey, setHomeRefreshKey] = useState(0)
   const [watchlistRefreshKey, setWatchlistRefreshKey] = useState(0)
   const [userName, setUserName] = useState(() => localStorage.getItem('mycinema_user_name') || 'User')
@@ -117,9 +261,14 @@ const App: React.FC = () => {
   const [isFullscreen, setIsFullscreen] = useState(true)
   const [launchFullscreen, setLaunchFullscreen] = useState(true)
   const [showWindowControls, setShowWindowControls] = useState(false)
+  const [persistentWindowControls, setPersistentWindowControls] = useState(() => {
+    try {
+      return localStorage.getItem('mycinema_persistent_window_controls') === 'true'
+    } catch {
+      return false
+    }
+  })
   const [videoControlsVisible, setVideoControlsVisible] = useState(false)
-  const [activeDownloads, setActiveDownloads] = useState<ActiveDownload[]>([])
-  const [dismissedDownloadTrayIds, setDismissedDownloadTrayIds] = useState<Set<string>>(() => new Set())
   const [showDownloadTray, setShowDownloadTray] = useState(() => {
     try {
       return localStorage.getItem('mycinema_show_download_tray') !== 'false'
@@ -128,6 +277,43 @@ const App: React.FC = () => {
     }
   })
   const [webPopupOpen, setWebPopupOpen] = useState(false)
+  const [pendingPowerAction, setPendingPowerAction] = useState<{
+    action: 'close-app' | 'sleep' | 'shutdown'
+    secondsLeft: number
+    totalSeconds: number
+  } | null>(null)
+
+  useEffect(() => {
+    const unsubPending = window.api?.onPostDownloadActionPending?.((payload) => {
+      const total = Math.max(1, Math.floor(payload.countdownSeconds || 30))
+      setPendingPowerAction({
+        action: payload.action,
+        secondsLeft: total,
+        totalSeconds: total
+      })
+    })
+    const unsubChanged = window.api?.onPostDownloadActionChanged?.((action) => {
+      if (action === 'none') {
+        setPendingPowerAction(null)
+      }
+    })
+    return () => {
+      unsubPending?.()
+      unsubChanged?.()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!pendingPowerAction) return
+    const timer = window.setInterval(() => {
+      setPendingPowerAction(prev => {
+        if (!prev) return null
+        if (prev.secondsLeft <= 1) return null
+        return { ...prev, secondsLeft: prev.secondsLeft - 1 }
+      })
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [Boolean(pendingPowerAction)])
   const homeScrollRef = useRef<HTMLDivElement | null>(null)
   const activePageScrollRef = useRef<HTMLDivElement | null>(null)
   const activeTabRef = useRef<AppTab>('home')
@@ -142,9 +328,32 @@ const App: React.FC = () => {
     return tab === 'home' ? homeScrollRef.current : activePageScrollRef.current
   }
 
-  const navigateToTab = useCallback((tab: AppTab) => {
-    setSelectedVideo(null)
-    setSharedSource(null)
+  const openDetail = useCallback((video: Video, source: any = null) => {
+    setDetailStack([{ video, sharedSource: source }])
+  }, [])
+
+  const pushDetail = useCallback((video: Video) => {
+    setDetailStack((prev) => {
+      const top = prev[prev.length - 1]
+      if (top && isSameDetailVideo(top.video, video)) {
+        return prev
+      }
+      return [...prev, { video, sharedSource: null }]
+    })
+  }, [])
+
+  const popDetail = useCallback(() => {
+    setDetailStack((prev) => prev.slice(0, -1))
+  }, [])
+
+  const clearDetail = useCallback(() => {
+    setDetailStack([])
+  }, [])
+
+  const navigateToTab = useCallback((tab: AppTab, options?: { preserveDetail?: boolean }) => {
+    if (!options?.preserveDetail) {
+      clearDetail()
+    }
 
     if (tab === 'updates') {
       setShowUpdatesNewBadge(false)
@@ -436,72 +645,19 @@ const App: React.FC = () => {
       }
     }
     window.addEventListener('mycinema_download_tray_changed', handleTrayToggle)
-    return () => window.removeEventListener('mycinema_download_tray_changed', handleTrayToggle)
-  }, [])
-
-  useEffect(() => {
-    let cancelled = false
-
-    const refreshDownloads = () => {
-      window.api.getActiveDownloads()
-        .then((downloads: ActiveDownload[]) => {
-          if (!cancelled && Array.isArray(downloads)) {
-            setActiveDownloads(prev => {
-              const prevMap = new Map(prev.map(p => [p.id, p]))
-              return downloads.map(d => {
-                const existing = prevMap.get(d.id)
-                const rawProgress = typeof d.progress === 'number' ? d.progress : Number(d.progress || 0)
-                const clamped = Math.max(0, Math.min(d.status === 'done' ? 100 : 99.9, rawProgress))
-                const smoothProgress = (d.status === 'downloading' || d.status === 'connecting') && existing
-                  ? Math.max(existing.progress || 0, clamped)
-                  : clamped
-                return { ...d, progress: smoothProgress }
-              })
-            })
-          }
-        })
-        .catch(err => console.error('[DownloadsTray] Failed to load downloads:', err))
+    const handlePersistentControlsChange = (e: any) => {
+      if (typeof e?.detail?.enabled === 'boolean') {
+        setPersistentWindowControls(e.detail.enabled)
+      } else {
+        try {
+          setPersistentWindowControls(localStorage.getItem('mycinema_persistent_window_controls') === 'true')
+        } catch {}
+      }
     }
-
-    refreshDownloads()
-
-    const cleanup = window.api.onTorrentProgress((data: ActiveDownload) => {
-      if (!data?.id) return
-      setActiveDownloads(prev => {
-        const rawProgress = typeof data.progress === 'number' ? data.progress : Number(data.progress || 0)
-        const clamped = Math.max(0, Math.min(data.status === 'done' ? 100 : 99.9, rawProgress))
-        const index = prev.findIndex(download => download.id === data.id)
-        if (index === -1) return [{ ...data, progress: clamped }, ...prev]
-        const current = prev[index]
-        const smoothProgress = (data.status === 'downloading' || data.status === 'connecting')
-          ? Math.max(current.progress || 0, clamped)
-          : clamped
-
-        const currentPct = Math.round(current.progress || 0)
-        const nextPct = Math.round(smoothProgress)
-        if (
-          currentPct === nextPct &&
-          current.status === data.status &&
-          current.downloadSpeed === data.downloadSpeed &&
-          current.timeRemaining === data.timeRemaining &&
-          current.title === data.title &&
-          current.name === data.name &&
-          current.archiveType === data.archiveType &&
-          current.hasPlayableVideo === data.hasPlayableVideo
-        ) {
-          return prev
-        }
-        const next = [...prev]
-        next[index] = { ...next[index], ...data, progress: smoothProgress }
-        return next
-      })
-    })
-    const cleanupDownloadsChanged = window.api.onDownloadsChanged(refreshDownloads)
-
+    window.addEventListener('mycinema_window_controls_changed', handlePersistentControlsChange)
     return () => {
-      cancelled = true
-      cleanup()
-      cleanupDownloadsChanged()
+      window.removeEventListener('mycinema_download_tray_changed', handleTrayToggle)
+      window.removeEventListener('mycinema_window_controls_changed', handlePersistentControlsChange)
     }
   }, [])
 
@@ -524,9 +680,8 @@ const App: React.FC = () => {
         if (cancelled || !video) return
 
         setPlayingVideo(null)
-        setSharedSource(target.source || null)
-        setSelectedVideo(video)
-        setActiveTab(target.type === 'series' ? 'series' : 'movies')
+        openDetail(video, target.source || null)
+        navigateToTab(target.type === 'series' ? 'series' : 'movies', { preserveDetail: true })
       } catch (err) {
         console.error('[DeepLink] Failed to open shared media:', err)
       }
@@ -544,7 +699,7 @@ const App: React.FC = () => {
       cancelled = true
       cleanup()
     }
-  }, [])
+  }, [navigateToTab, openDetail])
 
   const [sharedCollectionFocus, setSharedCollectionFocus] = useState<{ id: number; nonce: number } | null>(null)
 
@@ -558,8 +713,7 @@ const App: React.FC = () => {
 
         setPlayingVideo(null)
         void window.api.closeMpvPlayer?.()
-        setSelectedVideo(null)
-        setActiveTab('collections')
+        navigateToTab('collections')
         if (typeof result.id === 'number') {
           setSharedCollectionFocus({ id: result.id, nonce: Date.now() })
         }
@@ -580,7 +734,7 @@ const App: React.FC = () => {
       cancelled = true
       cleanup()
     }
-  }, [])
+  }, [navigateToTab])
 
   const [updateState, setUpdateState] = useState<{
     status: 'idle' | 'ready'
@@ -600,34 +754,41 @@ const App: React.FC = () => {
       setUpdateState({ status: 'ready', version: info?.version })
     })
 
-    const playExternalFile = (filePath: string) => {
-      const fakeVideo: Video = {
+    const playExternalFile = async (filePath: string) => {
+      const normalizedTarget = filePath.toLowerCase()
+      let resolvedVideo: Video | null = null
+      try {
+        const videos: Video[] = await window.api.getVideos()
+        const existing = videos?.find((v) => v.file_path?.toLowerCase() === normalizedTarget)
+        if (existing) {
+          resolvedVideo = existing
+        }
+      } catch {
+        // Fall back to direct external video playback when catalog lookup fails
+      }
+
+      if (!active) return
+      handlePlayVideo(resolvedVideo || {
         id: -1,
         title: filePath.split(/[\\/]/).pop() || 'Unknown Video',
         file_path: filePath,
         type: 'movie',
         duration: 0,
         isExternal: true
-      }
-      handlePlayVideo(fakeVideo)
-      window.api.getVideos().then((videos: any) => {
-        const existing = videos.find((v: any) => v.file_path === filePath)
-        if (existing) {
-          // If video already cataloged, keep enriched metadata
-        }
-      }).catch(() => {})
-    }
-
-    if (initialExternalFile) {
-      playExternalFile(initialExternalFile)
-    } else {
-      window.api.getPendingExternalFile().then((filePath) => {
-        if (filePath) playExternalFile(filePath)
       })
     }
 
+    if (initialExternalFile) {
+      window.api.getPendingExternalFile().catch(() => {})
+      void playExternalFile(initialExternalFile)
+    } else {
+      window.api.getPendingExternalFile().then((filePath) => {
+        if (active && filePath) void playExternalFile(filePath)
+      }).catch(() => {})
+    }
+
     const cleanupOpenExternal = window.api.onOpenExternalFile((filePath: string) => {
-      playExternalFile(filePath)
+      void playExternalFile(filePath)
     })
 
     return () => {
@@ -637,79 +798,15 @@ const App: React.FC = () => {
     }
   }, [])
 
-  // ─── Download Tab Indicators ───────────────────────────────────────────────
-  const dlActiveDownloads = activeDownloads.filter(
-    d => d.status === 'downloading' || d.status === 'connecting' || d.status === 'extracting'
-  )
-  const dlActiveCount = dlActiveDownloads.length
-  const dlQueuedCount = activeDownloads.filter(d => d.status === 'queued').length
-  const dlTotalActive = dlActiveCount + dlQueuedCount
-  // Average progress of all actively-downloading items
-  const dlAvgProgress = dlActiveCount > 0
-    ? dlActiveDownloads.reduce((s, d) => s + Math.max(0, Math.min(100, Number(d.progress || 0))), 0) / dlActiveCount
-    : 0
-  // Top download for speed label
-  const dlTopDownload = dlActiveDownloads[0] || activeDownloads.find(d => d.status === 'queued')
-
-  // ─── Taskbar Download Progress Bar ──────────────────────────────────────────
-  useEffect(() => {
-    if (!window.api?.setTaskbarProgress) return
-
-    // 1. Active media downloads (Torrents / Direct HTTP)
-    if (dlActiveCount > 0) {
-      const progress = Math.max(0.01, Math.min(1, dlAvgProgress / 100))
-      window.api.setTaskbarProgress(progress, 'normal').catch(() => {})
-      return
-    }
-
-    // 3. Queued or connecting with no downloading items yet
-    if (dlQueuedCount > 0) {
-      window.api.setTaskbarProgress(2, 'indeterminate').catch(() => {})
-      return
-    }
-
-    // 4. Paused downloads
-    const hasPaused = activeDownloads.some(d => d.status === 'paused')
-    const hasError = activeDownloads.some(d => d.status === 'error')
-    if (hasPaused && !hasError) {
-      const pausedItems = activeDownloads.filter(d => d.status === 'paused')
-      const pausedAvg = pausedItems.length > 0
-        ? pausedItems.reduce((s, d) => s + Math.max(0, Math.min(100, Number(d.progress || 0))), 0) / pausedItems.length
-        : 0
-      if (pausedAvg > 0) {
-        window.api.setTaskbarProgress(Math.max(0.01, Math.min(1, pausedAvg / 100)), 'paused').catch(() => {})
-        return
-      }
-    } else if (hasError) {
-      const errorItems = activeDownloads.filter(d => d.status === 'error')
-      const errorAvg = errorItems.reduce((s, d) => s + Math.max(0, Math.min(100, Number(d.progress || 0))), 0) / errorItems.length
-      window.api.setTaskbarProgress(Math.max(0.01, Math.min(1, errorAvg / 100)), 'error').catch(() => {})
-      return
-    }
-
-    // 5. Idle / Finished: clear taskbar progress bar
-    window.api.setTaskbarProgress(-1).catch(() => {})
-
-    return () => {
-      window.api?.setTaskbarProgress?.(-1).catch(() => {})
-    }
-  }, [
-    dlActiveCount,
-    dlQueuedCount,
-    Math.round(dlAvgProgress),
-    activeDownloads.length,
-    activeDownloads.map(d => `${d.id}:${d.status}`).join(',')
-  ])
-
   const navItems = [
     { id: 'home' as const,     label: 'Home',         icon: <HomeIcon size={20} /> },
+    { id: 'movies' as const,   label: 'Movies',       icon: <Film size={20} /> },
+    { id: 'series' as const,   label: 'Web Series',   icon: <Tv size={20} /> },
+    { id: 'videos' as const,   label: 'Videos',       icon: <VideoIcon size={20} /> },
     // Hidden entirely while the feature is off in Settings.
     ...(focusTubeEnabled
       ? [{ id: 'focustube' as const, label: 'Focus Tube', icon: <FocusTubeIcon size={22} /> }]
       : []),
-    { id: 'movies' as const,   label: 'Movies',       icon: <Film size={20} /> },
-    { id: 'series' as const,   label: 'Web Series',   icon: <Tv size={20} /> },
-    { id: 'videos' as const,   label: 'Videos',       icon: <VideoIcon size={20} /> },
     { id: 'collections' as const, label: 'Collections', icon: <Layers size={20} /> },
     { id: 'watchlist' as const, label: 'Watchlist',    icon: <Bookmark size={20} /> },
     { id: 'download' as const,  label: 'Downloads',    icon: <DownloadIcon size={20} /> },
@@ -719,7 +816,7 @@ const App: React.FC = () => {
   const handlePlayVideo = useCallback(async (video: Video) => {
     if (!video.file_path && !video.streamSourceId && !video.streamUrl) {
       console.warn('[handlePlayVideo] Video has no playable source, showing details:', video)
-      setSelectedVideo(video)
+      openDetail(video)
       return
     }
 
@@ -728,7 +825,7 @@ const App: React.FC = () => {
       // Switching to a different temp stream (e.g. next episode's magnet):
       // stop the previous one so torrents don't pile up.
       if (previousStreamId && previousStreamId !== video.streamSourceId) {
-        window.api.stopTempStream(previousStreamId)
+        window.api.stopTempStream(previousStreamId).catch(() => {})
       }
       activeTempStreamRef.current = video.streamSourceId
     }
@@ -741,8 +838,7 @@ const App: React.FC = () => {
     if (moviePlayerEngineRef.current === 'mpv' && isMpvAvail) {
       setPlayingVideo(null)
       setIsMpvPlaying(true)
-      setSelectedVideo(null)
-      setSharedSource(null)
+      clearDetail()
       try {
         const res = await window.api.openMpvPlayer(video)
         if (!res?.ok) {
@@ -758,59 +854,58 @@ const App: React.FC = () => {
       return
     }
 
-    setSelectedVideo(null)
-    setSharedSource(null)
+    clearDetail()
     setPlayingVideo(video)
-  }, [])
+  }, [clearDetail, openDetail])
 
-  const handleRestartToUpdate = () => {
+  const handleRestartToUpdate = useCallback(() => {
     if (updateState.status !== 'ready' || updateState.isRestarting) return
     setUpdateState(prev => ({ ...prev, isRestarting: true }))
     window.api.installUpdate()
-  }
+  }, [updateState.status, updateState.isRestarting])
 
-  const clearWindowControlsHideTimer = () => {
+  const clearWindowControlsHideTimer = useCallback(() => {
     if (windowControlsHideTimerRef.current) {
       window.clearTimeout(windowControlsHideTimerRef.current)
       windowControlsHideTimerRef.current = null
     }
-  }
+  }, [])
 
-  const clearWindowControlsShowTimer = () => {
+  const clearWindowControlsShowTimer = useCallback(() => {
     if (windowControlsShowTimerRef.current) {
       window.clearTimeout(windowControlsShowTimerRef.current)
       windowControlsShowTimerRef.current = null
     }
-  }
+  }, [])
 
-  const revealWindowControls = () => {
+  const revealWindowControls = useCallback(() => {
     clearWindowControlsShowTimer()
     clearWindowControlsHideTimer()
     setShowWindowControls(true)
-  }
+  }, [clearWindowControlsHideTimer, clearWindowControlsShowTimer])
 
   // Hover-intent reveal: only pop the capsule after the cursor lingers in
   // the corner (~160ms), so brush-by mouse passes never flash it.
   // A deliberate move to the very corner always lands it.
-  const scheduleWindowControlsReveal = () => {
+  const scheduleWindowControlsReveal = useCallback(() => {
     clearWindowControlsHideTimer()
     if (windowControlsShowTimerRef.current) return
     windowControlsShowTimerRef.current = window.setTimeout(() => {
       windowControlsShowTimerRef.current = null
       setShowWindowControls(true)
     }, 160)
-  }
+  }, [clearWindowControlsHideTimer])
 
-  const hideWindowControlsSoon = () => {
+  const hideWindowControlsSoon = useCallback(() => {
     clearWindowControlsShowTimer()
     clearWindowControlsHideTimer()
     windowControlsHideTimerRef.current = window.setTimeout(() => {
       setShowWindowControls(false)
       windowControlsHideTimerRef.current = null
     }, 800)
-  }
+  }, [clearWindowControlsHideTimer, clearWindowControlsShowTimer])
 
-  const handleToggleFullscreen = async () => {
+  const handleToggleFullscreen = useCallback(async () => {
     if (appFullscreenToggleInFlightRef.current) return
     appFullscreenToggleInFlightRef.current = true
     try {
@@ -822,14 +917,67 @@ const App: React.FC = () => {
     } finally {
       appFullscreenToggleInFlightRef.current = false
     }
-  }
+  }, [])
 
-  const handleAppSurfaceClick = (event: React.MouseEvent<HTMLDivElement>) => {
+  const handleMinimizeWindow = useCallback(() => {
+    window.api.minimizeWindow()
+  }, [])
+
+  const handleCloseWindow = useCallback(() => {
+    window.api.closeWindow()
+  }, [])
+
+  const handleWatchlistChange = useCallback(() => {
+    setWatchlistRefreshKey(k => k + 1)
+    setHomeRefreshKey(k => k + 1)
+  }, [])
+
+  const handlePlayerClose = useCallback(() => {
+    const id = activeTempStreamRef.current
+    activeTempStreamRef.current = null
+    setPlayingVideo(null)
+    if (id) {
+      // Give Chromium's media pipeline 3.5 seconds as a head-start to
+      // release its read handles on the torrent files. The main process
+      // has a robust exponential-backoff retry loop (up to 8 attempts,
+      // ~30s total) so deletion succeeds even if handles are held longer.
+      setTimeout(() => {
+        window.api.stopTempStream(id).catch(() => {})
+      }, 3500)
+    }
+    setHomeRefreshKey(k => k + 1)
+  }, [])
+
+  const handleStreamChange = useCallback((streamId: string | null) => {
+    // Keep the tracked stream in sync with the one the player is really
+    // using (episode / magnet switches happen inside the player, so the
+    // value set in handlePlayVideo can go stale).
+    activeTempStreamRef.current = streamId
+  }, [])
+
+  const handleSelectDownloadsTab = useCallback(() => {
+    navigateToTab('download')
+  }, [navigateToTab])
+
+  const handleOpenDetailFromPage = useCallback((video: Video) => {
+    openDetail(video, null)
+  }, [openDetail])
+
+  const handleAppSurfaceClick = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     if (playingVideo) return
 
     const target = event.target as HTMLElement
-    // Controls, fields, dialogs, and the player always retain their own interaction model.
-    if (target.closest('button, a, input, textarea, select, option, [contenteditable="true"], [role="button"], [role="dialog"], [data-fullscreen-gesture-ignore], [data-fullscreen-gesture-scope]')) {
+    // Controls, fields, dialogs, selectable text, and the player retain their own interaction model.
+    if (target.closest('button, a, input, textarea, select, option, [contenteditable="true"], [role="button"], [role="dialog"], [aria-modal="true"], .select-all, .select-text, [data-fullscreen-gesture-ignore], [data-fullscreen-gesture-scope]')) {
+      return
+    }
+
+    const selectedText = window.getSelection()?.toString()?.trim()
+    if (selectedText) {
+      if (appFullscreenTapTimerRef.current) {
+        window.clearTimeout(appFullscreenTapTimerRef.current)
+        appFullscreenTapTimerRef.current = null
+      }
       return
     }
 
@@ -843,117 +991,86 @@ const App: React.FC = () => {
     appFullscreenTapTimerRef.current = window.setTimeout(() => {
       appFullscreenTapTimerRef.current = null
     }, DOUBLE_TAP_WINDOW_MS)
-  }
+  }, [playingVideo, handleToggleFullscreen])
 
-  const WindowControls = () => {
-    if (!launchFullscreen) return null
+  // Global keyboard shortcuts for Theme (Ctrl+Shift+T), Fluid Ambient style cycle (Ctrl+Shift+A), and Ambient toggle (Ctrl+Shift+M)
+  useEffect(() => {
+    const handleGlobalAppearanceShortcut = (e: KeyboardEvent) => {
+      if (e.repeat || playingVideo) return
+      const target = e.target as HTMLElement | null
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
 
-    const controlsVisible = showWindowControls || (!!playingVideo && videoControlsVisible)
-    const isOnVideo = !!playingVideo
-    const capsuleClass = `window-controls-capsule ${isOnVideo ? 'on-video' : ''} pointer-events-auto flex items-center gap-px rounded-full py-0.5 px-0.5 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-      controlsVisible ? 'translate-y-0 scale-100 opacity-100' : 'pointer-events-none -translate-y-1 scale-95 opacity-0'
-    }`
-    const controlButtonClass = 'window-control-btn flex h-6 w-7 items-center justify-center rounded-full transition-all duration-150 active:scale-90 focus:outline-none'
+      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey) return
+      const key = e.key.toLowerCase()
 
-    if (isFullscreen) {
-      return (
-        <div
-          className={`fixed right-0 top-0 z-[260] flex items-start justify-end pr-0.5 pt-0.5 ${
-            controlsVisible ? 'h-8 w-28' : 'h-6 w-6'
-          }`}
-          onMouseEnter={scheduleWindowControlsReveal}
-          onMouseMove={scheduleWindowControlsReveal}
-          onMouseLeave={hideWindowControlsSoon}
-          onFocus={revealWindowControls}
-          onBlur={hideWindowControlsSoon}
-        >
-          <div className={capsuleClass} aria-hidden={!controlsVisible}>
-            <button
-              type="button"
-              title="Minimize"
-              aria-label="Minimize"
-              tabIndex={controlsVisible ? 0 : -1}
-              onClick={() => window.api.minimizeWindow()}
-              className={controlButtonClass}
-            >
-              <Minus size={12} strokeWidth={2.4} />
-            </button>
-            <button
-              type="button"
-              title="Exit fullscreen"
-              aria-label="Exit fullscreen"
-              tabIndex={controlsVisible ? 0 : -1}
-              onClick={handleToggleFullscreen}
-              className={controlButtonClass}
-            >
-              <Minimize2 size={11} strokeWidth={2.2} />
-            </button>
-            <button
-              type="button"
-              title="Close"
-              aria-label="Close"
-              tabIndex={controlsVisible ? 0 : -1}
-              onClick={() => window.api.closeWindow()}
-              className={`${controlButtonClass} window-control-close hover:bg-red-500 hover:text-white`}
-            >
-              <X size={12} strokeWidth={2.4} />
-            </button>
-          </div>
-        </div>
-      )
+      if (key === 't') {
+        e.preventDefault()
+        const nextTheme = theme === 'dark' ? 'light' : 'dark'
+        toggleTheme()
+        showAppearanceToast({
+          kind: nextTheme,
+          title: nextTheme === 'light' ? 'Light Theme' : 'Dark Theme',
+          subtitle: 'Ctrl+Shift+T'
+        })
+      } else if (key === 'a') {
+        e.preventDefault()
+        if (!fluidAmbient) {
+          setFluidAmbient(true)
+          const currentIdx = Math.max(0, FLUID_AMBIENT_STYLES.findIndex(s => s.id === fluidAmbientStyle))
+          const currentPreset = FLUID_AMBIENT_STYLES[currentIdx]
+          showAppearanceToast({
+            kind: 'ambient',
+            title: `Ambient: ${currentPreset.name}`,
+            subtitle: `${currentIdx + 1}/${FLUID_AMBIENT_STYLES.length} · Enabled`
+          })
+          return
+        }
+        const currentIdx = FLUID_AMBIENT_STYLES.findIndex(s => s.id === fluidAmbientStyle)
+        const nextIdx = currentIdx >= 0 ? (currentIdx + 1) % FLUID_AMBIENT_STYLES.length : 0
+        const nextPreset = FLUID_AMBIENT_STYLES[nextIdx]
+        setFluidAmbientStyle(nextPreset.id)
+        showAppearanceToast({
+          kind: 'ambient',
+          title: `Ambient: ${nextPreset.name}`,
+          subtitle: `${nextIdx + 1}/${FLUID_AMBIENT_STYLES.length} · Ctrl+Shift+A`
+        })
+      } else if (key === 'm') {
+        e.preventDefault()
+        const nextEnabled = !fluidAmbient
+        setFluidAmbient(nextEnabled)
+        showAppearanceToast({
+          kind: 'ambient',
+          title: nextEnabled ? 'Fluid Ambient On' : 'Fluid Ambient Off',
+          subtitle: 'Ctrl+Shift+M'
+        })
+      }
     }
 
-    return (
-      <div
-        className={`fixed right-0 top-0 z-[260] flex items-start justify-end pr-0.5 pt-0.5 ${
-          controlsVisible ? 'h-8 w-14' : 'h-6 w-6'
-        }`}
-        onMouseEnter={scheduleWindowControlsReveal}
-        onMouseMove={scheduleWindowControlsReveal}
-        onMouseLeave={hideWindowControlsSoon}
-        onFocus={revealWindowControls}
-        onBlur={hideWindowControlsSoon}
-      >
-        <div className={capsuleClass} aria-hidden={!controlsVisible}>
-          <button
-            type="button"
-            title="Enter fullscreen"
-            aria-label="Enter fullscreen"
-            tabIndex={controlsVisible ? 0 : -1}
-            onClick={handleToggleFullscreen}
-            className={controlButtonClass}
-          >
-            <Maximize2 size={11} strokeWidth={2.2} />
-          </button>
-        </div>
-      </div>
-    )
-  }
-
-  const visibleDownloads = sortDownloadsForTray(activeDownloads.filter(download => (
-    download.status === 'downloading' ||
-    download.status === 'connecting' ||
-    download.status === 'extracting' ||
-    download.status === 'paused' ||
-    download.status === 'pending' ||
-    download.status === 'error'
-  ) && !dismissedDownloadTrayIds.has(download.id)))
-  const trayDownload = visibleDownloads[0]
-  const trayProgress = Math.max(0, Math.min(100, Math.round(Number(trayDownload?.progress || 0))))
-  const trayParsed = trayDownload ? parseTorrentTitle(trayDownload.name || trayDownload.title || '', trayDownload.title) : null
-  const trayTitle = trayParsed?.cleanTitle || (trayDownload ? (trayDownload.title || trayDownload.name || 'Download') : '')
-  const trayArchiveType = trayDownload
-    ? (trayDownload.archiveType || trayParsed?.archiveType || detectArchiveType(trayDownload.name || trayDownload.downloadPath || trayDownload.magnet))
-    : undefined
-  const shouldShowDownloadTray = Boolean(showDownloadTray && trayDownload && activeTab !== 'download' && !playingVideo)
+    window.addEventListener('keydown', handleGlobalAppearanceShortcut)
+    return () => {
+      window.removeEventListener('keydown', handleGlobalAppearanceShortcut)
+    }
+  }, [playingVideo, theme, toggleTheme, fluidAmbient, setFluidAmbient, fluidAmbientStyle, setFluidAmbientStyle, showAppearanceToast])
 
   return (
     <div
       className={`flex h-screen bg-background text-text font-sans overflow-hidden ${theme === 'light' ? 'light' : 'dark'}`}
       onClick={handleAppSurfaceClick}
     >
+      <TaskbarDownloadProgress />
       <AmbientAtmosphere isPlaybackActive={Boolean(playingVideo)} />
-      <WindowControls />
+      <WindowControls
+        launchFullscreen={launchFullscreen}
+        isFullscreen={isFullscreen}
+        controlsVisible={showWindowControls || (isFullscreen && persistentWindowControls && !playingVideo) || (!!playingVideo && videoControlsVisible)}
+        isOnVideo={!!playingVideo}
+        onReveal={revealWindowControls}
+        onScheduleReveal={scheduleWindowControlsReveal}
+        onHideSoon={hideWindowControlsSoon}
+        onMinimize={handleMinimizeWindow}
+        onToggleFullscreen={handleToggleFullscreen}
+        onClose={handleCloseWindow}
+      />
 
       {/* Popup backdrop blur overlay — sits between WindowControls and main content */}
       <div
@@ -982,7 +1099,7 @@ const App: React.FC = () => {
             />
           </div>
           <div className={`w-[176px] flex-shrink-0 pl-3 overflow-hidden whitespace-nowrap transition-opacity duration-200 ${isSidebarExpanded ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
-            <span className="text-xl font-black tracking-tight text-white">MyCinema</span>
+            <span className="text-xl font-black tracking-tight text-text">MyCinema</span>
           </div>
         </div>
         
@@ -990,9 +1107,19 @@ const App: React.FC = () => {
           {/* Main Nav */}
           <nav className="space-y-1">
             {navItems.map(item => {
-              const isDownloadTab = item.id === 'download'
-              const showDlIndicator = isDownloadTab && dlTotalActive > 0
               const isCollectionStart = item.id === 'collections'
+
+              if (item.id === 'download') {
+                return (
+                  <React.Fragment key={item.id}>
+                    <SidebarDownloadNavItem
+                      isActive={activeTab === 'download'}
+                      isSidebarExpanded={isSidebarExpanded}
+                      onSelect={handleSelectDownloadsTab}
+                    />
+                  </React.Fragment>
+                )
+              }
 
               return (
                 <React.Fragment key={item.id}>
@@ -1000,65 +1127,18 @@ const App: React.FC = () => {
                   <button
                     data-tour={item.id === 'focustube' ? 'sidebar-focustube' : undefined}
                     onClick={() => navigateToTab(item.id)}
-                    title={!isSidebarExpanded ? (showDlIndicator ? `${item.label} (${Math.round(dlAvgProgress)}% · ${dlTotalActive} active)` : item.label) : undefined}
+                    title={!isSidebarExpanded ? item.label : undefined}
                     className={`relative flex items-center text-left rounded-xl border outline-none focus:outline-none transition-all duration-150 ease-out group w-full h-12 overflow-hidden ${
                       activeTab === item.id
                         ? 'nav-item-active font-bold border-transparent'
-                        : showDlIndicator
-                          ? 'border-primary/25 bg-primary/[0.04] hover:border-primary/40 hover:bg-primary/[0.08] text-white/80 hover:text-white shadow-[0_0_12px_rgba(var(--c-accent),0.08)]'
-                          : 'h-12 text-white/45 hover:bg-white/5 hover:text-white border-transparent'
+                        : 'h-12 text-white/45 hover:bg-white/5 hover:text-white border-transparent'
                     }`}
                   >
                     {/* Left Icon: Fixed 48x48px (w-12 h-12) */}
                     <div className="w-12 h-12 flex items-center justify-center text-current relative z-10 flex-shrink-0">
-                      {/* Collapsed Ambient Circular Progress Ring (Matches Image 2 with App's Ambient Accent Color) */}
-                      {showDlIndicator && (
-                        <svg
-                          className={`absolute inset-0 -rotate-90 pointer-events-none transition-opacity duration-200 ${
-                            !isSidebarExpanded ? 'opacity-100' : 'opacity-0'
-                          }`}
-                          width="48"
-                          height="48"
-                          viewBox="0 0 48 48"
-                        >
-                          <circle
-                            cx="24"
-                            cy="24"
-                            r="17"
-                            fill="none"
-                            stroke="rgba(255, 255, 255, 0.08)"
-                            strokeWidth="2.5"
-                          />
-                          <circle
-                            cx="24"
-                            cy="24"
-                            r="17"
-                            fill="none"
-                            stroke="rgb(var(--c-accent, 229 9 20))"
-                            strokeWidth="2.5"
-                            strokeLinecap="round"
-                            strokeDasharray={106.81}
-                            strokeDashoffset={106.81 * (1 - Math.max(0, Math.min(100, dlAvgProgress)) / 100)}
-                            className="transition-all duration-300"
-                            style={{
-                              filter: 'drop-shadow(0 0 4px rgba(var(--c-accent, 229 9 20), 0.6))'
-                            }}
-                          />
-                        </svg>
-                      )}
-
-                      <span className={`flex items-center justify-center leading-none relative z-10 ${showDlIndicator && activeTab !== item.id && !isSidebarExpanded ? 'text-primary' : ''}`}>
+                      <span className="flex items-center justify-center leading-none relative z-10">
                         {item.icon}
                       </span>
-
-                      {/* Active Download Count Badge (Minimalist ambient badge at top-right corner, collapsed mode only) */}
-                      {showDlIndicator && (
-                        <span className={`absolute top-1.5 right-1.5 z-20 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[8px] font-black text-white leading-none shadow-[0_0_6px_rgba(var(--c-accent),0.6)] ring-1.5 ring-[#0a0f1d] transition-opacity duration-200 ${
-                          !isSidebarExpanded ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                        }`}>
-                          {dlTotalActive}
-                        </span>
-                      )}
 
                       {'badge' in item && (item as { badge?: string }).badge && (
                         <span
@@ -1076,56 +1156,18 @@ const App: React.FC = () => {
                     <div className={`w-[176px] flex-shrink-0 pr-3 overflow-hidden whitespace-nowrap transition-opacity duration-200 ${
                       isSidebarExpanded ? 'opacity-100' : 'opacity-0 pointer-events-none'
                     }`}>
-                      {showDlIndicator ? (
-                        <div className="flex items-center w-full">
-                          {/* Static Left Info: Downloads + Active count (Never shifts or wobbles) */}
-                          <div className="min-w-0 flex-1 pr-1.5 text-left select-none">
-                            <span className="text-sm font-bold text-white text-left truncate block leading-tight">
-                              {item.label}
-                            </span>
-                            <span className="text-[10px] font-medium text-white/45 text-left truncate block leading-tight mt-0.5 tabular-nums">
-                              {dlActiveCount} active{dlQueuedCount > 0 ? ` · ${dlQueuedCount} queued` : ''}
-                            </span>
-                          </div>
-
-                          {/* Fixed-Width Right Telemetry: Speed on top, Percentage on bottom (Strict fixed 62px width & tabular numbers) */}
-                          <div className="w-[62px] shrink-0 flex flex-col items-end text-right leading-tight select-none">
-                            <span className="text-[10.5px] font-bold text-white/90 tracking-tight truncate block w-full tabular-nums">
-                              {dlTopDownload?.downloadSpeed && dlTopDownload.downloadSpeed !== '0 B/s'
-                                ? dlTopDownload.downloadSpeed
-                                : (dlTopDownload?.status === 'connecting' ? 'Starting' : (dlTopDownload?.status === 'queued' ? 'Queued' : '0 B/s'))}
-                            </span>
-                            <span className="text-[10.5px] font-extrabold text-primary tracking-tight truncate block w-full tabular-nums mt-0.5 drop-shadow-[0_0_6px_rgba(var(--c-accent),0.5)]">
-                              {Math.round(dlAvgProgress)}%
-                            </span>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-sm font-bold whitespace-nowrap">{item.label}</span>
-                          {'badge' in item && (item as { badge?: string }).badge && (
-                            <span
-                              title={`${item.label} is in beta — some things may still change`}
-                              className="inline-flex items-center rounded border border-amber-300/20 bg-amber-400/10 px-1 py-[1px] text-[8px] font-bold uppercase leading-none tracking-[0.08em] text-amber-200/90 shrink-0"
-                            >
-                              {(item as { badge?: string }).badge}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Slim Ambient Bottom Progress Bar (Active in expanded mode) */}
-                    {showDlIndicator && (
-                      <div className={`absolute bottom-0 left-0 right-0 h-[2.5px] bg-white/10 overflow-hidden pointer-events-none transition-opacity duration-200 ${
-                        isSidebarExpanded ? 'opacity-100' : 'opacity-0'
-                      }`}>
-                        <div
-                          className="h-full bg-primary shadow-[0_0_8px_rgba(var(--c-accent),0.7)] transition-all duration-300"
-                          style={{ width: `${Math.max(2, Math.min(100, dlAvgProgress))}%` }}
-                        />
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-sm font-bold whitespace-nowrap">{item.label}</span>
+                        {'badge' in item && (item as { badge?: string }).badge && (
+                          <span
+                            title={`${item.label} is in beta — some things may still change`}
+                            className="inline-flex items-center rounded border border-amber-300/20 bg-amber-400/10 px-1 py-[1px] text-[8px] font-bold uppercase leading-none tracking-[0.08em] text-amber-200/90 shrink-0"
+                          >
+                            {(item as { badge?: string }).badge}
+                          </span>
+                        )}
                       </div>
-                    )}
+                    </div>
                   </button>
                 </React.Fragment>
               )
@@ -1142,7 +1184,7 @@ const App: React.FC = () => {
             onClick={handleRestartToUpdate}
           >
             <DownloadIcon size={15} className="shrink-0" />
-            <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)] ring-2 ring-black/60" />
+            <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)] ring-2 ring-white dark:ring-black/60" />
           </button>
         </div>
 
@@ -1243,7 +1285,7 @@ const App: React.FC = () => {
               isSidebarExpanded ? 'opacity-100 pr-2' : 'opacity-0 pr-0 pointer-events-none'
             }`}>
               <div className="flex-1 min-w-0 pr-2 text-left">
-                <h4 className="text-sm font-bold text-white truncate italic text-left">{userName}</h4>
+                <h4 className="text-sm font-bold text-text truncate italic text-left">{userName}</h4>
               </div>
               <div className={`p-1.5 rounded-lg transition-colors flex-shrink-0 ${
                 activeTab === 'settings' ? 'text-white' : 'text-white/40 group-hover:text-white'
@@ -1259,7 +1301,7 @@ const App: React.FC = () => {
       {/* NOTE: only the active page is mounted. Home used to stay mounted with
           opacity-0 (HeroCarousel timers, decoded images, scroll listeners all
           kept running behind Collections/Movies/etc. and caused scroll jank). */}
-      <main className="relative flex-1 overflow-hidden [contain:content]">
+      <main className="relative flex-1 overflow-hidden">
         {/* The non-home container stays mounted (hidden) when Home is active.
             Home used to own the other branch of this ternary, so visiting it
             unmounted everything — including FocusTube's keep-alive wrapper —
@@ -1278,11 +1320,11 @@ const App: React.FC = () => {
                   <FocusTube activeTab={activeTab} />
                 </div>
               )}
-              {activeTab === 'movies'  && <Movies onPlay={handlePlayVideo} onShowDetail={setSelectedVideo} />}
-              {activeTab === 'series'  && <Series onPlay={handlePlayVideo} onShowDetail={setSelectedVideo} />}
-              {activeTab === 'collections' && <Collections onPlay={handlePlayVideo} onShowDetail={setSelectedVideo} focusCollectionId={sharedCollectionFocus?.id ?? null} focusNonce={sharedCollectionFocus?.nonce ?? 0} />}
-              {activeTab === 'watchlist' && <Watchlist onPlay={handlePlayVideo} onShowDetail={setSelectedVideo} refreshKey={watchlistRefreshKey} />}
-              {activeTab === 'download' && <Download onPlay={handlePlayVideo} onShowDetail={setSelectedVideo} />}
+              {activeTab === 'movies'  && <Movies onPlay={handlePlayVideo} onShowDetail={handleOpenDetailFromPage} />}
+              {activeTab === 'series'  && <Series onPlay={handlePlayVideo} onShowDetail={handleOpenDetailFromPage} />}
+              {activeTab === 'collections' && <Collections onPlay={handlePlayVideo} onShowDetail={handleOpenDetailFromPage} focusCollectionId={sharedCollectionFocus?.id ?? null} focusNonce={sharedCollectionFocus?.nonce ?? 0} />}
+              {activeTab === 'watchlist' && <Watchlist onPlay={handlePlayVideo} onShowDetail={handleOpenDetailFromPage} refreshKey={watchlistRefreshKey} />}
+              {activeTab === 'download' && <Download onPlay={handlePlayVideo} onShowDetail={handleOpenDetailFromPage} />}
               {activeTab === 'updates' && <Updates />}
               {activeTab === 'settings' && <SettingsPage />}
             </div>
@@ -1294,106 +1336,17 @@ const App: React.FC = () => {
           <Home
             isActive={activeTab === 'home'}
             onPlay={handlePlayVideo}
-            onShowDetail={setSelectedVideo}
+            onShowDetail={handleOpenDetailFromPage}
             onNavigate={navigateToTab}
             refreshKey={homeRefreshKey}
           />
         </div>
       </main>
 
-      {shouldShowDownloadTray && (
-        <div className="fixed bottom-5 right-5 z-[45] w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-white/10 bg-[#0b1018]/95 p-4 pr-11 text-left shadow-[0_18px_70px_rgba(0,0,0,0.55)] backdrop-blur-2xl transition-all hover:-translate-y-1 hover:border-primary/35 hover:bg-[#101722]">
-          <button
-            type="button"
-            aria-label="Close download tray"
-            title="Close"
-            onClick={() => {
-              if (!trayDownload?.id) return
-              setDismissedDownloadTrayIds(prev => {
-                const next = new Set(prev)
-                next.add(trayDownload.id)
-                return next
-              })
-            }}
-            className="absolute right-3 top-3 flex h-7 w-7 items-center justify-center rounded-lg text-white/38 transition-all hover:bg-white/10 hover:text-white active:scale-95"
-          >
-            <X size={15} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigateToTab('download')}
-            className="block w-full text-left"
-            title="Open downloads"
-          >
-            <div className="flex items-start gap-3">
-            <div className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
-              trayDownload?.status === 'error'
-                ? 'border-red-400/25 bg-red-500/12 text-red-300'
-                : trayDownload?.status === 'extracting' || trayDownload?.status === 'paused'
-                  ? 'border-amber-400/25 bg-amber-400/12 text-amber-200'
-                  : 'border-cyan-400/25 bg-cyan-400/12 text-cyan-200'
-            }`}>
-              {trayDownload?.status === 'error' ? (
-                <AlertCircle size={19} />
-              ) : trayDownload?.status === 'paused' ? (
-                <PauseCircle size={19} />
-              ) : (
-                <Loader2 size={19} className="animate-spin" />
-              )}
-            </div>
-
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <p className="truncate text-sm font-black text-white">
-                    {trayTitle}
-                  </p>
-                  {trayArchiveType && (
-                    <span className="shrink-0 rounded border border-amber-500/35 bg-amber-500/15 px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wider text-amber-300">
-                      {trayArchiveType}
-                    </span>
-                  )}
-                </div>
-                <span className="shrink-0 text-xs font-black text-primary">
-                  {trayProgress}%
-                </span>
-              </div>
-              <div className="mt-1 flex items-center justify-between gap-3 text-[10px] font-bold uppercase tracking-widest text-white/38">
-                <span>
-                  {trayDownload?.status === 'extracting'
-                    ? 'Extracting archive'
-                    : trayDownload?.status === 'paused'
-                      ? 'Paused'
-                      : trayDownload?.status === 'error'
-                        ? 'Download error'
-                        : trayDownload?.status === 'connecting'
-                          ? 'Connecting'
-                          : 'Downloading'}
-                </span>
-                {visibleDownloads.length > 1 && (
-                  <span>{visibleDownloads.length - 1} more</span>
-                )}
-              </div>
-              <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/10">
-                <div
-                  className={`h-full rounded-full transition-all duration-300 ${
-                    trayDownload?.status === 'error'
-                      ? 'bg-red-400'
-                      : trayDownload?.status === 'extracting'
-                        ? 'bg-amber-400'
-                        : trayDownload?.status === 'paused'
-                          ? 'bg-amber-300'
-                          : 'bg-gradient-to-r from-cyan-300 to-primary'
-                  }`}
-                  style={{ width: `${trayProgress}%` }}
-                />
-              </div>
-            </div>
-            </div>
-          </button>
-        </div>
-      )}
+      <DownloadFloatingTray
+        visible={Boolean(showDownloadTray && activeTab !== 'download' && !playingVideo)}
+        onOpenDownloads={handleSelectDownloadsTab}
+      />
 
       {/* Blackout curtain while MPV is playing or launching to eliminate any background peek */}
       {isMpvPlaying && (
@@ -1401,46 +1354,25 @@ const App: React.FC = () => {
       )}
 
       {/* Detail Screen Overlay */}
-      {selectedVideo && (
-        <DetailScreen 
-          video={selectedVideo} 
-          initialSharedSource={sharedSource}
-          onClose={() => {
-            setSelectedVideo(null)
-            setSharedSource(null)
-          }} 
+      {currentDetail && (
+        <DetailScreen
+          key={`detail-${detailStack.length}-${currentDetail.video.type}-${currentDetail.video.tmdb_id || currentDetail.video.id || currentDetail.video.title}`}
+          video={currentDetail.video}
+          initialSharedSource={currentDetail.sharedSource}
+          onClose={popDetail}
           onPlay={handlePlayVideo}
-          onWatchlistChange={() => setWatchlistRefreshKey(k => k + 1)}
-          onShowDetail={(v) => setSelectedVideo(v)}
+          onWatchlistChange={handleWatchlistChange}
+          onShowDetail={pushDetail}
         />
       )}
 
       {/* Video Player Overlay */}
       {playingVideo && (
-        <VideoPlayer 
-          video={playingVideo} 
-          onClose={() => {
-            const id = activeTempStreamRef.current
-            activeTempStreamRef.current = null
-            setPlayingVideo(null)
-            if (id) {
-              // Give Chromium's media pipeline 3.5 seconds as a head-start to
-              // release its read handles on the torrent files. The main process
-              // has a robust exponential-backoff retry loop (up to 8 attempts,
-              // ~30s total) so deletion succeeds even if handles are held longer.
-              setTimeout(() => {
-                window.api.stopTempStream(id).catch(() => {})
-              }, 3500)
-            }
-            setHomeRefreshKey(k => k + 1)
-          }} 
+        <VideoPlayer
+          video={playingVideo}
+          onClose={handlePlayerClose}
           onControlsVisibilityChange={setVideoControlsVisible}
-          onStreamChange={(streamId) => {
-            // Keep the tracked stream in sync with the one the player is really
-            // using (episode / magnet switches happen inside the player, so the
-            // value set in handlePlayVideo can go stale).
-            activeTempStreamRef.current = streamId
-          }}
+          onStreamChange={handleStreamChange}
         />
       )}
 
@@ -1468,6 +1400,110 @@ const App: React.FC = () => {
       )}
 
       <WindowControlsGuide launchFullscreen={launchFullscreen} playingVideo={!!playingVideo || isMpvPlaying} />
+
+      {appearanceToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`pointer-events-none fixed bottom-7 left-1/2 z-[1250] flex -translate-x-1/2 items-center gap-2.5 rounded-full border px-4 py-2 backdrop-blur-xl animate-in fade-in slide-in-from-bottom-2 duration-150 ${
+            theme === 'light'
+              ? 'border-slate-200 bg-white/95 text-slate-900 shadow-[0_12px_32px_rgba(15,23,42,0.14)]'
+              : 'border-white/15 bg-[#101622]/95 text-white shadow-[0_12px_32px_rgba(0,0,0,0.65)]'
+          }`}
+        >
+          {appearanceToast.kind === 'light' ? (
+            <Sun size={15} className="text-amber-500 shrink-0" />
+          ) : appearanceToast.kind === 'dark' ? (
+            <Moon size={15} className="text-sky-400 shrink-0" />
+          ) : (
+            <Sparkles size={15} className="text-primary shrink-0" />
+          )}
+          <span className="text-xs font-bold tracking-tight whitespace-nowrap">{appearanceToast.title}</span>
+          {appearanceToast.subtitle && (
+            <span className={`text-[10px] font-semibold uppercase tracking-wider whitespace-nowrap ${
+              theme === 'light' ? 'text-slate-400' : 'text-white/45'
+            }`}>
+              {appearanceToast.subtitle}
+            </span>
+          )}
+        </div>
+      )}
+
+      {pendingPowerAction && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-label="Scheduled power action"
+          className="fixed inset-0 z-[1200] flex items-center justify-center bg-black/65 p-4 backdrop-blur-md"
+        >
+          <div
+            className={`power-action-modal relative w-full max-w-md overflow-hidden rounded-2xl border p-6 text-center shadow-2xl ${
+              theme === 'light'
+                ? 'border-slate-200 bg-white text-slate-900 shadow-[0_24px_60px_rgba(15,23,42,0.18)]'
+                : 'keep-dark border-white/15 bg-[#111722] text-white shadow-[0_24px_60px_rgba(0,0,0,0.75)]'
+            }`}
+          >
+            <div
+              className={`mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl border ${
+                pendingPowerAction.action === 'shutdown'
+                  ? theme === 'light'
+                    ? 'border-red-200 bg-red-50 text-red-600'
+                    : 'border-red-500/35 bg-red-500/15 text-red-400'
+                  : theme === 'light'
+                    ? 'border-amber-200 bg-amber-50 text-amber-600'
+                    : 'border-amber-400/35 bg-amber-500/15 text-amber-400'
+              }`}
+            >
+              <Power size={22} />
+            </div>
+
+            <h3 className={`text-base font-bold tracking-tight ${theme === 'light' ? 'text-slate-900' : 'text-white'}`}>
+              {pendingPowerAction.action === 'shutdown'
+                ? 'Shutting Down PC'
+                : pendingPowerAction.action === 'sleep'
+                  ? 'Putting PC to Sleep'
+                  : 'Closing MyCinema'}
+            </h3>
+
+            <p className={`mt-1.5 text-xs font-medium ${theme === 'light' ? 'text-slate-600' : 'text-white/70'}`}>
+              All downloads finished. Executing in{' '}
+              <span
+                className={`font-bold tabular-nums ${
+                  pendingPowerAction.action === 'shutdown'
+                    ? theme === 'light' ? 'text-red-600' : 'text-red-400'
+                    : theme === 'light' ? 'text-amber-600' : 'text-amber-300'
+                }`}
+              >
+                {pendingPowerAction.secondsLeft}s
+              </span>
+              .
+            </p>
+
+            {/* Countdown progress track */}
+            <div className={`mt-4 h-1.5 w-full overflow-hidden rounded-full ${theme === 'light' ? 'bg-slate-100' : 'bg-white/10'}`}>
+              <div
+                className={`h-full rounded-full transition-all duration-1000 ease-linear ${
+                  pendingPowerAction.action === 'shutdown' ? 'bg-red-500' : 'bg-amber-500'
+                }`}
+                style={{ width: `${Math.max(0, Math.min(100, (pendingPowerAction.secondsLeft / pendingPowerAction.totalSeconds) * 100))}%` }}
+              />
+            </div>
+
+            <div className="mt-5 flex justify-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingPowerAction(null)
+                  void window.api?.cancelPostDownloadAction?.()
+                }}
+                className="rounded-xl bg-primary px-5 py-2 text-xs font-bold uppercase tracking-wider text-white shadow-lg transition-transform hover:scale-[1.02] active:scale-95"
+              >
+                Cancel Action
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

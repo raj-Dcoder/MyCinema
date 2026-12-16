@@ -153,6 +153,9 @@ export function initDb() {
   if (!columnNames.includes('keywords')) {
     db.exec("ALTER TABLE videos ADD COLUMN keywords TEXT")
   }
+  if (!columnNames.includes('custom_title')) {
+    db.exec("ALTER TABLE videos ADD COLUMN custom_title INTEGER DEFAULT 0")
+  }
 
   // Backfill any legacy NULL priorities so every saved title has an intent.
   try {
@@ -219,6 +222,14 @@ export function initDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_stream_progress_updated
       ON stream_progress(updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_videos_tmdb_id ON videos(tmdb_id);
+    CREATE INDEX IF NOT EXISTS idx_videos_series_name ON videos(series_name);
+    CREATE INDEX IF NOT EXISTS idx_videos_watchlist ON videos(is_watchlist);
+    CREATE INDEX IF NOT EXISTS idx_videos_favorite ON videos(is_favorite);
+    CREATE INDEX IF NOT EXISTS idx_videos_added_at ON videos(added_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_progress_completed ON progress(completed, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_downloads_queue_order ON downloads(queue_order, added_at);
+    CREATE INDEX IF NOT EXISTS idx_downloads_name ON downloads(name);
 
     -- Series the user follows for new-episode alerts (#3). last_known_* is the
     -- latest RELEASED episode seen by the checker; has_unseen_new flags a drop
@@ -300,6 +311,27 @@ export function initDb() {
   if (!streamColumnNames.includes('file_index')) {
     db.exec("ALTER TABLE stream_progress ADD COLUMN file_index INTEGER")
   }
+
+  // Reconcile any followed movies that were falsely marked 'Digital / VOD' without
+  // a past digital release date (e.g., when a theatrical movie had a future digital date).
+  const falseVodRows = db.prepare(`
+    SELECT tmdb_id, digital_date FROM followed_movies
+    WHERE is_released_ott = 1 AND ott_platform = 'Digital / VOD'
+  `).all() as Array<{ tmdb_id: number; digital_date: string | null }>
+  if (falseVodRows.length > 0) {
+    const nowMs = Date.now()
+    const resetStmt = db.prepare(`
+      UPDATE followed_movies
+      SET is_released_ott = 0, has_unseen_drop = 0, ott_platform = NULL
+      WHERE tmdb_id = ?
+    `)
+    for (const row of falseVodRows) {
+      const dTime = row.digital_date ? new Date(row.digital_date).getTime() : NaN
+      if (!Number.isFinite(dTime) || dTime > nowMs) {
+        resetStmt.run(row.tmdb_id)
+      }
+    }
+  }
 }
 
 export function addVideo(video: any) {
@@ -308,7 +340,7 @@ export function addVideo(video: any) {
       title, file_path, type, series_name, season, episode, duration, poster_path, vote_average, release_year, tmdb_id, file_size, file_mtime
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(file_path) DO UPDATE SET
-      title = excluded.title,
+      title = CASE WHEN COALESCE(videos.custom_title, 0) = 1 THEN videos.title ELSE excluded.title END,
       type = excluded.type,
       series_name = excluded.series_name,
       season = excluded.season,
@@ -317,6 +349,7 @@ export function addVideo(video: any) {
       file_mtime = CASE WHEN excluded.file_mtime > 0 THEN excluded.file_mtime ELSE videos.file_mtime END,
       duration = CASE
         WHEN videos.duration = 0 OR videos.duration IS NULL THEN excluded.duration
+        WHEN excluded.duration > 0 AND (excluded.file_size != videos.file_size OR excluded.file_mtime != videos.file_mtime) THEN excluded.duration
         ELSE videos.duration
       END,
       tmdb_id = CASE
@@ -331,13 +364,13 @@ export function addVideo(video: any) {
     video.file_path,
     video.type,
     video.series_name || null,
-    video.season || null,
-    video.episode || null,
+    video.season ?? null,
+    video.episode ?? null,
     video.duration || 0,
     video.poster_path || null,
-    video.vote_average || null,
-    video.release_year || null,
-    video.tmdb_id || null,
+    video.vote_average ?? null,
+    video.release_year ?? null,
+    video.tmdb_id ?? null,
     video.file_size || 0,
     video.file_mtime || 0
   ) as { id: number } | undefined
@@ -349,7 +382,7 @@ export function getVideoById(id: number) {
 }
 
 export function updateVideoTitle(id: number, title: string) {
-  const stmt = db.prepare('UPDATE videos SET title = ? WHERE id = ?')
+  const stmt = db.prepare('UPDATE videos SET title = ?, custom_title = 1 WHERE id = ?')
   return stmt.run(title.trim(), id)
 }
 
@@ -440,23 +473,22 @@ function queueNextEpisode(videoId: number) {
 
     const episodeVersions = db.prepare(`
       SELECT * FROM videos 
-      WHERE series_name = ? 
-      ORDER BY season ASC, episode ASC, is_preferred DESC, added_at DESC
+      WHERE LOWER(TRIM(series_name)) = LOWER(TRIM(?))
+      ORDER BY COALESCE(season, 1) ASC, COALESCE(episode, 0) ASC, is_preferred DESC, added_at DESC
     `).all(currentVideo.series_name) as any[]
 
+    const epKey = (ep: any) => `${Number.isFinite(Number(ep?.season)) ? Number(ep.season) : 1}:${Number.isFinite(Number(ep?.episode)) ? Number(ep.episode) : 0}`
     const episodes: any[] = []
     const seenEpisodes = new Set<string>()
     for (const episode of episodeVersions) {
-      const key = `${Number(episode.season || 1)}:${Number(episode.episode || 0)}`
+      const key = epKey(episode)
       if (seenEpisodes.has(key)) continue
       seenEpisodes.add(key)
       episodes.push(episode)
     }
 
-    const currentKey = `${Number(currentVideo.season || 1)}:${Number(currentVideo.episode || 0)}`
-    const currentIndex = episodes.findIndex((episode: any) => (
-      `${Number(episode.season || 1)}:${Number(episode.episode || 0)}` === currentKey
-    ))
+    const currentKey = epKey(currentVideo)
+    const currentIndex = episodes.findIndex((episode: any) => epKey(episode) === currentKey)
     if (currentIndex === -1) return
 
     // If this is the final episode in the series, mark ALL previous episodes as completed
@@ -465,20 +497,18 @@ function queueNextEpisode(videoId: number) {
         UPDATE progress 
         SET completed = 1 
         WHERE video_id IN (
-          SELECT id FROM videos WHERE series_name = ?
+          SELECT id FROM videos WHERE LOWER(TRIM(series_name)) = LOWER(TRIM(?))
         )
       `).run(currentVideo.series_name)
       return
     }
 
     const nextEpisode = episodes[currentIndex + 1]
+    // Preserve any existing progress/completed row on the next episode instead of wiping it to 0.
     db.prepare(`
       INSERT INTO progress (video_id, last_watched_time, completed, updated_at)
       VALUES (?, 0, 0, CURRENT_TIMESTAMP)
-      ON CONFLICT(video_id) DO UPDATE SET
-        last_watched_time = 0,
-        completed = 0,
-        updated_at = CURRENT_TIMESTAMP
+      ON CONFLICT(video_id) DO NOTHING
     `).run(nextEpisode.id)
   } catch (err) {
     console.error('[DB] queueNextEpisode error:', err)
@@ -909,7 +939,7 @@ export function restoreLocalWatchlistItem(item: any) {
       SET is_watchlist = 1,
           watchlist_category = ?,
           watchlist_priority = ?
-      WHERE file_path = ?
+      WHERE LOWER(file_path) = LOWER(?)
     `).run(category, lane, path.normalize(item.file_path))
 
     if (byPath.changes > 0) return byPath
@@ -959,7 +989,7 @@ export function restoreFavoriteItem(item: any) {
     const byPath = db.prepare(`
       UPDATE videos
       SET is_favorite = 1
-      WHERE file_path = ?
+      WHERE LOWER(file_path) = LOWER(?)
     `).run(path.normalize(item.file_path))
 
     if (byPath.changes > 0) return byPath
@@ -1002,20 +1032,27 @@ export function getFavorites() {
   return db.prepare('SELECT * FROM videos WHERE is_favorite = 1 ORDER BY added_at DESC').all()
 }
 
+function escapeSqlLike(value: string): string {
+  return value.replace(/([%_\\])/g, '\\$1')
+}
+
 export function removeFolder(folderPath: string) {
   const normalizedFolderPath = path.normalize(folderPath)
   const folderPrefix = normalizedFolderPath.endsWith(path.sep)
     ? normalizedFolderPath
     : `${normalizedFolderPath}${path.sep}`
+  const escapedPrefix = `${escapeSqlLike(folderPrefix)}%`
 
-  // Delete only files in this exact folder tree. A plain prefix match would also
-  // remove siblings such as "C:\Movies 2" when deleting "C:\Movies".
-  db.prepare(`DELETE FROM videos WHERE file_path = ? OR file_path LIKE ?`).run(
-    normalizedFolderPath,
-    `${folderPrefix}%`
-  )
-  // Delete the folder record itself
-  db.prepare(`DELETE FROM watched_folders WHERE path = ?`).run(folderPath)
+  const tx = db.transaction(() => {
+    // Delete only files in this exact folder tree. Escape SQL LIKE wildcards.
+    db.prepare(`DELETE FROM videos WHERE LOWER(file_path) = LOWER(?) OR LOWER(file_path) LIKE LOWER(?) ESCAPE '\\'`).run(
+      normalizedFolderPath,
+      escapedPrefix
+    )
+    // Delete the folder record itself (case-tolerant on Windows)
+    db.prepare(`DELETE FROM watched_folders WHERE path = ? OR LOWER(path) = LOWER(?)`).run(folderPath, normalizedFolderPath)
+  })
+  tx()
 }
 
 export function addDownload(dl: any) {
@@ -1128,11 +1165,12 @@ export function removeVideosUnderPath(targetPath: string) {
   const targetPrefix = normalizedTargetPath.endsWith(path.sep)
     ? normalizedTargetPath
     : `${normalizedTargetPath}${path.sep}`
+  const escapedPrefix = `${escapeSqlLike(targetPrefix)}%`
 
   const videos = db.prepare(`
     SELECT id FROM videos
-    WHERE file_path = ? OR file_path LIKE ?
-  `).all(normalizedTargetPath, `${targetPrefix}%`) as any[]
+    WHERE LOWER(file_path) = LOWER(?) OR LOWER(file_path) LIKE LOWER(?) ESCAPE '\\'
+  `).all(normalizedTargetPath, escapedPrefix) as any[]
 
   const deleteProgress = db.prepare('DELETE FROM progress WHERE video_id = ?')
   const deleteVideo = db.prepare('DELETE FROM videos WHERE id = ?')
@@ -1265,13 +1303,21 @@ export function getStreamProgress(tmdbId: number, mediaType: string, season?: nu
   return db.prepare('SELECT * FROM stream_progress WHERE id = ?').get(id) as any
 }
 
-export function getStreamContinueWatching(limit: number = 10) {
+let lastStreamProgressPurgeAt = 0
+
+function purgeExpiredStreamProgressThrottled() {
+  const now = Date.now()
+  if (now - lastStreamProgressPurgeAt < 60 * 60 * 1000) return
+  lastStreamProgressPurgeAt = now
   try {
-    // Lazily purge rows older than 30 days on every read (cheap, indexed).
     db.prepare(`DELETE FROM stream_progress WHERE updated_at < datetime('now', '-30 days')`).run()
   } catch (err) {
     console.error('[DB] stream_progress purge failed:', err)
   }
+}
+
+export function getStreamContinueWatching(limit: number = 10) {
+  purgeExpiredStreamProgressThrottled()
   // Hero visibility window: 10 days of inactivity hides the card (per UX decision),
   // but DetailScreen can still resume via getStreamProgress until the 30-day purge.
   return db.prepare(`
@@ -1437,11 +1483,7 @@ export function getStreamLatestActivity(tmdbId: number) {
 // Full recent history INCLUDING completed rows (powers #2 series grouping and
 // Detail episode ticks). Continue Watching stays on getStreamContinueWatching.
 export function getStreamHistory(limit: number = 100) {
-  try {
-    db.prepare(`DELETE FROM stream_progress WHERE updated_at < datetime('now', '-30 days')`).run()
-  } catch (err) {
-    console.error('[DB] stream_progress purge failed:', err)
-  }
+  purgeExpiredStreamProgressThrottled()
   return db.prepare(`
     SELECT * FROM stream_progress
     ORDER BY updated_at DESC

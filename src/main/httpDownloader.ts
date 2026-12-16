@@ -24,14 +24,83 @@ export interface HttpDownloadItem {
   lastTime: number
   abortController?: AbortController
   fileStream?: fs.WriteStream
+  stream?: http.IncomingMessage
+  throttledPaused?: boolean
   errorMessage?: string
   tmdbId?: number
   archiveType?: ArchiveFormat | null
   progressTimer?: NodeJS.Timeout
+  referrer?: string
+  resolveCookies?: (url: string) => Promise<string | undefined>
 }
 
 // Active in-flight HTTP downloads keyed by ID
 const activeHttpDownloads = new Map<string, HttpDownloadItem>()
+
+// Global HTTP bandwidth limiter (0 = unlimited)
+let globalHttpSpeedLimitBytes = 0
+let sharedHttpTokenBudget = 0
+let httpThrottleTimer: NodeJS.Timeout | null = null
+
+function resumeThrottledHttpStreams(): void {
+  for (const item of activeHttpDownloads.values()) {
+    if (item.throttledPaused && item.stream && !item.stream.destroyed && item.status === 'downloading') {
+      item.throttledPaused = false
+      try {
+        item.stream.resume()
+      } catch { /* ignore */ }
+    }
+  }
+}
+
+function stopHttpThrottleTimerIfIdle(): void {
+  if (globalHttpSpeedLimitBytes <= 0 && httpThrottleTimer) {
+    clearInterval(httpThrottleTimer)
+    httpThrottleTimer = null
+  }
+}
+
+function ensureHttpThrottleTimer(): void {
+  if (globalHttpSpeedLimitBytes <= 0) {
+    stopHttpThrottleTimerIfIdle()
+    return
+  }
+  if (httpThrottleTimer) return
+  httpThrottleTimer = setInterval(() => {
+    if (globalHttpSpeedLimitBytes <= 0) {
+      resumeThrottledHttpStreams()
+      stopHttpThrottleTimerIfIdle()
+      return
+    }
+    const effectiveLimit = Math.max(4096, Math.floor(globalHttpSpeedLimitBytes * 0.95))
+    const refillPerTick = Math.max(2048, Math.floor(effectiveLimit / 20))
+    const maxBurst = refillPerTick * 2
+    sharedHttpTokenBudget = Math.min(maxBurst, sharedHttpTokenBudget + refillPerTick)
+    if (sharedHttpTokenBudget > 0) {
+      resumeThrottledHttpStreams()
+    }
+  }, 50)
+  httpThrottleTimer.unref?.()
+}
+
+export function setGlobalHttpSpeedLimit(bytesPerSec: number): number {
+  const clean = Number.isFinite(bytesPerSec) && bytesPerSec > 0 ? Math.floor(bytesPerSec) : 0
+  globalHttpSpeedLimitBytes = clean
+  if (clean <= 0) {
+    sharedHttpTokenBudget = 0
+    resumeThrottledHttpStreams()
+    stopHttpThrottleTimerIfIdle()
+  } else {
+    // Start with a single 50ms slice (no initial burst) to avoid early speed spikes
+    sharedHttpTokenBudget = Math.max(2048, Math.floor((clean * 0.95) / 20))
+    ensureHttpThrottleTimer()
+  }
+  return globalHttpSpeedLimitBytes
+}
+
+export function getGlobalHttpSpeedLimit(): number {
+  return globalHttpSpeedLimitBytes
+}
 
 // Progress callback registered by index.ts
 type ProgressBroadcaster = (id: string, torrentLike: any, status: string, errorMessage?: string) => void
@@ -82,13 +151,25 @@ export function getDownloadRoot(): string {
   return path.join(app.getPath('downloads'), 'MyCinema')
 }
 
-export function getDownloadDestination(fileName: string, explicitRoot?: string): { savePath: string; partPath: string } {
+export function getDownloadDestination(fileName: string, explicitRoot?: string, ensureUnique = false): { savePath: string; partPath: string } {
   const root = explicitRoot || getDownloadRoot()
   if (!fs.existsSync(root)) {
     fs.mkdirSync(root, { recursive: true })
   }
   let cleanName = fileName.replace(/[<>:"/\\|?*]+/g, '_')
   cleanName = cleanName.replace(/\.(part|crdownload|fdmdownload|!ut|bc!)$/i, '')
+  if (ensureUnique) {
+    const parsed = path.parse(cleanName)
+    let candidate = cleanName
+    for (let i = 2; i <= 50; i++) {
+      const sp = path.join(root, candidate)
+      if (!fs.existsSync(sp) && !fs.existsSync(`${sp}.part`)) {
+        cleanName = candidate
+        break
+      }
+      candidate = `${parsed.name} (${i})${parsed.ext}`
+    }
+  }
   const savePath = path.join(root, cleanName)
   const partPath = path.join(root, `${cleanName}.part`)
   return { savePath, partPath }
@@ -199,9 +280,11 @@ export async function startHttpDownload(params: {
   tmdbId?: number
   archiveType?: ArchiveFormat | null
   id?: string
+  referrer?: string
+  resolveCookies?: (url: string) => Promise<string | undefined>
 }): Promise<string> {
   const id = params.id || crypto.randomUUID()
-  const { savePath, partPath } = getDownloadDestination(params.fileName)
+  const { savePath, partPath } = getDownloadDestination(params.fileName, undefined, true)
   const parsedFromFile = parseTorrentTitle(params.fileName, params.title)
   const title = params.title || (!isGenericMediaTitle(parsedFromFile.cleanTitle) ? parsedFromFile.cleanTitle : params.fileName.replace(/\.[^/.]+$/, '').replace(/[._]/g, ' '))
   const archiveType = params.archiveType ?? detectArchiveType(params.fileName) ?? detectArchiveType(params.url) ?? null
@@ -231,7 +314,9 @@ export async function startHttpDownload(params: {
     lastBytes: existingBytes,
     lastTime: Date.now(),
     tmdbId: params.tmdbId,
-    archiveType
+    archiveType,
+    referrer: params.referrer,
+    resolveCookies: params.resolveCookies
   }
 
   activeHttpDownloads.set(id, item)
@@ -265,6 +350,7 @@ export async function startHttpDownload(params: {
     item.status = 'error'
     item.errorMessage = err?.message || 'Download failed'
     notifyProgress(item, 'error', item.errorMessage)
+    activeHttpDownloads.delete(item.id)
   })
 
   return id
@@ -284,6 +370,15 @@ async function runDownloadStream(item: HttpDownloadItem, redirectCount = 0): Pro
     'Accept': '*/*',
     'Connection': 'keep-alive'
   }
+  if (item.referrer) {
+    headers['Referer'] = item.referrer
+  }
+  if (item.resolveCookies) {
+    try {
+      const cookieHeader = await item.resolveCookies(item.url)
+      if (cookieHeader) headers['Cookie'] = cookieHeader
+    } catch {}
+  }
 
   if (item.downloadedBytes > 0) {
     headers['Range'] = `bytes=${item.downloadedBytes}-`
@@ -296,11 +391,12 @@ async function runDownloadStream(item: HttpDownloadItem, redirectCount = 0): Pro
     const req = client.get(item.url, {
       headers,
       signal: abortController.signal
-    }, (res) => {
+    }, async (res) => {
       // Handle HTTP redirects
       if (res.statusCode && [301, 302, 303, 307, 308].includes(res.statusCode)) {
         const redirectUrl = res.headers.location
         if (redirectUrl) {
+          res.resume()
           const resolved = new URL(redirectUrl, item.url).toString()
           console.log(`[HttpDownloader] Redirecting to: ${resolved}`)
           item.url = resolved
@@ -309,7 +405,33 @@ async function runDownloadStream(item: HttpDownloadItem, redirectCount = 0): Pro
         }
       }
 
-      if (res.statusCode && (res.statusCode < 200 || res.statusCode >= 300) && res.statusCode !== 416) {
+      if (res.statusCode === 416) {
+        res.resume()
+        const cr = res.headers['content-range']
+        const match416 = typeof cr === 'string' ? cr.match(/\/(\d+)$/) : null
+        const serverTotal = match416 ? parseInt(match416[1], 10) : 0
+        if (item.downloadedBytes > 0 && serverTotal > 0 && item.downloadedBytes >= serverTotal && fs.existsSync(item.partPath)) {
+          const finalized = await safelyFinalizeDownloadFile(item.partPath, item.savePath)
+          if (finalized) {
+            item.totalBytes = item.downloadedBytes
+            item.status = 'done'
+            item.speed = 0
+            item.timeRemaining = 0
+            notifyProgress(item, 'done')
+            if (httpCompleteCallback) {
+              try { httpCompleteCallback(item) } catch {}
+            }
+            activeHttpDownloads.delete(item.id)
+            resolve()
+            return
+          }
+        }
+        reject(new Error('HTTP 416 Range Not Satisfiable (partial file preserved; try fresh download if mirror rotated)'))
+        return
+      }
+
+      if (res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) {
+        res.resume()
         reject(new Error(`HTTP Server returned status ${res.statusCode}`))
         return
       }
@@ -340,6 +462,15 @@ async function runDownloadStream(item: HttpDownloadItem, redirectCount = 0): Pro
       const rawContentType = Array.isArray(res.headers['content-type'])
         ? res.headers['content-type'][0]
         : res.headers['content-type']
+      if (
+        rawContentType &&
+        /^text\/html\b/i.test(rawContentType) &&
+        /\.(mkv|mp4|avi|mov|webm|m4v|ts|zip|rar|7z|tar|gz)$/i.test(item.fileName)
+      ) {
+        res.resume()
+        reject(new Error('Host returned an HTML page instead of the file (link may have expired or require verification).'))
+        return
+      }
       const rawContentDisp = Array.isArray(res.headers['content-disposition'])
         ? res.headers['content-disposition'][0]
         : res.headers['content-disposition']
@@ -375,8 +506,8 @@ async function runDownloadStream(item: HttpDownloadItem, redirectCount = 0): Pro
 
         if (updatedName !== item.fileName) {
           const explicitRoot = path.dirname(item.savePath)
-          const nextDest = getDownloadDestination(updatedName, explicitRoot)
-          item.fileName = updatedName
+          const nextDest = getDownloadDestination(updatedName, explicitRoot, true)
+          item.fileName = path.basename(nextDest.savePath)
           item.savePath = nextDest.savePath
           item.partPath = nextDest.partPath
         }
@@ -392,17 +523,30 @@ async function runDownloadStream(item: HttpDownloadItem, redirectCount = 0): Pro
 
       const fileStream = fs.createWriteStream(item.partPath, { flags: fileFlags })
       item.fileStream = fileStream
+      item.stream = res
+      item.throttledPaused = false
 
       res.on('data', (chunk: Buffer) => {
         item.downloadedBytes += chunk.length
         if (item.totalBytes > 0 && item.downloadedBytes > item.totalBytes) {
           item.totalBytes = item.downloadedBytes
         }
+        if (globalHttpSpeedLimitBytes > 0 && item.status === 'downloading') {
+          sharedHttpTokenBudget -= chunk.length
+          if (sharedHttpTokenBudget <= 0 && !item.throttledPaused && !res.destroyed) {
+            item.throttledPaused = true
+            try {
+              res.pause()
+            } catch { /* ignore */ }
+          }
+        }
       })
 
       res.pipe(fileStream)
 
       const cleanupTimer = () => {
+        item.throttledPaused = false
+        item.stream = undefined
         if (item.progressTimer) {
           clearInterval(item.progressTimer)
           item.progressTimer = undefined
@@ -457,11 +601,9 @@ async function runDownloadStream(item: HttpDownloadItem, redirectCount = 0): Pro
               }
             } else {
               console.error(`[HttpDownloader] Download finished but file could not be renamed from .part: ${item.partPath}`)
-              item.status = 'done'
-              notifyProgress(item, 'done')
-              if (httpCompleteCallback) {
-                try { httpCompleteCallback(item) } catch {}
-              }
+              item.status = 'error'
+              item.errorMessage = 'Download finished, but the temporary file is locked by another process. Close any app using it and retry.'
+              notifyProgress(item, 'error', item.errorMessage)
             }
             activeHttpDownloads.delete(item.id)
             resolve()
@@ -593,7 +735,10 @@ export function pauseHttpDownload(id: string, newStatus: 'paused' | 'queued' = '
   return true
 }
 
-export async function resumeHttpDownload(id: string): Promise<boolean> {
+export async function resumeHttpDownload(
+  id: string,
+  extra?: { referrer?: string; resolveCookies?: (url: string) => Promise<string | undefined> }
+): Promise<boolean> {
   const row = db.getDownloads().find((d: any) => d.id === id)
   if (!row) return false
 
@@ -617,6 +762,7 @@ export async function resumeHttpDownload(id: string): Promise<boolean> {
     if (fs.existsSync(partPath)) {
       try { existingBytes = fs.statSync(partPath).size } catch {}
     }
+    const parsedTotalBytes = parseFormattedSizeToBytes(row.size)
 
     item = {
       id,
@@ -625,7 +771,7 @@ export async function resumeHttpDownload(id: string): Promise<boolean> {
       title: row.title,
       savePath,
       partPath,
-      totalBytes: 0,
+      totalBytes: parsedTotalBytes,
       downloadedBytes: existingBytes,
       status: 'downloading',
       speed: 0,
@@ -633,9 +779,14 @@ export async function resumeHttpDownload(id: string): Promise<boolean> {
       lastBytes: existingBytes,
       lastTime: Date.now(),
       tmdbId: row.tmdbId ?? row.tmdb_id,
-      archiveType: row.archiveType ?? row.archive_type ?? detectArchiveType(row.name || savePath) ?? detectArchiveType(row.magnet) ?? null
+      archiveType: row.archiveType ?? row.archive_type ?? detectArchiveType(row.name || savePath) ?? detectArchiveType(row.magnet) ?? null,
+      referrer: extra?.referrer,
+      resolveCookies: extra?.resolveCookies
     }
     activeHttpDownloads.set(id, item)
+  } else {
+    if (extra?.referrer && !item.referrer) item.referrer = extra.referrer
+    if (extra?.resolveCookies && !item.resolveCookies) item.resolveCookies = extra.resolveCookies
   }
 
   item.status = 'downloading'
@@ -659,6 +810,7 @@ export async function resumeHttpDownload(id: string): Promise<boolean> {
       item.status = 'error'
       item.errorMessage = err?.message || 'Resume failed'
       notifyProgress(item, 'error', item.errorMessage)
+      activeHttpDownloads.delete(item.id)
     }
   })
 
@@ -699,6 +851,17 @@ export function pauseAllActiveHttpDownloads(): void {
       pauseHttpDownload(id, 'paused')
     }
   }
+}
+
+function parseFormattedSizeToBytes(sizeStr?: string | null): number {
+  if (!sizeStr || typeof sizeStr !== 'string') return 0
+  const m = sizeStr.trim().match(/^([\d.]+)\s*(B|KB|MB|GB|TB|PB)$/i)
+  if (!m) return 0
+  const val = parseFloat(m[1])
+  if (!Number.isFinite(val) || val <= 0) return 0
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+  const idx = units.indexOf(m[2].toUpperCase())
+  return idx >= 0 ? Math.round(val * Math.pow(1024, idx)) : 0
 }
 
 function formatBytes(bytes: number): string {

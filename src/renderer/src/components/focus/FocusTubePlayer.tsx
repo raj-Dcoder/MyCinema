@@ -36,7 +36,7 @@ import {
   Zap,
   Sparkles,
 } from 'lucide-react'
-import type { FtCategory, FtComment, FtVideo } from '../../types'
+import type { FtCategory, FtComment, FtVideo, FtVideoChannel } from '../../types'
 import { useTheme } from '../../theme/ThemeContext'
 import { categoryDot, embedUrl, formatAgo, formatDuration, formatPublishedExact, formatViews, thumbnailUrl, watchUrl, PIP_QUALITY_PREF_KEY, DEFAULT_PIP_QUALITY } from '../../utils/focusTube'
 import {
@@ -63,6 +63,7 @@ interface FocusTubePlayerProps {
   nextTitle: string | null
   onAutoAdvance: (finishedVideoId: string) => void
   onManualNext: (currentVideoId: string) => void
+  onSyncVideoFromPip?: (videoId: string, restoreTime: number) => void
   categoryName?: string
   categories?: FtCategory[]
   onSelectCategory?: (categoryId: number | null) => void
@@ -74,8 +75,9 @@ interface FocusTubePlayerProps {
   onToggleSortOrder?: (order: 'newest' | 'oldest') => void
   isSearchQueue?: boolean
   isChannelSubscribed?: boolean
+  subscribedChannelIds?: Set<string>
   onSubscribeChannel?: (
-    channel: { channelId: string; title: string; handle?: string | null; avatarUrl?: string | null },
+    channel: { channelId: string; title: string; handle?: string | null; avatarUrl?: string | null; videoId?: string },
     categoryId?: number
   ) => Promise<void> | void
 }
@@ -432,6 +434,7 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
   nextTitle,
   onAutoAdvance,
   onManualNext,
+  onSyncVideoFromPip,
   categoryName,
   categories,
   onSelectCategory,
@@ -443,6 +446,7 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
   onToggleSortOrder,
   isSearchQueue,
   isChannelSubscribed = true,
+  subscribedChannelIds,
   onSubscribeChannel,
 }) => {
   const { ftBrandLock } = useTheme()
@@ -463,6 +467,7 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
   const [bottomVisible, setBottomVisible] = useState(true)
   const [iframeKey, setIframeKey] = useState(0)
   const [thumbOk, setThumbOk] = useState(true)
+  const [dismissPreStartCover, setDismissPreStartCover] = useState(false)
 
   // ── Cinema state ─────────────────────────────────────────────────────────
   const [comments, setComments] = useState<FtComment[]>([])
@@ -589,7 +594,9 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
   const [categoryDropdownOpen, setCategoryDropdownOpen] = useState(false)
   const [subscribePopoverOpen, setSubscribePopoverOpen] = useState(false)
   const [subscribingCatId, setSubscribingCatId] = useState<number | null>(null)
-  const [optimisticSubscribed, setOptimisticSubscribed] = useState(false)
+  const [optimisticSubscribedIds, setOptimisticSubscribedIds] = useState<Set<string>>(() => new Set())
+  const [selectedSubscribeChannelId, setSelectedSubscribeChannelId] = useState<string>('')
+  const [subscribeError, setSubscribeError] = useState<string | null>(null)
   const [showNewCatInput, setShowNewCatInput] = useState(false)
   const [newCatName, setNewCatName] = useState('')
   const [creatingCat, setCreatingCat] = useState(false)
@@ -979,6 +986,8 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
   // ── SponsorBlock lookup (one fetch per video, cached in main) ─────────────
   useEffect(() => {
     let cancelled = false
+    setDismissPreStartCover(false)
+    pipCurrentVideoIdRef.current = video.videoId
     setSponsorSegments([])
     lastSkipRef.current = null
     window.api.ftGetSponsorSegments(video.videoId)
@@ -1288,11 +1297,21 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
     setRefused(false)
     setThumbOk(true)
     setErrorText(null)
-    setOptimisticSubscribed(false)
+    setOptimisticSubscribedIds(new Set())
+    setSelectedSubscribeChannelId('')
+    setSubscribeError(null)
     setSubscribePopoverOpen(false)
     setShowNewCatInput(false)
     setNewCatName('')
     setSubscribingCatId(null)
+    // Move focus away from any background FocusTubeCard so Spacebar always controls the player
+    if (!isMinimizedRef.current) {
+      const active = document.activeElement as HTMLElement | null
+      if (active && !shellRef.current?.contains(active) && active.tagName !== 'BODY') {
+        active.blur()
+      }
+      shellRef.current?.focus({ preventScroll: true })
+    }
     // If we were fullscreen before the swap and the browser dropped us
     // (remount, iframe quirk), climb straight back in — no flash of windowed.
     // Windowed stays windowed: we only ever re-enter, never exit here.
@@ -1911,6 +1930,9 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
 
   
   const autoPiPByTabRef = useRef(false)
+  const pipCurrentVideoIdRef = useRef(video.videoId)
+  const onSyncVideoFromPipRef = useRef(onSyncVideoFromPip)
+  onSyncVideoFromPipRef.current = onSyncVideoFromPip
 
   const handleTogglePiP = useCallback(async () => {
     if (isPiPActiveRef.current) {
@@ -1976,6 +1998,9 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
 
   useEffect(() => {
     const unsubSync = window.api?.onFtPipSync?.((state: { videoId?: string; currentTime?: number; isPlaying?: boolean }) => {
+      if (state?.videoId) {
+        pipCurrentVideoIdRef.current = state.videoId
+      }
       if (state && state.videoId === video.videoId) {
         if (typeof state.currentTime === 'number') {
           setCurrentTime(state.currentTime)
@@ -1993,6 +2018,7 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
       const restoreTime = (state && typeof state.currentTime === 'number' && state.currentTime > 0)
         ? state.currentTime
         : (timeRef.current || currentTime)
+      const restoredVideoId = state?.videoId || pipCurrentVideoIdRef.current
 
       if (restoreTime > 0) {
         setCurrentTime(restoreTime)
@@ -2003,6 +2029,19 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
 
       if (isMinimizedRef.current) {
         transitionToMinimized(false)
+      }
+
+      if (restoredVideoId && restoredVideoId !== video.videoId && onSyncVideoFromPipRef.current) {
+        if (!state?.restoreRequested) {
+          pipClosedByUserRef.current = true
+        } else {
+          pipClosedByUserRef.current = false
+          setInternalTab('focustube')
+          window.dispatchEvent(new CustomEvent('focustube-request-tab', { detail: { tab: 'focustube' } }))
+          pokeBottom()
+        }
+        onSyncVideoFromPipRef.current(restoredVideoId, restoreTime)
+        return
       }
 
       // If user closed the PiP window (without clicking restore):
@@ -2157,36 +2196,91 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
     }
   }, [subscribePopoverOpen])
 
+  const resolvedChannels = useMemo<FtVideoChannel[]>(() => {
+    const collab = fetchedDetails?.collaborators
+    if (Array.isArray(collab) && collab.length > 0) {
+      return collab
+    }
+    const resolvedId = (video.channelId || fetchedDetails?.channelId || '').trim()
+    const resolvedTitle = (fetchedDetails?.channelTitle || video.channelTitle || '').trim() || 'YouTube Creator'
+    const resolvedHandle = video.channelHandle ?? fetchedDetails?.channelHandle ?? null
+    const resolvedAvatar = video.channelAvatarUrl ?? fetchedDetails?.channelAvatarUrl ?? null
+    return [{
+      channelId: resolvedId,
+      title: resolvedTitle,
+      handle: resolvedHandle,
+      avatarUrl: resolvedAvatar,
+    }]
+  }, [fetchedDetails, video.channelId, video.channelTitle, video.channelHandle, video.channelAvatarUrl])
+
+  const isSingleChannelSub = useCallback((channelId?: string | null) => {
+    if (!channelId) return false
+    return Boolean(subscribedChannelIds?.has(channelId) || optimisticSubscribedIds.has(channelId))
+  }, [subscribedChannelIds, optimisticSubscribedIds])
+
+  const activeSubscribeChannel = useMemo<FtVideoChannel>(() => {
+    if (selectedSubscribeChannelId) {
+      const picked = resolvedChannels.find((c) => c.channelId === selectedSubscribeChannelId)
+      if (picked) return picked
+    }
+    const firstUnsubscribed = resolvedChannels.find((c) => c.channelId && !isSingleChannelSub(c.channelId))
+    return firstUnsubscribed || resolvedChannels[0]
+  }, [resolvedChannels, selectedSubscribeChannelId, isSingleChannelSub])
+
+  const allResolvedSubscribed = useMemo(() => {
+    const withId = resolvedChannels.filter((c) => Boolean(c.channelId))
+    if (withId.length === 0) return isChannelSubscribed && optimisticSubscribedIds.size > 0
+    return withId.every((c) => isSingleChannelSub(c.channelId))
+  }, [resolvedChannels, isChannelSubscribed, optimisticSubscribedIds, isSingleChannelSub])
+
+  const primaryChannel = resolvedChannels[0]
+
   const displayChannelHandle = useMemo(() => {
-    const raw = (video.channelHandle || '').trim()
+    const raw = (video.channelHandle || primaryChannel?.handle || fetchedDetails?.channelHandle || '').trim()
     const clean = raw.replace(/^@/, '')
     if (!clean || /^UC[\w-]{21,24}$/i.test(clean)) return null
     return `@${clean}`
-  }, [video.channelHandle])
+  }, [video.channelHandle, primaryChannel?.handle, fetchedDetails?.channelHandle])
 
   const handleSelectSubscribeCategory = useCallback(async (catId: number) => {
     setSubscribingCatId(catId)
+    setSubscribeError(null)
+    const target = activeSubscribeChannel
     try {
       if (onSubscribeChannel) {
         await onSubscribeChannel(
           {
-            channelId: video.channelId,
-            title: video.channelTitle,
-            handle: video.channelHandle,
-            avatarUrl: video.channelAvatarUrl,
+            channelId: target?.channelId || '',
+            title: target?.title || video.channelTitle,
+            handle: target?.handle ?? null,
+            avatarUrl: target?.avatarUrl ?? null,
+            videoId: video.videoId,
           },
           catId,
         )
       }
-      setOptimisticSubscribed(true)
-      setSubscribePopoverOpen(false)
-      setShowNewCatInput(false)
-    } catch {
-      // ignore
+      if (target?.channelId) {
+        setOptimisticSubscribedIds((prev) => {
+          const next = new Set(prev)
+          next.add(target.channelId)
+          return next
+        })
+      }
+      const remainingUnsubscribed = resolvedChannels.find(
+        (c) => c.channelId && c.channelId !== target?.channelId && !isSingleChannelSub(c.channelId)
+      )
+      if (remainingUnsubscribed) {
+        setSelectedSubscribeChannelId(remainingUnsubscribed.channelId)
+      } else {
+        setSubscribePopoverOpen(false)
+        setShowNewCatInput(false)
+      }
+    } catch (err: any) {
+      setSubscribeError(err?.message || 'Could not subscribe to this channel')
     } finally {
       setSubscribingCatId(null)
     }
-  }, [onSubscribeChannel, video.channelId, video.channelTitle, video.channelHandle, video.channelAvatarUrl])
+  }, [onSubscribeChannel, activeSubscribeChannel, video.channelTitle, video.videoId, resolvedChannels, isSingleChannelSub])
 
   const handleCreateAndSubscribeCategory = useCallback(async (e: React.FormEvent) => {
     e.preventDefault()
@@ -2215,9 +2309,10 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
     seekLockRef.current = { target: clamped, until: Date.now() + 2000 }
     timeRef.current = clamped
     setCurrentTime(clamped)
-    // A manual seek clears the skip guard so the user can rewatch a skipped
-    // section if they jump back into it deliberately.
-    lastSkipRef.current = null
+    // If the user explicitly jumped into a sponsor segment, remember its key so
+    // the 250ms watcher lets them rewatch it instead of immediately re-skipping.
+    const soughtSeg = sponsorSegmentsRef.current.find((s) => clamped >= s.start && clamped < s.end - 0.2)
+    lastSkipRef.current = soughtSeg ? `${soughtSeg.start}-${soughtSeg.end}` : null
 
     // Scrubbar clicks jump to an arbitrary timestamp — the existing MSE buffer
     // is almost certainly not covering that position, so seekTo() has to flush
@@ -2279,7 +2374,9 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
     // YouTube state can briefly be unknown while its iframe bridge is
     // reconnecting. The last observed playback state remains more reliable
     // than treating that gap as paused (which would send playVideo).
-    const isPlaying = stateRef.current === STATE_PLAYING ||
+    const isPlaying =
+      stateRef.current === STATE_PLAYING ||
+      (stateRef.current === STATE_BUFFERING && playerState !== STATE_PAUSED) ||
       (stateRef.current === null && playerState === STATE_PLAYING)
     const command = isPlaying ? 'pauseVideo' : 'playVideo'
     withBridge(() => cmd(command, []))
@@ -2563,24 +2660,21 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
     const exitFullscreenOnly = () => exitVideoFullscreen()
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
-      // When the embed itself holds focus, its own shortcuts (space, arrows)
-      // do the same job — handling them here as well would double-toggle.
-      if (document.activeElement?.tagName === 'IFRAME') {
-        if (event.key === 'Escape' && !exitFullscreenOnly()) {
-          if (isMinimizedRef.current) transitionToMinimized(false)
-          else handleClose()
-        }
-        return
-      }
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return
+      // `disablekb: '1'` is active in the YouTube embed, so when the iframe holds
+      // focus (e.g. after clicking captions/embed UI) we still own player shortcuts.
       if (event.code === 'Space') {
-        // Keep Space on the player even when a button has focus: otherwise a
-        // focused button fires natively AND we toggle -> double-toggle. Blur
-        // first so there is exactly one owner of the key.
-        if (document.activeElement?.tagName === 'BUTTON') {
-          (document.activeElement as HTMLElement).blur()
+        // Keep Space strictly owned by the active player: blur any focused
+        // button/iframe OR background card (<div role="button" tabIndex={0}>) and
+        // stop propagation so FocusTubeCard never re-opens the video on Space.
+        const active = document.activeElement as HTMLElement | null
+        if (active && active !== shellRef.current && active.tagName !== 'BODY') {
+          active.blur()
         }
         event.preventDefault()
+        if (!isMinimizedRef.current) {
+          event.stopPropagation()
+        }
         if (event.repeat || spaceHoldTimerRef.current) return
         spaceHoldTimerRef.current = window.setTimeout(() => {
           spaceHoldTimerRef.current = 0
@@ -2597,11 +2691,13 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
         case 'ArrowLeft':
         case 'j':
         case 'J':
+          event.preventDefault()
           handleSeek(timeRef.current - 5)
           break
         case 'ArrowRight':
         case 'l':
         case 'L':
+          event.preventDefault()
           handleSeek(timeRef.current + 5)
           break
         case 'ArrowUp':
@@ -2614,14 +2710,17 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
           break
         case 'm':
         case 'M':
+          event.preventDefault()
           toggleMute()
           break
         case 'c':
         case 'C':
+          event.preventDefault()
           toggleCaptions()
           break
         case 'f':
         case 'F':
+          event.preventDefault()
           toggleFullscreen()
           break
         case 'p':
@@ -2662,25 +2761,30 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
         window.clearTimeout(spaceHoldTimerRef.current)
         spaceHoldTimerRef.current = 0
         const target = event.target as HTMLElement | null
-        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
-        if (document.activeElement?.tagName === 'IFRAME') return
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return
         event.preventDefault()
+        if (!isMinimizedRef.current) {
+          event.stopPropagation()
+        }
         togglePlay()
         return
       }
       // Held past the threshold -> release 2x, never toggle play.
       if (holdActiveRef.current) {
         event.preventDefault()
+        if (!isMinimizedRef.current) {
+          event.stopPropagation()
+        }
         exitHold2x()
       }
     }
-    document.addEventListener('keydown', onKey)
-    document.addEventListener('keyup', onKeyUp)
+    document.addEventListener('keydown', onKey, { capture: true })
+    document.addEventListener('keyup', onKeyUp, { capture: true })
     return () => {
-      document.removeEventListener('keydown', onKey)
-      document.removeEventListener('keyup', onKeyUp)
+      document.removeEventListener('keydown', onKey, { capture: true })
+      document.removeEventListener('keyup', onKeyUp, { capture: true })
     }
-  }, [togglePlay, handleSeek, handleVolume, toggleMute, toggleCaptions, toggleFullscreen, handleClose, handleManualNext, exitVideoFullscreen, volume, showSettings, nudgeSpeed, enterHold2x, exitHold2x, isMinimized, transitionToMinimized])
+  }, [togglePlay, handleSeek, handleVolume, toggleMute, toggleCaptions, toggleFullscreen, handleTogglePiP, handleClose, handleManualNext, exitVideoFullscreen, volume, showSettings, nudgeSpeed, enterHold2x, exitHold2x, isMinimized, transitionToMinimized])
 
   // Either the flag already said so, or the embed told us mid-flight.
   if (!video.embeddable || refused) {
@@ -2694,7 +2798,16 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
           <p className="text-sm text-white/50 font-semibold">
             The creator of “{video.title}” has blocked playback outside YouTube.
           </p>
-          <div className="flex items-center justify-center gap-3">
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            {hasNext && (
+              <button
+                type="button"
+                onClick={handleManualNext}
+                className="inline-flex items-center gap-2 bg-white/15 hover:bg-white/25 px-4 py-2 text-xs font-black uppercase tracking-widest text-white transition-colors"
+              >
+                <SkipForward size={14} /> Next video
+              </button>
+            )}
             <button
               type="button"
               onClick={openOnYouTube}
@@ -2906,20 +3019,21 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
             {/* Stage: 16:9 on theater, full in fullscreen, corner dock when minimized */}
             <div
               ref={shellRef}
+              tabIndex={-1}
               className={
                 isMinimized
-                  ? `pointer-events-auto fixed bottom-4 right-4 z-[80] aspect-video w-[min(330px,calc(100vw-2rem))] overflow-hidden rounded-xl border border-white/15 bg-black shadow-[0_20px_60px_rgba(0,0,0,0.7)] keep-dark dark ${
+                  ? `outline-none pointer-events-auto fixed bottom-4 right-4 z-[80] aspect-video w-[min(330px,calc(100vw-2rem))] overflow-hidden rounded-xl border border-white/15 bg-black shadow-[0_20px_60px_rgba(0,0,0,0.7)] keep-dark dark ${
                       isTransitioning ? 'will-change-transform' : ''
                     }`
                   : fsActive
-                    ? `pointer-events-auto fixed inset-0 z-[100] w-full h-full m-0 overflow-hidden rounded-none border-0 bg-black shadow-none keep-dark dark ${
+                    ? `outline-none pointer-events-auto fixed inset-0 z-[100] w-full h-full m-0 overflow-hidden rounded-none border-0 bg-black shadow-none keep-dark dark ${
                         isTransitioning ? 'will-change-transform' : ''
                       } ${isPlaying && !chromeVisible ? 'cursor-none' : ''}`
                     : isTransitioning && (prevMinimizedRef.current || prevFullscreenRef.current)
-                      ? `pointer-events-auto fixed z-[90] overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl will-change-transform keep-dark dark ${
+                      ? `outline-none pointer-events-auto fixed z-[90] overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl will-change-transform keep-dark dark ${
                           isPlaying && !chromeVisible ? 'cursor-none' : ''
                         }`
-                      : `absolute inset-0 h-full w-full overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl keep-dark dark ${
+                      : `outline-none absolute inset-0 h-full w-full overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl keep-dark dark ${
                           isPlaying && !chromeVisible ? 'cursor-none' : ''
                         }`
               }
@@ -3084,12 +3198,14 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
           )}
 
             {/* ── CENTER STATE OVERLAYS (absolute, never in flow) ── */}
-            {!started && !errorText && (
-              <button
-                type="button"
+            {!started && !errorText && !dismissPreStartCover && (
+              <div
                 onClick={togglePlay}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); togglePlay() } }}
                 aria-label={`Play ${video.title}`}
-                className="group absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black"
+                className="group absolute inset-0 z-10 flex cursor-pointer flex-col items-center justify-center gap-4 bg-black"
               >
                 {thumbOk && (
                   <img
@@ -3117,7 +3233,17 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
                     </span>
                   )}
                 </span>
-              </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setDismissPreStartCover(true)
+                  }}
+                  className="relative mt-2 rounded-lg border border-white/15 bg-black/70 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-white/60 transition-colors hover:bg-black/90 hover:text-white"
+                >
+                  Stuck? View YouTube embed
+                </button>
+              </div>
             )}
 
             {started && playerState === STATE_PAUSED && !errorText && (
@@ -3566,7 +3692,7 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
                       <p className="text-base font-bold text-white">
                         {video.channelTitle}
                       </p>
-                      {isChannelSubscribed || optimisticSubscribed ? (
+                      {allResolvedSubscribed ? (
                         <div className="flex items-center gap-1.5 text-xs mt-0.5">
                           {displayChannelHandle && (
                             <>
@@ -3593,7 +3719,10 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
                               <button
                                 ref={subscribeBtnRef}
                                 type="button"
-                                onClick={() => setSubscribePopoverOpen((prev) => !prev)}
+                                onClick={() => {
+                                  setSubscribeError(null)
+                                  setSubscribePopoverOpen((prev) => !prev)
+                                }}
                                 aria-expanded={subscribePopoverOpen}
                                 className="inline-flex items-center gap-1 rounded-full bg-red-600 hover:bg-red-500 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-md transition-transform hover:scale-105 active:scale-95"
                               >
@@ -3604,20 +3733,73 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
                                 <div
                                   ref={subscribePopoverRef}
                                   onClick={(e) => e.stopPropagation()}
-                                  className="absolute bottom-full left-0 mb-2 z-[70] w-64 overflow-hidden rounded-2xl border border-white/15 bg-[#161822] p-2.5 shadow-[0_16px_40px_rgba(0,0,0,0.85)] animate-in fade-in zoom-in-95 duration-150 pointer-events-auto"
+                                  className="absolute bottom-full left-0 mb-2 z-[70] w-72 overflow-hidden rounded-2xl border border-white/15 bg-[#161822] p-2.5 shadow-[0_16px_40px_rgba(0,0,0,0.85)] animate-in fade-in zoom-in-95 duration-150 pointer-events-auto"
                                 >
+                                  {resolvedChannels.length > 1 && (
+                                    <div className="mb-2 pb-2 border-b border-white/[0.08]">
+                                      <div className="px-1.5 pb-1.5 text-[10px] font-black uppercase tracking-wider text-white/45">
+                                        Collaborating Channels
+                                      </div>
+                                      <div className="max-h-36 overflow-y-auto space-y-1 scrollbar-hide">
+                                        {resolvedChannels.map((ch) => {
+                                          const chSubscribed = isSingleChannelSub(ch.channelId)
+                                          const isSelected = activeSubscribeChannel?.channelId === ch.channelId
+                                          return (
+                                            <button
+                                              key={ch.channelId}
+                                              type="button"
+                                              disabled={chSubscribed}
+                                              onClick={() => {
+                                                setSubscribeError(null)
+                                                setSelectedSubscribeChannelId(ch.channelId)
+                                              }}
+                                              className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-xl text-left transition-all ${
+                                                chSubscribed
+                                                  ? 'opacity-65 cursor-default bg-emerald-500/10 text-emerald-300'
+                                                  : isSelected
+                                                    ? 'bg-white/12 text-white ring-1 ring-white/20'
+                                                    : 'text-white/75 hover:bg-white/[0.07] hover:text-white'
+                                              }`}
+                                            >
+                                              <ChannelAvatar title={ch.title} avatarUrl={ch.avatarUrl} sizeClass="h-6 w-6" />
+                                              <div className="min-w-0 flex-1">
+                                                <div className="truncate text-xs font-semibold leading-tight">{ch.title}</div>
+                                                {ch.handle && (
+                                                  <div className="truncate text-[10px] text-white/45">{ch.handle}</div>
+                                                )}
+                                              </div>
+                                              {chSubscribed ? (
+                                                <Check size={12} className="text-emerald-400 shrink-0" />
+                                              ) : isSelected ? (
+                                                <span className="h-2 w-2 rounded-full bg-red-500 shrink-0" />
+                                              ) : null}
+                                            </button>
+                                          )
+                                        })}
+                                      </div>
+                                    </div>
+                                  )}
+
                                   <div className="flex items-center justify-between px-1.5 pb-2 border-b border-white/[0.08] mb-1.5">
-                                    <span className="text-[11px] font-black uppercase tracking-wider text-white/50">
-                                      Add to Category
+                                    <span className="text-[11px] font-black uppercase tracking-wider text-white/50 truncate pr-2">
+                                      {resolvedChannels.length > 1 && activeSubscribeChannel?.title
+                                        ? `Add ${activeSubscribeChannel.title}`
+                                        : 'Add to Category'}
                                     </span>
                                     <button
                                       type="button"
                                       onClick={() => setSubscribePopoverOpen(false)}
-                                      className="rounded-full p-1 text-white/40 hover:bg-white/10 hover:text-white transition-colors"
+                                      className="rounded-full p-1 text-white/40 hover:bg-white/10 hover:text-white transition-colors shrink-0"
                                     >
                                       <X size={12} />
                                     </button>
                                   </div>
+
+                                  {subscribeError && (
+                                    <div className="mb-1.5 rounded-lg border border-red-500/30 bg-red-500/15 px-2.5 py-1.5 text-[11px] font-medium text-red-200">
+                                      {subscribeError}
+                                    </div>
+                                  )}
 
                                   <div className="max-h-52 overflow-y-auto space-y-1 pr-0.5 scrollbar-hide">
                                     {categories && categories.length > 0 ? (
@@ -3996,34 +4178,40 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
                     <span className="text-[11px] font-bold text-white/50">
                       {isSearchQueue ? `Search Queue (${queueItems.length})` : 'Upload Order'}
                     </span>
-                    <div className="flex items-center gap-0.5 bg-white/[0.04] p-0.5 rounded-lg border border-white/[0.08]">
-                      <button
-                        type="button"
-                        onClick={() => onToggleSortOrder ? onToggleSortOrder('newest') : null}
-                        title="Queue order: Newest uploads first"
-                        className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold transition-all ${
-                          sortOrder === 'newest'
-                            ? 'bg-primary text-white shadow shadow-primary/40'
-                            : 'text-white/40 hover:bg-white/5 hover:text-white'
-                        }`}
-                      >
-                        <ArrowDownWideNarrow size={11} />
-                        <span>Newest</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onToggleSortOrder ? onToggleSortOrder('oldest') : null}
-                        title="Queue order: Oldest uploads first (chronological order)"
-                        className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold transition-all ${
-                          sortOrder === 'oldest'
-                            ? 'bg-primary text-white shadow shadow-primary/40'
-                            : 'text-white/40 hover:bg-white/5 hover:text-white'
-                        }`}
-                      >
-                        <ArrowUpNarrowWide size={11} />
-                        <span>Oldest</span>
-                      </button>
-                    </div>
+                    {isSearchQueue ? (
+                      <span className="rounded-md bg-white/[0.04] px-2 py-0.5 text-[10px] font-bold text-white/40 border border-white/[0.08]">
+                        Relevance
+                      </span>
+                    ) : (
+                      <div className="flex items-center gap-0.5 bg-white/[0.04] p-0.5 rounded-lg border border-white/[0.08]">
+                        <button
+                          type="button"
+                          onClick={() => onToggleSortOrder ? onToggleSortOrder('newest') : null}
+                          title="Queue order: Newest uploads first"
+                          className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold transition-all ${
+                            sortOrder === 'newest'
+                              ? 'bg-primary text-white shadow shadow-primary/40'
+                              : 'text-white/40 hover:bg-white/5 hover:text-white'
+                          }`}
+                        >
+                          <ArrowDownWideNarrow size={11} />
+                          <span>Newest</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onToggleSortOrder ? onToggleSortOrder('oldest') : null}
+                          title="Queue order: Oldest uploads first (chronological order)"
+                          className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold transition-all ${
+                            sortOrder === 'oldest'
+                              ? 'bg-primary text-white shadow shadow-primary/40'
+                              : 'text-white/40 hover:bg-white/5 hover:text-white'
+                          }`}
+                        >
+                          <ArrowUpNarrowWide size={11} />
+                          <span>Oldest</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                   {queueItems.length > 0 ? (
                     queueItems.map((item) => (

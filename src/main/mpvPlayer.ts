@@ -119,6 +119,7 @@ export class MpvPlayerManager {
   private isDisposing = false
   private warmPromise: Promise<boolean> | null = null
   private isClosing = false
+  private openEpoch = 0
   private mpvHasWindow = false
   private ipcBuffer = ''
   private nextRequestId = 1
@@ -1942,6 +1943,7 @@ public class MyCinemaMpvWin {
       this.mpvProcess
     )
 
+    this.openEpoch += 1
     this.isClosing = false
     this.isActiveSession = true
     this.currentVideo = video
@@ -2030,6 +2032,7 @@ public class MyCinemaMpvWin {
   ): Promise<void> {
     if (this.isClosing) return
     this.isClosing = true
+    const closeEpoch = this.openEpoch
 
     const closingStreamId = opts.streamId !== undefined ? opts.streamId : this.activeStreamId
 
@@ -2141,6 +2144,14 @@ public class MyCinemaMpvWin {
           Promise.all([
             this.sendMpvCommand(['stop']),
             this.sendMpvCommand(['set_property', 'pause', true]),
+            this.sendMpvCommand(['set_property', 'speed', 1]),
+            this.sendMpvCommand(['set_property', 'vf', '']),
+            this.sendMpvCommand(['set_property', 'af', '']),
+            this.sendMpvCommand(['set_property', 'saturation', 0]),
+            this.sendMpvCommand(['set_property', 'contrast', 0]),
+            this.sendMpvCommand(['set_property', 'panscan', 0]),
+            this.sendMpvCommand(['set_property', 'keepaspect', true]),
+            this.sendMpvCommand(['set_property', 'sub-visibility', 'no']),
             this.sendMpvCommand(['set_property', 'ontop', false]),
             this.sendMpvCommand(['set_property', 'window-corners', 'donotround'])
           ]),
@@ -2148,6 +2159,11 @@ public class MyCinemaMpvWin {
         ])
       }
       await this.hideWarmMpvWindow()
+    }
+
+    if (this.openEpoch !== closeEpoch) {
+      this.isClosing = false
+      return
     }
 
     if (!opts.silent && !opts.fromMainWindowClose) {
@@ -2294,14 +2310,39 @@ public class MyCinemaMpvWin {
 
     if (enhancements.audioBoost) {
       const intensity = enhancements.audioBoostIntensity || 'medium'
-      const ratio = intensity === 'high' ? 6 : intensity === 'low' ? 2.5 : 4
-      const makeup = intensity === 'high' ? 6 : intensity === 'low' ? 2 : 4
-      const filters = [`lavfi=[acompressor=threshold=-20dB:ratio=${ratio}:attack=10:release=180:makeup=${makeup}dB]`]
-      if (enhancements.audioBoostProfile === 'voice') {
-        filters.push('lavfi=[equalizer=f=1800:width_type=o:width=1.5:g=3.5]')
-      } else if (enhancements.audioBoostProfile === 'bass') {
-        filters.push('lavfi=[equalizer=f=85:width_type=o:width=1.2:g=4.5]')
+      const amount = intensity === 'high' ? 1.28 : intensity === 'low' ? 0.72 : 1
+      const profileKey = enhancements.audioBoostProfile || 'auto'
+
+      const profileConfigs: Record<string, {
+        thresholdDb: number
+        ratio: number
+        attackMs: number
+        releaseMs: number
+        makeupDb: number
+        bassGain: number
+        lowMidGain: number
+        dialogGain: number
+        presenceGain: number
+      }> = {
+        auto: { thresholdDb: -24, ratio: 4.5, attackMs: 8, releaseMs: 200, makeupDb: 4, bassGain: 2.5, lowMidGain: -2.2, dialogGain: 4.0, presenceGain: 2.0 },
+        dialogue: { thresholdDb: -26, ratio: 4.8, attackMs: 6, releaseMs: 180, makeupDb: 4, bassGain: 0.5, lowMidGain: -3.5, dialogGain: 5.8, presenceGain: 3.0 },
+        voice: { thresholdDb: -26, ratio: 4.8, attackMs: 6, releaseMs: 180, makeupDb: 4, bassGain: 0.5, lowMidGain: -3.5, dialogGain: 5.8, presenceGain: 3.0 },
+        night: { thresholdDb: -30, ratio: 7.0, attackMs: 5, releaseMs: 260, makeupDb: 3.5, bassGain: -1.5, lowMidGain: -2.0, dialogGain: 4.8, presenceGain: 1.5 },
+        laptop: { thresholdDb: -26, ratio: 5.2, attackMs: 5, releaseMs: 190, makeupDb: 5, bassGain: 1.5, lowMidGain: -4.2, dialogGain: 4.8, presenceGain: 3.5 },
+        cinema: { thresholdDb: -22, ratio: 3.8, attackMs: 10, releaseMs: 200, makeupDb: 4, bassGain: 4.8, lowMidGain: -1.5, dialogGain: 2.8, presenceGain: 1.5 },
+        bass: { thresholdDb: -22, ratio: 3.8, attackMs: 10, releaseMs: 200, makeupDb: 4, bassGain: 4.8, lowMidGain: -1.5, dialogGain: 2.8, presenceGain: 1.5 }
       }
+
+      const cfg = profileConfigs[profileKey] || profileConfigs.auto
+      const scaledMakeup = Number((cfg.makeupDb * amount).toFixed(1))
+      const scaledRatio = Number(Math.max(1.5, Math.min(12, cfg.ratio * (0.85 + amount * 0.2))).toFixed(1))
+      const filters = [
+        `lavfi=[acompressor=threshold=${cfg.thresholdDb}dB:ratio=${scaledRatio}:attack=${cfg.attackMs}:release=${cfg.releaseMs}:makeup=${scaledMakeup}dB]`,
+        `lavfi=[equalizer=f=90:width_type=o:width=1.3:g=${(cfg.bassGain * amount).toFixed(1)}]`,
+        `lavfi=[equalizer=f=320:width_type=o:width=1.2:g=${(cfg.lowMidGain * amount).toFixed(1)}]`,
+        `lavfi=[equalizer=f=2200:width_type=o:width=1.6:g=${(cfg.dialogGain * amount).toFixed(1)}]`,
+        `lavfi=[equalizer=f=5000:width_type=o:width=1.4:g=${(cfg.presenceGain * amount).toFixed(1)}]`
+      ]
       await this.sendMpvCommand(['set_property', 'af', filters.join(',')])
     } else {
       await this.sendMpvCommand(['set_property', 'af', ''])
@@ -2377,7 +2418,7 @@ public class MyCinemaMpvWin {
         case 'setMute':
           return this.sendMpvCommand(['set_property', 'mute', Boolean(args[0])])
         case 'setSpeed': {
-          const rate = Math.max(0.25, Math.min(4, Number(args[0] ?? 1)))
+          const rate = Math.max(0.1, Math.min(5, Number(args[0] ?? 1)))
           return this.sendMpvCommand(['set_property', 'speed', rate])
         }
         case 'setAid': {

@@ -18,9 +18,14 @@ export function groupSeriesCards(videos: Video[]) {
   const episodeIds = new Map<string, Set<string>>()
   const fallbackBySeries = new Map<string, Video>()
   const resumeBySeries = new Map<string, Video>()
+  const watchlistBySeries = new Set<string>()
   const versionsByEpisode = new Map<string, Video[]>()
 
   for (const episode of seriesEpisodes) {
+    const key = getSeriesKey(episode)
+    if (key && episode.is_watchlist) {
+      watchlistBySeries.add(key)
+    }
     const episodeKey = getEpisodeIdentity(episode)
     const versions = versionsByEpisode.get(episodeKey) || []
     versions.push(episode)
@@ -45,9 +50,9 @@ export function groupSeriesCards(videos: Video[]) {
       if (!currentHasPoster && newHasPoster) {
         fallbackBySeries.set(key, episode)
       } else if (currentHasPoster === newHasPoster) {
-        const currentSeason = Number(existingFallback.season || 1)
-        const newSeason = Number(episode.season || 1)
-        if (newSeason < currentSeason || (newSeason === currentSeason && Number(episode.episode || 0) < Number(existingFallback.episode || 0))) {
+        const currentSeason = Number(existingFallback.season ?? 1)
+        const newSeason = Number(episode.season ?? 1)
+        if (newSeason < currentSeason || (newSeason === currentSeason && Number(episode.episode ?? 0) < Number(existingFallback.episode ?? 0))) {
           fallbackBySeries.set(key, episode)
         }
       }
@@ -61,8 +66,12 @@ export function groupSeriesCards(videos: Video[]) {
     }
   }
 
-  return Array.from(fallbackBySeries.entries()).map(([key, fallback]) => ({
-    ...(resumeBySeries.get(key) || fallback),
-    episode_count: episodeIds.get(key)?.size || 1
-  }))
+  return Array.from(fallbackBySeries.entries()).map(([key, fallback]) => {
+    const chosen = resumeBySeries.get(key) || fallback
+    return {
+      ...chosen,
+      is_watchlist: watchlistBySeries.has(key) || Boolean(chosen.is_watchlist),
+      episode_count: episodeIds.get(key)?.size || 1
+    }
+  })
 }

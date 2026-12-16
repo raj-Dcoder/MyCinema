@@ -92,19 +92,28 @@ const ChannelManager: React.FC<ChannelManagerProps> = ({ categories, initialCate
     return /[?&]list=([A-Za-z0-9_-]+)/.test(t) || /^(PL|UU|FL|RD|OLAK5uy_)[\w-]{10,}$/.test(t)
   }, [query])
 
+  const avatarRefreshAttemptedRef = useRef(false)
+
   const load = useCallback(async () => {
+    let nextChannels: FtChannel[] = []
     try {
       const [cList, pList] = await Promise.all([
         window.api.ftListChannels(null),
         typeof (window.api as any).ftListPlaylists === 'function' ? window.api.ftListPlaylists(null) : Promise.resolve([]),
       ])
-      setChannels(cList || [])
+      nextChannels = cList || []
+      setChannels(nextChannels)
       setPlaylists(pList || [])
     } finally {
       setLoading(false)
     }
 
-    if (channels.some((c) => !c.avatarUrl) && typeof (window.api as any).ftRefreshChannelAvatars === 'function') {
+    if (
+      !avatarRefreshAttemptedRef.current &&
+      nextChannels.some((c) => !c.avatarUrl) &&
+      typeof (window.api as any).ftRefreshChannelAvatars === 'function'
+    ) {
+      avatarRefreshAttemptedRef.current = true
       try {
         const done: any = await (window.api as any).ftRefreshChannelAvatars()
         if (done && typeof done.updated === 'number' && done.updated > 0) {
@@ -114,7 +123,7 @@ const ChannelManager: React.FC<ChannelManagerProps> = ({ categories, initialCate
         // Logo refresh is cosmetic; the list is already shown.
       }
     }
-  }, [channels])
+  }, [])
 
   useEffect(() => { void load() }, [load])
 

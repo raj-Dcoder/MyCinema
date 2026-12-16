@@ -6,7 +6,7 @@ import HorizontalScrollRow, { type HorizontalScrollRowHandle } from '../componen
 import { groupSeriesCards } from '../utils/seriesCards'
 import { groupMovieCards } from '../utils/mediaVersions'
 import { streamRowToVideo, resumeOnlineStream, isOnlineProgressEnabled, isNewEpisodeNotifyEnabled, groupOnlineStreamRows, resolveOnlineNextEpisode, buildOnlineSeriesCard, formatSeasonEpisode, getOnlineResumeKey, safeGetStreamHistory, safeGetFollowedSeries, safeMarkFollowedSeen, safeCheckFollowedUpdates, shouldRunFollowCheck, stampFollowCheck, safeGetFollowedMovies, safeUnfollowMovie, safeMarkFollowedMovieSeen, safeCheckFollowedMovieUpdates, FOLLOW_TOAST_EVENT } from '../utils/streamResume'
-import { Search as SearchIcon, Bookmark, ChevronLeft, ChevronRight, Play, X, Loader2, Star, Film, Tv, HardDrive, Cloud, CheckCircle2, Bell, BellRing, Sparkles, RefreshCw } from 'lucide-react'
+import { Search as SearchIcon, Bookmark, ChevronLeft, ChevronRight, Play, X, Loader2, Star, Film, Tv, HardDrive, Cloud, CheckCircle2, Bell, BellRing, Sparkles, RefreshCw, AlertCircle } from 'lucide-react'
 
 interface HomeProps {
   onPlay: (video: Video) => void
@@ -45,6 +45,69 @@ type HomeSnapshot = {
   trendingPrimeSeries: Video[]
   trendingIndia?: Video[]
   timestamp: number
+}
+
+type DiscoveryRailKey =
+  | 'trendingMovies'
+  | 'trendingSeries'
+  | 'recentlyReleasedMovies'
+  | 'recentlyReleasedSeries'
+  | 'upcomingMovies'
+  | 'upcomingSeries'
+  | 'trendingIndiaMovies'
+  | 'trendingIndiaSeries'
+  | 'trendingKdrama'
+  | 'trendingAnime'
+  | 'trendingNetflixMovies'
+  | 'trendingNetflixSeries'
+  | 'trendingJioHotstarMovies'
+  | 'trendingJioHotstarSeries'
+  | 'trendingAppleMovies'
+  | 'trendingAppleSeries'
+  | 'trendingPrimeMovies'
+  | 'trendingPrimeSeries'
+
+type RailStatus = 'loading' | 'ready' | 'empty' | 'error'
+
+const DISCOVERY_RAIL_KEYS: DiscoveryRailKey[] = [
+  'trendingMovies',
+  'trendingSeries',
+  'recentlyReleasedMovies',
+  'recentlyReleasedSeries',
+  'upcomingMovies',
+  'upcomingSeries',
+  'trendingIndiaMovies',
+  'trendingIndiaSeries',
+  'trendingKdrama',
+  'trendingAnime',
+  'trendingNetflixMovies',
+  'trendingNetflixSeries',
+  'trendingJioHotstarMovies',
+  'trendingJioHotstarSeries',
+  'trendingAppleMovies',
+  'trendingAppleSeries',
+  'trendingPrimeMovies',
+  'trendingPrimeSeries'
+]
+
+const getLocalDateString = (offsetDays = 0): string => {
+  const date = new Date()
+  if (offsetDays !== 0) {
+    date.setDate(date.getDate() + offsetDays)
+  }
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+const createInitialRailStatus = (snapshot: HomeSnapshot | null): Record<DiscoveryRailKey, RailStatus> => {
+  const status = {} as Record<DiscoveryRailKey, RailStatus>
+  for (const key of DISCOVERY_RAIL_KEYS) {
+    const items = snapshot?.[key]
+    status[key] = Array.isArray(items) && items.length > 0 ? 'ready' : 'loading'
+  }
+  return status
 }
 
 type SearchAvailability = 'local' | 'watchlist' | 'online'
@@ -451,14 +514,93 @@ const SectionHeader: React.FC<{
   action?: React.ReactNode
 }> = ({ title, action }) => {
   return (
-    <div className="relative z-10 mb-6 flex items-center justify-between gap-4">
-      <h3 className="truncate text-2xl font-black leading-tight tracking-normal text-white">
+    <div className="relative z-10 mb-3.5 flex flex-wrap items-center justify-between gap-4">
+      <h3 className="truncate text-[22px] font-bold leading-tight tracking-tight text-text">
         {title}
       </h3>
       {action}
     </div>
   )
 }
+
+type RegionFilter = 'all' | 'indian' | 'international'
+type MediaType = 'movie' | 'series'
+
+const MediaTypeToggle: React.FC<{
+  value: MediaType
+  onChange: (next: MediaType) => void
+}> = ({ value, onChange }) => (
+  <div
+    role="group"
+    aria-label="Media type"
+    className="flex items-center gap-1 rounded-xl border border-line/10 bg-surface/80 p-1 text-[11px] font-bold backdrop-blur-md"
+  >
+    <button
+      type="button"
+      aria-pressed={value === 'movie'}
+      onClick={() => onChange('movie')}
+      className={`rounded-lg px-2.5 py-1 transition-all ${
+        value === 'movie'
+          ? 'bg-primary text-white shadow-sm'
+          : 'text-text/65 hover:bg-line/5 hover:text-text'
+      }`}
+    >
+      Movies
+    </button>
+    <button
+      type="button"
+      aria-pressed={value === 'series'}
+      onClick={() => onChange('series')}
+      className={`rounded-lg px-2.5 py-1 transition-all ${
+        value === 'series'
+          ? 'bg-primary text-white shadow-sm'
+          : 'text-text/65 hover:bg-line/5 hover:text-text'
+      }`}
+    >
+      Series
+    </button>
+  </div>
+)
+
+const RegionFilterTabs: React.FC<{
+  value: RegionFilter
+  onChange: (next: RegionFilter) => void
+  allLabel: string
+  indianLabel: string
+}> = ({ value, onChange, allLabel, indianLabel }) => (
+  <div className="flex items-center gap-1 rounded-xl border border-line/10 bg-surface/80 p-1 text-[11px] font-bold backdrop-blur-md">
+    {([
+      { id: 'all', label: allLabel },
+      { id: 'indian', label: indianLabel },
+      { id: 'international', label: 'International' }
+    ] as const).map(opt => (
+      <button
+        key={opt.id}
+        type="button"
+        onClick={() => onChange(opt.id)}
+        className={`rounded-lg px-2.5 py-1 transition-all ${
+          value === opt.id
+            ? 'bg-primary text-white shadow-sm'
+            : 'text-text/65 hover:bg-line/5 hover:text-text'
+        }`}
+      >
+        {opt.label}
+      </button>
+    ))}
+  </div>
+)
+
+type StreamingPlatformKey = 'netflix' | 'jiohotstar' | 'appletv' | 'prime'
+
+const STREAMING_PLATFORMS: Array<{
+  id: StreamingPlatformKey
+  label: string
+}> = [
+  { id: 'netflix', label: 'Netflix' },
+  { id: 'jiohotstar', label: 'JioHotstar' },
+  { id: 'appletv', label: 'Apple TV+' },
+  { id: 'prime', label: 'Prime Video' }
+]
 
 const isIndianContent = (video: Video): boolean => {
   if (!video) return false
@@ -521,17 +663,65 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
   const [trendingPrimeSeries, setTrendingPrimeSeries] = useState<Video[]>(() => initialSnapshotRef.current?.trendingPrimeSeries || [])
   const [recentlyReleasedMovies, setRecentlyReleasedMovies] = useState<Video[]>(() => initialSnapshotRef.current?.recentlyReleasedMovies || [])
   const [recentlyReleasedSeries, setRecentlyReleasedSeries] = useState<Video[]>(() => initialSnapshotRef.current?.recentlyReleasedSeries || [])
-  const [recentMovieFilter, setRecentMovieFilter] = useState<'all' | 'indian' | 'international'>('all')
-  const [recentSeriesFilter, setRecentSeriesFilter] = useState<'all' | 'indian' | 'international'>('all')
+  const [libraryType, setLibraryType] = useState<MediaType>('movie')
+  const [globalTrendingType, setGlobalTrendingType] = useState<MediaType>('movie')
+  const [recentType, setRecentType] = useState<MediaType>('movie')
+  const [recentFilter, setRecentFilter] = useState<RegionFilter>('all')
   const [upcomingMovies, setUpcomingMovies] = useState<Video[]>(() => initialSnapshotRef.current?.upcomingMovies || [])
   const [upcomingSeries, setUpcomingSeries] = useState<Video[]>(() => initialSnapshotRef.current?.upcomingSeries || [])
-  const [upcomingMovieFilter, setUpcomingMovieFilter] = useState<'all' | 'indian' | 'international'>('all')
-  const [upcomingSeriesFilter, setUpcomingSeriesFilter] = useState<'all' | 'indian' | 'international'>('all')
+  const [upcomingType, setUpcomingType] = useState<MediaType>('movie')
+  const [upcomingFilter, setUpcomingFilter] = useState<RegionFilter>('all')
+  const [indiaTrendingType, setIndiaTrendingType] = useState<MediaType>('movie')
+  const [activePlatform, setActivePlatform] = useState<StreamingPlatformKey>('netflix')
+  const [activePlatformType, setActivePlatformType] = useState<MediaType>('movie')
+  const [railStatus, setRailStatus] = useState<Record<DiscoveryRailKey, RailStatus>>(() => createInitialRailStatus(initialSnapshotRef.current))
   const [isRefreshingDiscovery, setIsRefreshingDiscovery] = useState(false)
   const [refreshSuccess, setRefreshSuccess] = useState(false)
 
+  const discoveryCountsRef = useRef<Record<DiscoveryRailKey, number>>({
+    trendingMovies: initialSnapshotRef.current?.trendingMovies?.length || 0,
+    trendingSeries: initialSnapshotRef.current?.trendingSeries?.length || 0,
+    recentlyReleasedMovies: initialSnapshotRef.current?.recentlyReleasedMovies?.length || 0,
+    recentlyReleasedSeries: initialSnapshotRef.current?.recentlyReleasedSeries?.length || 0,
+    upcomingMovies: initialSnapshotRef.current?.upcomingMovies?.length || 0,
+    upcomingSeries: initialSnapshotRef.current?.upcomingSeries?.length || 0,
+    trendingIndiaMovies: initialSnapshotRef.current?.trendingIndiaMovies?.length || 0,
+    trendingIndiaSeries: initialSnapshotRef.current?.trendingIndiaSeries?.length || 0,
+    trendingKdrama: initialSnapshotRef.current?.trendingKdrama?.length || 0,
+    trendingAnime: initialSnapshotRef.current?.trendingAnime?.length || 0,
+    trendingNetflixMovies: initialSnapshotRef.current?.trendingNetflixMovies?.length || 0,
+    trendingNetflixSeries: initialSnapshotRef.current?.trendingNetflixSeries?.length || 0,
+    trendingJioHotstarMovies: initialSnapshotRef.current?.trendingJioHotstarMovies?.length || 0,
+    trendingJioHotstarSeries: initialSnapshotRef.current?.trendingJioHotstarSeries?.length || 0,
+    trendingAppleMovies: initialSnapshotRef.current?.trendingAppleMovies?.length || 0,
+    trendingAppleSeries: initialSnapshotRef.current?.trendingAppleSeries?.length || 0,
+    trendingPrimeMovies: initialSnapshotRef.current?.trendingPrimeMovies?.length || 0,
+    trendingPrimeSeries: initialSnapshotRef.current?.trendingPrimeSeries?.length || 0
+  })
+
+  discoveryCountsRef.current = {
+    trendingMovies: trendingMovies.length,
+    trendingSeries: trendingSeries.length,
+    recentlyReleasedMovies: recentlyReleasedMovies.length,
+    recentlyReleasedSeries: recentlyReleasedSeries.length,
+    upcomingMovies: upcomingMovies.length,
+    upcomingSeries: upcomingSeries.length,
+    trendingIndiaMovies: trendingIndiaMovies.length,
+    trendingIndiaSeries: trendingIndiaSeries.length,
+    trendingKdrama: trendingKdrama.length,
+    trendingAnime: trendingAnime.length,
+    trendingNetflixMovies: trendingNetflixMovies.length,
+    trendingNetflixSeries: trendingNetflixSeries.length,
+    trendingJioHotstarMovies: trendingJioHotstarMovies.length,
+    trendingJioHotstarSeries: trendingJioHotstarSeries.length,
+    trendingAppleMovies: trendingAppleMovies.length,
+    trendingAppleSeries: trendingAppleSeries.length,
+    trendingPrimeMovies: trendingPrimeMovies.length,
+    trendingPrimeSeries: trendingPrimeSeries.length
+  }
+
   const displayedTrendingMovies = useMemo(() => {
-    const todayStr = new Date().toISOString().substring(0, 10)
+    const todayStr = getLocalDateString()
     return trendingMovies.filter(v => {
       const releaseDate = v.release_date ? String(v.release_date).trim().substring(0, 10) : ''
       return Boolean(releaseDate && releaseDate <= todayStr)
@@ -539,7 +729,7 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
   }, [trendingMovies])
 
   const displayedTrendingSeries = useMemo(() => {
-    const todayStr = new Date().toISOString().substring(0, 10)
+    const todayStr = getLocalDateString()
     return trendingSeries.filter(v => {
       const releaseDate = v.release_date ? String(v.release_date).trim().substring(0, 10) : ''
       return Boolean(releaseDate && releaseDate <= todayStr)
@@ -547,56 +737,50 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
   }, [trendingSeries])
 
   const displayedRecentMovies = useMemo(() => {
-    const todayStr = new Date().toISOString().substring(0, 10)
+    const todayStr = getLocalDateString()
     let list = recentlyReleasedMovies.filter(v => {
       const releaseDate = v.release_date ? String(v.release_date).trim().substring(0, 10) : ''
       return Boolean(releaseDate && releaseDate <= todayStr)
     })
-    if (recentMovieFilter === 'indian') {
+    if (recentFilter === 'indian') {
       list = list.filter(isIndianContent)
-    } else if (recentMovieFilter === 'international') {
+    } else if (recentFilter === 'international') {
       list = list.filter(v => !isIndianContent(v))
     }
     return [...list].sort(sortRecentAntichronological)
-  }, [recentlyReleasedMovies, recentMovieFilter])
+  }, [recentlyReleasedMovies, recentFilter])
 
   const displayedRecentSeries = useMemo(() => {
-    const todayStr = new Date().toISOString().substring(0, 10)
+    const todayStr = getLocalDateString()
     let list = recentlyReleasedSeries.filter(v => {
       const releaseDate = v.release_date ? String(v.release_date).trim().substring(0, 10) : ''
       return Boolean(releaseDate && releaseDate <= todayStr)
     })
-    if (recentSeriesFilter === 'indian') {
+    if (recentFilter === 'indian') {
       list = list.filter(isIndianContent)
-    } else if (recentSeriesFilter === 'international') {
+    } else if (recentFilter === 'international') {
       list = list.filter(v => !isIndianContent(v))
     }
     return [...list].sort(sortRecentAntichronological)
-  }, [recentlyReleasedSeries, recentSeriesFilter])
+  }, [recentlyReleasedSeries, recentFilter])
 
   const displayedUpcomingMovies = useMemo(() => {
-    const today = new Date()
-    const tomorrow = new Date(today)
-    tomorrow.setDate(tomorrow.getDate() + 1)
-    const tomorrowStr = tomorrow.toISOString().substring(0, 10)
+    const tomorrowStr = getLocalDateString(1)
 
     let list = upcomingMovies.filter(v => {
       const releaseDate = v.release_date ? String(v.release_date).trim().substring(0, 10) : ''
       return Boolean(releaseDate && releaseDate >= tomorrowStr)
     })
-    if (upcomingMovieFilter === 'indian') {
+    if (upcomingFilter === 'indian') {
       list = list.filter(isIndianContent)
-    } else if (upcomingMovieFilter === 'international') {
+    } else if (upcomingFilter === 'international') {
       list = list.filter(v => !isIndianContent(v))
     }
     return [...list].sort(sortUpcomingChronological)
-  }, [upcomingMovies, upcomingMovieFilter])
+  }, [upcomingMovies, upcomingFilter])
 
   const displayedUpcomingSeries = useMemo(() => {
-    const today = new Date()
-    const tomorrow = new Date(today)
-    tomorrow.setDate(tomorrow.getDate() + 1)
-    const tomorrowStr = tomorrow.toISOString().substring(0, 10)
+    const tomorrowStr = getLocalDateString(1)
 
     let list = upcomingSeries.filter(v => {
       const releaseDate = v.release_date ? String(v.release_date).trim().substring(0, 10) : ''
@@ -612,39 +796,29 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
       return true
     })
 
-    if (upcomingSeriesFilter === 'indian') {
+    if (upcomingFilter === 'indian') {
       list = list.filter(v => {
         const lang = (v.original_language || '').toLowerCase().trim()
         return isIndianContent(v) && (lang === 'hi' || (Boolean(v.is_indian) && (lang === 'hi' || !lang)))
       })
-    } else if (upcomingSeriesFilter === 'international') {
+    } else if (upcomingFilter === 'international') {
       list = list.filter(v => !isIndianContent(v))
     }
     return [...list].sort(sortUpcomingChronological)
-  }, [upcomingSeries, upcomingSeriesFilter])
+  }, [upcomingSeries, upcomingFilter])
   const [allLibraryVideos, setAllLibraryVideos] = useState<Video[]>([])
   const [localDataLoaded, setLocalDataLoaded] = useState(() => Boolean(initialSnapshotRef.current))
   const [homeFolderScanPath, setHomeFolderScanPath] = useState<string | null>(null)
   const [userName, setUserName] = useState(() => localStorage.getItem('mycinema_user_name') || 'User')
   const continueWatchingRef = useRef<HTMLDivElement>(null)
-  const globalMoviesRef = useRef<HorizontalScrollRowHandle>(null)
-  const globalSeriesRef = useRef<HorizontalScrollRowHandle>(null)
-  const recentlyReleasedMoviesRef = useRef<HorizontalScrollRowHandle>(null)
-  const recentlyReleasedSeriesRef = useRef<HorizontalScrollRowHandle>(null)
-  const upcomingMoviesRef = useRef<HorizontalScrollRowHandle>(null)
-  const upcomingSeriesRef = useRef<HorizontalScrollRowHandle>(null)
-  const indiaMoviesRef = useRef<HorizontalScrollRowHandle>(null)
-  const indiaSeriesRef = useRef<HorizontalScrollRowHandle>(null)
+  const libraryRailRef = useRef<HorizontalScrollRowHandle>(null)
+  const globalTrendingRef = useRef<HorizontalScrollRowHandle>(null)
+  const recentlyReleasedRef = useRef<HorizontalScrollRowHandle>(null)
+  const upcomingRef = useRef<HorizontalScrollRowHandle>(null)
+  const indiaTrendingRef = useRef<HorizontalScrollRowHandle>(null)
   const kdramaRef = useRef<HorizontalScrollRowHandle>(null)
   const animeRef = useRef<HorizontalScrollRowHandle>(null)
-  const netflixMoviesRef = useRef<HorizontalScrollRowHandle>(null)
-  const netflixSeriesRef = useRef<HorizontalScrollRowHandle>(null)
-  const jioHotstarMoviesRef = useRef<HorizontalScrollRowHandle>(null)
-  const jioHotstarSeriesRef = useRef<HorizontalScrollRowHandle>(null)
-  const appleMoviesRef = useRef<HorizontalScrollRowHandle>(null)
-  const appleSeriesRef = useRef<HorizontalScrollRowHandle>(null)
-  const primeMoviesRef = useRef<HorizontalScrollRowHandle>(null)
-  const primeSeriesRef = useRef<HorizontalScrollRowHandle>(null)
+  const platformRailRef = useRef<HorizontalScrollRowHandle>(null)
   const [showContinueLeft, setShowContinueLeft] = useState(false)
   const [showContinueRight, setShowContinueRight] = useState(false)
   const [isContinueHovered, setIsContinueHovered] = useState(false)
@@ -752,7 +926,7 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
           .filter(f => f?.has_unseen_new)
           .map(f => [Number(f.tmdb_id), new Date(f.last_checked || 0).getTime()] as [number, number]),
         ...(followedMovies as any[])
-          .filter(m => m?.has_unseen_drop || m?.is_released_ott)
+          .filter(m => m?.has_unseen_drop)
           .map(m => [Number(m.tmdb_id), new Date(m.last_checked || 0).getTime()] as [number, number])
       ])
       // Stamp new episode drops onto local continue-watching rows
@@ -800,9 +974,9 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
           updated_at: f.last_checked || new Date().toISOString()
         }))
 
-      // Generate standalone cards for followed movies that dropped on OTT
+      // Generate standalone cards for followed movies that have an unseen OTT drop
       const freshFollowedMovieCards: Video[] = (followedMovies as any[])
-        .filter(m => (m?.is_released_ott || m?.has_unseen_drop) && !handledTmdbIds.has(Number(m.tmdb_id)))
+        .filter(m => m?.has_unseen_drop && !handledTmdbIds.has(Number(m.tmdb_id)))
         .map(m => ({
           id: Number(m.tmdb_id),
           tmdb_id: Number(m.tmdb_id),
@@ -856,6 +1030,7 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
       setRecentMovies(groupMovieCards(moviesOnly).slice(0, 10))
 
       setRecentSeries(groupSeriesCards(allVideos).slice(0, 10))
+      window.api.getWatchlist().then(setWatchlistItems).catch(() => {})
     } catch (err) {
       console.error('Home local refresh error:', err)
     } finally {
@@ -866,77 +1041,74 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
   const fetchDiscoveryData = useCallback(async (force = false) => {
     const DISCOVERY_CACHE_TTL_MS = 12 * 60 * 60 * 1000 // 12 hours (optimal 12-24h refresh window)
     const isCacheFresh = (Date.now() - lastDiscoveryFetchTimeRef.current) < DISCOVERY_CACHE_TTL_MS
-    const hasFullDiscoveryData = trendingMovies.length > 0 && recentlyReleasedMovies.length > 0 && upcomingMovies.length > 0
+    const hasFullDiscoveryData = DISCOVERY_RAIL_KEYS.every((key) => discoveryCountsRef.current[key] > 0)
     if (!force && isCacheFresh && hasFullDiscoveryData) {
       return
     }
-    lastDiscoveryFetchTimeRef.current = Date.now()
 
     discoveryTimersRef.current.forEach(clearTimeout)
     discoveryTimersRef.current = []
 
+    const loadRail = async (
+      key: DiscoveryRailKey,
+      fetcher: () => Promise<Video[]>,
+      setter: React.Dispatch<React.SetStateAction<Video[]>>
+    ): Promise<boolean> => {
+      if (force || discoveryCountsRef.current[key] === 0) {
+        setRailStatus(prev => (prev[key] === 'loading' ? prev : { ...prev, [key]: 'loading' }))
+      }
+      try {
+        const items = await fetcher()
+        if (Array.isArray(items) && items.length > 0) {
+          setter(items)
+          setRailStatus(prev => ({ ...prev, [key]: 'ready' }))
+          return true
+        }
+        setRailStatus(prev => ({
+          ...prev,
+          [key]: discoveryCountsRef.current[key] > 0 ? 'ready' : 'empty'
+        }))
+        return false
+      } catch (err) {
+        console.warn(`[Home] Discovery rail "${key}" failed:`, err)
+        setRailStatus(prev => ({
+          ...prev,
+          [key]: discoveryCountsRef.current[key] > 0 ? 'ready' : 'error'
+        }))
+        return false
+      }
+    }
+
+    const markFreshIfLoaded = (results: boolean[]) => {
+      if (results.some(Boolean)) {
+        lastDiscoveryFetchTimeRef.current = Date.now()
+      }
+    }
+
     if (force) {
       // When explicitly forced by user refresh button / shortcut, execute and await all discovery rails
       try {
-        await Promise.allSettled([
-          (async () => {
-            const [trendingM, trendingS] = await Promise.all([
-              window.api.fetchTrending('movie', true).catch(() => []),
-              window.api.fetchTrending('series', true).catch(() => [])
-            ])
-            if (trendingM.length > 0) setTrendingMovies(trendingM)
-            if (trendingS.length > 0) setTrendingSeries(trendingS)
-          })(),
-          (async () => {
-            const [recentM, recentS, upM, upS] = await Promise.all([
-              window.api.fetchRecentlyReleased('movie', true).catch(() => []),
-              window.api.fetchRecentlyReleased('series', true).catch(() => []),
-              window.api.fetchUpcoming('movie', true).catch(() => []),
-              window.api.fetchUpcoming('series', true).catch(() => [])
-            ])
-            if (recentM.length > 0) setRecentlyReleasedMovies(recentM)
-            if (recentS.length > 0) setRecentlyReleasedSeries(recentS)
-            if (upM.length > 0) setUpcomingMovies(upM)
-            if (upS.length > 0) setUpcomingSeries(upS)
-          })(),
-          (async () => {
-            const [indiaMovies, indiaSeries, kdrama, anime] = await Promise.all([
-              window.api.fetchTrendingIndia('movie', true).catch(() => []),
-              window.api.fetchTrendingIndia('series', true).catch(() => []),
-              window.api.fetchTrendingKdrama(true).catch(() => []),
-              window.api.fetchTrendingAnime(true).catch(() => [])
-            ])
-            if (indiaMovies.length > 0) setTrendingIndiaMovies(indiaMovies)
-            if (indiaSeries.length > 0) setTrendingIndiaSeries(indiaSeries)
-            if (kdrama.length > 0) setTrendingKdrama(kdrama)
-            if (anime.length > 0) setTrendingAnime(anime)
-          })(),
-          (async () => {
-            const [
-              netflixM, netflixS,
-              jioM, jioS,
-              appleM, appleS,
-              primeM, primeS
-            ] = await Promise.all([
-              window.api.fetchTrendingNetflix('movie', true).catch(() => []),
-              window.api.fetchTrendingNetflix('series', true).catch(() => []),
-              window.api.fetchTrendingJioHotstar('movie', true).catch(() => []),
-              window.api.fetchTrendingJioHotstar('series', true).catch(() => []),
-              window.api.fetchTrendingAppleTv('movie', true).catch(() => []),
-              window.api.fetchTrendingAppleTv('series', true).catch(() => []),
-              window.api.fetchTrendingPrimeVideo('movie', true).catch(() => []),
-              window.api.fetchTrendingPrimeVideo('series', true).catch(() => [])
-            ])
-            if (netflixM.length > 0) setTrendingNetflixMovies(netflixM)
-            if (netflixS.length > 0) setTrendingNetflixSeries(netflixS)
-            if (jioM.length > 0) setTrendingJioHotstarMovies(jioM)
-            if (jioS.length > 0) setTrendingJioHotstarSeries(jioS)
-            if (appleM.length > 0) setTrendingAppleMovies(appleM)
-            if (appleS.length > 0) setTrendingAppleSeries(appleS)
-            if (primeM.length > 0) setTrendingPrimeMovies(primeM)
-            if (primeS.length > 0) setTrendingPrimeSeries(primeS)
-          })()
+        const batchResults = await Promise.all([
+          loadRail('trendingMovies', () => window.api.fetchTrending('movie', true), setTrendingMovies),
+          loadRail('trendingSeries', () => window.api.fetchTrending('series', true), setTrendingSeries),
+          loadRail('recentlyReleasedMovies', () => window.api.fetchRecentlyReleased('movie', true), setRecentlyReleasedMovies),
+          loadRail('recentlyReleasedSeries', () => window.api.fetchRecentlyReleased('series', true), setRecentlyReleasedSeries),
+          loadRail('upcomingMovies', () => window.api.fetchUpcoming('movie', true), setUpcomingMovies),
+          loadRail('upcomingSeries', () => window.api.fetchUpcoming('series', true), setUpcomingSeries),
+          loadRail('trendingIndiaMovies', () => window.api.fetchTrendingIndia('movie', true), setTrendingIndiaMovies),
+          loadRail('trendingIndiaSeries', () => window.api.fetchTrendingIndia('series', true), setTrendingIndiaSeries),
+          loadRail('trendingKdrama', () => window.api.fetchTrendingKdrama(true), setTrendingKdrama),
+          loadRail('trendingAnime', () => window.api.fetchTrendingAnime(true), setTrendingAnime),
+          loadRail('trendingNetflixMovies', () => window.api.fetchTrendingNetflix('movie', true), setTrendingNetflixMovies),
+          loadRail('trendingNetflixSeries', () => window.api.fetchTrendingNetflix('series', true), setTrendingNetflixSeries),
+          loadRail('trendingJioHotstarMovies', () => window.api.fetchTrendingJioHotstar('movie', true), setTrendingJioHotstarMovies),
+          loadRail('trendingJioHotstarSeries', () => window.api.fetchTrendingJioHotstar('series', true), setTrendingJioHotstarSeries),
+          loadRail('trendingAppleMovies', () => window.api.fetchTrendingAppleTv('movie', true), setTrendingAppleMovies),
+          loadRail('trendingAppleSeries', () => window.api.fetchTrendingAppleTv('series', true), setTrendingAppleSeries),
+          loadRail('trendingPrimeMovies', () => window.api.fetchTrendingPrimeVideo('movie', true), setTrendingPrimeMovies),
+          loadRail('trendingPrimeSeries', () => window.api.fetchTrendingPrimeVideo('series', true), setTrendingPrimeSeries)
         ])
+        markFreshIfLoaded(batchResults)
       } catch (err) {
         console.error('Error during forced discovery refresh:', err)
       }
@@ -950,70 +1122,48 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
     const delayOtt = 4800
 
     const tTrending = window.setTimeout(async () => {
-      const [trendingM, trendingS] = await Promise.all([
-        window.api.fetchTrending('movie', force).catch(() => []),
-        window.api.fetchTrending('series', force).catch(() => [])
+      const results = await Promise.all([
+        loadRail('trendingMovies', () => window.api.fetchTrending('movie', false), setTrendingMovies),
+        loadRail('trendingSeries', () => window.api.fetchTrending('series', false), setTrendingSeries)
       ])
-      if (trendingM.length > 0) setTrendingMovies(trendingM)
-      if (trendingS.length > 0) setTrendingSeries(trendingS)
+      markFreshIfLoaded(results)
     }, delayTrending)
     discoveryTimersRef.current.push(tTrending)
 
     const t0 = window.setTimeout(async () => {
-      const [recentM, recentS, upM, upS] = await Promise.all([
-        window.api.fetchRecentlyReleased('movie', force).catch(() => []),
-        window.api.fetchRecentlyReleased('series', force).catch(() => []),
-        window.api.fetchUpcoming('movie', force).catch(() => []),
-        window.api.fetchUpcoming('series', force).catch(() => [])
+      const results = await Promise.all([
+        loadRail('recentlyReleasedMovies', () => window.api.fetchRecentlyReleased('movie', false), setRecentlyReleasedMovies),
+        loadRail('recentlyReleasedSeries', () => window.api.fetchRecentlyReleased('series', false), setRecentlyReleasedSeries),
+        loadRail('upcomingMovies', () => window.api.fetchUpcoming('movie', false), setUpcomingMovies),
+        loadRail('upcomingSeries', () => window.api.fetchUpcoming('series', false), setUpcomingSeries)
       ])
-      if (recentM.length > 0) setRecentlyReleasedMovies(recentM)
-      if (recentS.length > 0) setRecentlyReleasedSeries(recentS)
-      if (upM.length > 0) setUpcomingMovies(upM)
-      if (upS.length > 0) setUpcomingSeries(upS)
+      markFreshIfLoaded(results)
     }, delayRecentAndUpcoming)
     discoveryTimersRef.current.push(t0)
 
     const t1 = window.setTimeout(async () => {
-      const [indiaMovies, indiaSeries] = await Promise.all([
-        window.api.fetchTrendingIndia('movie', force).catch(() => []),
-        window.api.fetchTrendingIndia('series', force).catch(() => [])
+      const results = await Promise.all([
+        loadRail('trendingIndiaMovies', () => window.api.fetchTrendingIndia('movie', false), setTrendingIndiaMovies),
+        loadRail('trendingIndiaSeries', () => window.api.fetchTrendingIndia('series', false), setTrendingIndiaSeries),
+        loadRail('trendingKdrama', () => window.api.fetchTrendingKdrama(false), setTrendingKdrama),
+        loadRail('trendingAnime', () => window.api.fetchTrendingAnime(false), setTrendingAnime)
       ])
-      if (indiaMovies.length > 0) setTrendingIndiaMovies(indiaMovies)
-      if (indiaSeries.length > 0) setTrendingIndiaSeries(indiaSeries)
-
-      const [kdrama, anime] = await Promise.all([
-        window.api.fetchTrendingKdrama(force).catch(() => []),
-        window.api.fetchTrendingAnime(force).catch(() => [])
-      ])
-      if (kdrama.length > 0) setTrendingKdrama(kdrama)
-      if (anime.length > 0) setTrendingAnime(anime)
+      markFreshIfLoaded(results)
     }, delayRegional)
     discoveryTimersRef.current.push(t1)
 
     const t2 = window.setTimeout(async () => {
-      const [
-        netflixM, netflixS,
-        jioM, jioS,
-        appleM, appleS,
-        primeM, primeS
-      ] = await Promise.all([
-        window.api.fetchTrendingNetflix('movie', force).catch(() => []),
-        window.api.fetchTrendingNetflix('series', force).catch(() => []),
-        window.api.fetchTrendingJioHotstar('movie', force).catch(() => []),
-        window.api.fetchTrendingJioHotstar('series', force).catch(() => []),
-        window.api.fetchTrendingAppleTv('movie', force).catch(() => []),
-        window.api.fetchTrendingAppleTv('series', force).catch(() => []),
-        window.api.fetchTrendingPrimeVideo('movie', force).catch(() => []),
-        window.api.fetchTrendingPrimeVideo('series', force).catch(() => [])
+      const results = await Promise.all([
+        loadRail('trendingNetflixMovies', () => window.api.fetchTrendingNetflix('movie', false), setTrendingNetflixMovies),
+        loadRail('trendingNetflixSeries', () => window.api.fetchTrendingNetflix('series', false), setTrendingNetflixSeries),
+        loadRail('trendingJioHotstarMovies', () => window.api.fetchTrendingJioHotstar('movie', false), setTrendingJioHotstarMovies),
+        loadRail('trendingJioHotstarSeries', () => window.api.fetchTrendingJioHotstar('series', false), setTrendingJioHotstarSeries),
+        loadRail('trendingAppleMovies', () => window.api.fetchTrendingAppleTv('movie', false), setTrendingAppleMovies),
+        loadRail('trendingAppleSeries', () => window.api.fetchTrendingAppleTv('series', false), setTrendingAppleSeries),
+        loadRail('trendingPrimeMovies', () => window.api.fetchTrendingPrimeVideo('movie', false), setTrendingPrimeMovies),
+        loadRail('trendingPrimeSeries', () => window.api.fetchTrendingPrimeVideo('series', false), setTrendingPrimeSeries)
       ])
-      if (netflixM.length > 0) setTrendingNetflixMovies(netflixM)
-      if (netflixS.length > 0) setTrendingNetflixSeries(netflixS)
-      if (jioM.length > 0) setTrendingJioHotstarMovies(jioM)
-      if (jioS.length > 0) setTrendingJioHotstarSeries(jioS)
-      if (appleM.length > 0) setTrendingAppleMovies(appleM)
-      if (appleS.length > 0) setTrendingAppleSeries(appleS)
-      if (primeM.length > 0) setTrendingPrimeMovies(primeM)
-      if (primeS.length > 0) setTrendingPrimeSeries(primeS)
+      markFreshIfLoaded(results)
     }, delayOtt)
     discoveryTimersRef.current.push(t2)
   }, [])
@@ -1191,9 +1341,9 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
     setSuppressNextContentClick(true)
   }
 
-  const shouldSuppressHomeClick = () => {
-    return suppressNextContentClick || Date.now() < suppressContentClickUntilRef.current
-  }
+  const shouldSuppressHomeClick = useCallback(() => {
+    return Date.now() < suppressContentClickUntilRef.current
+  }, [])
 
   const closeSearchFromOutside = () => {
     suppressNextHomeClick()
@@ -1253,7 +1403,7 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
 
   const [resumingOnlineKey, setResumingOnlineKey] = useState<string | null>(null)
 
-  const clearNewDropFlag = (tmdbId?: number | null) => {
+  const clearNewDropFlag = useCallback((tmdbId?: number | null) => {
     if (!tmdbId) return
     void safeMarkFollowedSeen(tmdbId)
     setFollowedSeries(prev => prev.map(f => (
@@ -1264,9 +1414,9 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
         ? { ...v, onlineNewEpisode: false }
         : v
     )))
-  }
+  }, [])
 
-  const handleOnlineResume = async (video: Video) => {
+  const handleOnlineResume = useCallback(async (video: Video) => {
     if (!video.tmdb_id) {
       onShowDetail(video)
       return
@@ -1297,9 +1447,9 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
     } finally {
       setResumingOnlineKey(null)
     }
-  }
+  }, [clearNewDropFlag, onPlay, onShowDetail, resumingOnlineKey])
 
-  const handlePlayFromHome = (video: Video) => {
+  const handlePlayFromHome = useCallback((video: Video) => {
     if (shouldSuppressHomeClick()) return
     if (video.onlineOttRelease && video.tmdb_id) {
       void safeUnfollowMovie(video.tmdb_id)
@@ -1317,9 +1467,9 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
       return
     }
     onPlay(video)
-  }
+  }, [handleOnlineResume, onPlay, onShowDetail, shouldSuppressHomeClick])
 
-  const handleShowDetailFromHome = (video: Video) => {
+  const handleShowDetailFromHome = useCallback((video: Video) => {
     if (shouldSuppressHomeClick()) return
     if (video.onlineNewEpisode) clearNewDropFlag(video.tmdb_id)
     if (video.onlineOttRelease && video.tmdb_id) {
@@ -1328,7 +1478,7 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
       setContinueWatching(prev => prev.filter(c => Number(c.tmdb_id) !== Number(video.tmdb_id)))
     }
     onShowDetail(video)
-  }
+  }, [clearNewDropFlag, onShowDetail, shouldSuppressHomeClick])
 
   useEffect(() => {
     const query = searchQuery.trim()
@@ -1380,7 +1530,13 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
         is_watchlist: true
       }))
 
-    const instantMatches = [...localMatches, ...watchlistMatches]
+    const instantSeen = new Set<string>()
+    const instantMatches = [...localMatches, ...watchlistMatches].filter(video => {
+      const key = getSearchResultKey(video)
+      if (instantSeen.has(key)) return false
+      instantSeen.add(key)
+      return true
+    })
     if (instantMatches.length > 0) {
       setSearchResults(instantMatches)
     }
@@ -1577,17 +1733,88 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
   const showHero = heroItems.length > 0
   const heroTitle = hasContinueWatching ? 'Continue Watching' : 'Your Library'
 
+  const activePlatformRail = useMemo(() => {
+    const map: Record<StreamingPlatformKey, { movie: { key: DiscoveryRailKey; items: Video[] }; series: { key: DiscoveryRailKey; items: Video[] } }> = {
+      netflix: {
+        movie: { key: 'trendingNetflixMovies', items: trendingNetflixMovies },
+        series: { key: 'trendingNetflixSeries', items: trendingNetflixSeries }
+      },
+      jiohotstar: {
+        movie: { key: 'trendingJioHotstarMovies', items: trendingJioHotstarMovies },
+        series: { key: 'trendingJioHotstarSeries', items: trendingJioHotstarSeries }
+      },
+      appletv: {
+        movie: { key: 'trendingAppleMovies', items: trendingAppleMovies },
+        series: { key: 'trendingAppleSeries', items: trendingAppleSeries }
+      },
+      prime: {
+        movie: { key: 'trendingPrimeMovies', items: trendingPrimeMovies },
+        series: { key: 'trendingPrimeSeries', items: trendingPrimeSeries }
+      }
+    }
+    return map[activePlatform][activePlatformType]
+  }, [
+    activePlatform,
+    activePlatformType,
+    trendingNetflixMovies,
+    trendingNetflixSeries,
+    trendingJioHotstarMovies,
+    trendingJioHotstarSeries,
+    trendingAppleMovies,
+    trendingAppleSeries,
+    trendingPrimeMovies,
+    trendingPrimeSeries
+  ])
+
+  const failedDiscoveryCount = DISCOVERY_RAIL_KEYS.filter(key => railStatus[key] === 'error').length
+
+  const renderDiscoveryFallback = (key: DiscoveryRailKey, rawLength: number) => {
+    if (rawLength > 0) return null
+    const status = railStatus[key]
+    if (status === 'loading') {
+      return Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
+        <div key={i} className={POSTER_RAIL_CARD_CLASS}>
+          <VideoCardSkeleton />
+        </div>
+      ))
+    }
+    return (
+      <div className="flex min-h-[170px] w-full items-center justify-between gap-4 rounded-2xl border border-line/10 bg-surface/60 px-6 py-5 backdrop-blur-md">
+        <div className="flex items-center gap-3 min-w-0">
+          <AlertCircle size={18} className={status === 'error' ? 'shrink-0 text-amber-500 dark:text-amber-400' : 'shrink-0 text-muted'} />
+          <div className="min-w-0">
+            <p className="text-xs font-black uppercase tracking-wider text-text/85">
+              {status === 'error' ? 'Could not load this feed' : 'No titles available right now'}
+            </p>
+            <p className="text-[11px] font-medium text-muted truncate">
+              {status === 'error' ? 'Check your internet connection or TMDB availability and retry.' : 'Try refreshing discovery feeds.'}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={handleRefreshDiscovery}
+          disabled={isRefreshingDiscovery}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-primary/35 bg-primary/15 px-3.5 py-2 text-[11px] font-black uppercase tracking-wider text-primary transition-colors hover:bg-primary/25 disabled:opacity-50"
+        >
+          <RefreshCw size={13} className={isRefreshingDiscovery ? 'animate-spin' : ''} />
+          Retry
+        </button>
+      </div>
+    )
+  }
+
   return (
     <div onClickCapture={handleHomeClickCapture}>
       {(showHero || showLocalEmptyState || !localDataLoaded) && (
-        <section className="-mt-2 mb-10">
+        <section className="-mt-2 mb-5">
           {/* Desktop App Header Above Floating Cinema Card */}
           <div className="relative z-40 mx-auto mb-4 flex max-w-[1600px] items-center justify-between px-6 md:px-10 lg:px-14">
             <div className="flex flex-col gap-1">
               <p className="hero-greeting-eyebrow text-xs sm:text-[13px] font-semibold tracking-wide text-primary leading-tight">
                 {getTimeGreeting()}, {userName}
               </p>
-              <h2 className="hero-greeting-title text-2xl font-black leading-tight tracking-tight text-white">
+              <h2 className="hero-greeting-title text-2xl font-bold leading-tight tracking-tight text-white">
                 {showHero ? heroTitle : 'Ready to Watch'}
               </h2>
             </div>
@@ -1698,44 +1925,6 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
                 )}
                 </div>
               </div>
-
-              {/* Unified Ambient-Adaptive Sync / Refresh Button (Option A) */}
-              <div className="relative group">
-                <button
-                  type="button"
-                  onClick={handleRefreshDiscovery}
-                  disabled={isRefreshingDiscovery}
-                  aria-label="Refresh discovery content"
-                  className={`hero-sync-btn flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border backdrop-blur-xl transition-all duration-300 ${
-                    refreshSuccess
-                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.25)]'
-                      : isRefreshingDiscovery
-                        ? 'border-primary/40 bg-primary/10 text-primary shadow-[0_0_15px_rgba(229,9,20,0.2)]'
-                        : 'border-white/10 bg-black/35 text-white/70 hover:border-white/20 hover:bg-black/50 hover:text-white hover:scale-105 active:scale-95'
-                  }`}
-                >
-                  {refreshSuccess ? (
-                    <CheckCircle2 size={21} strokeWidth={2.4} className="animate-in zoom-in-75 duration-200" />
-                  ) : (
-                    <RefreshCw
-                      size={20}
-                      strokeWidth={2.2}
-                      className={`transition-all duration-500 ease-out ${
-                        isRefreshingDiscovery ? 'animate-spin' : 'group-hover:rotate-180'
-                      }`}
-                    />
-                  )}
-                </button>
-
-                {/* Ambient-friendly Floating Tooltip */}
-                <div className="pointer-events-none absolute right-0 top-full mt-2 z-50 whitespace-nowrap rounded-xl border border-slate-200 bg-white/95 px-3 py-1.5 text-[11px] font-bold text-slate-800 opacity-0 shadow-[0_12px_30px_rgba(15,23,42,0.18)] backdrop-blur-xl transition-opacity duration-200 group-hover:opacity-100 dark:border-white/15 dark:bg-[#070a0f]/95 dark:text-white dark:shadow-[0_12px_30px_rgba(0,0,0,0.85)]">
-                  {refreshSuccess
-                    ? 'Discovery up to date!'
-                    : isRefreshingDiscovery
-                      ? 'Refreshing discovery...'
-                      : 'Sync Discovery (F5)'}
-                </div>
-              </div>
           </div>
         </div>
 
@@ -1788,151 +1977,95 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
         </section>
       )}
 
-      {/* 2. Library Movies */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
+      {/* 2. Unified Your Library Section — hidden when user has no local movies or series */}
+      {(showRecentPlaceholders || hasRecentMovies || hasRecentSeries) && (
+      <section className="mx-auto mt-3 max-w-[1600px] px-8">
         <SectionHeader
-          title="Your Library Movies"
+          title="Your Library"
           action={(
-            <button
-              className="text-[10px] font-black uppercase tracking-widest text-primary flex items-center gap-1 hover:gap-2 transition-all"
-              onClick={() => onNavigate('movies')}
-            >
-              View all <ChevronRight size={14} />
-            </button>
+            <div className="flex items-center gap-3">
+              <MediaTypeToggle value={libraryType} onChange={setLibraryType} />
+              <button
+                className="text-[10px] font-black uppercase tracking-widest text-primary flex items-center gap-1 hover:gap-2 transition-all"
+                onClick={() => onNavigate(libraryType === 'series' ? 'series' : 'movies')}
+              >
+                View all <ChevronRight size={14} />
+              </button>
+            </div>
           )}
         />
-        {hasRecentMovies ? (
-          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-5 pt-2">
-            {recentMovies.slice(0, 6).map(video => (
-              <VideoCard key={video.id} video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
+        {(libraryType === 'movie' ? hasRecentMovies : hasRecentSeries) ? (
+          <HorizontalScrollRow
+            key={`library-${libraryType}`}
+            ref={libraryRailRef}
+            contentClassName="gap-5"
+          >
+            {(libraryType === 'movie' ? recentMovies : recentSeries).map(video => (
+              <div key={video.id} className={POSTER_RAIL_CARD_CLASS}>
+                <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
+              </div>
             ))}
-          </div>
+          </HorizontalScrollRow>
         ) : showRecentPlaceholders ? (
-          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-5">
+          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-5 pb-5">
             {[1,2,3,4,5,6].map(i => (
               <VideoCardSkeleton key={i} />
             ))}
           </div>
         ) : (
-          <div className="flex min-h-[150px] items-center justify-center rounded-2xl border border-white/5 bg-white/[0.025] text-center">
-            <p className="text-xs font-black uppercase tracking-[0.18em] text-white/22">No movies added yet</p>
+          <div className="mb-5 flex min-h-[150px] items-center justify-center rounded-2xl border border-line/10 bg-surface/50 text-center">
+            <p className="text-xs font-black uppercase tracking-[0.18em] text-muted/70">
+              {libraryType === 'movie' ? 'No movies added yet' : 'No series added yet'}
+            </p>
           </div>
         )}
       </section>
+      )}
 
-      {/* 3. Library Series */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
-        <SectionHeader
-          title="Your Library Series"
-          action={(
+      {failedDiscoveryCount >= 3 && (
+        <div className="mx-auto mt-3 max-w-[1600px] px-8">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-5 py-3.5">
+            <div className="flex items-center gap-3">
+              <AlertCircle size={18} className="shrink-0 text-amber-600 dark:text-amber-300" />
+              <p className="text-xs font-bold text-amber-900 dark:text-amber-100">
+                Some online discovery feeds failed to load. Check your internet connection or TMDB API key.
+              </p>
+            </div>
             <button
-              className="text-[10px] font-black uppercase tracking-widest text-primary flex items-center gap-1 hover:gap-2 transition-all"
-              onClick={() => onNavigate('series')}
+              type="button"
+              onClick={handleRefreshDiscovery}
+              disabled={isRefreshingDiscovery}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/15 px-3.5 py-1.5 text-[11px] font-black uppercase tracking-wider text-amber-900 dark:text-amber-200 transition-colors hover:bg-amber-500/25 disabled:opacity-50"
             >
-              View all <ChevronRight size={14} />
+              <RefreshCw size={13} className={isRefreshingDiscovery ? 'animate-spin' : ''} />
+              Retry All
             </button>
-          )}
-        />
-        {hasRecentSeries ? (
-          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-5 pt-2">
-            {recentSeries.slice(0, 6).map(video => (
-              <VideoCard key={video.id} video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
-            ))}
           </div>
-        ) : showRecentPlaceholders ? (
-          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-5">
-            {[1,2,3,4,5,6].map(i => (
-              <div key={i} className="aspect-[2/3] bg-white/5 rounded-2xl animate-pulse" />
-            ))}
-          </div>
-        ) : (
-          <div className="flex min-h-[150px] items-center justify-center rounded-2xl border border-white/5 bg-white/[0.025] text-center">
-            <p className="text-xs font-black uppercase tracking-[0.18em] text-white/22">No series added yet</p>
-          </div>
-        )}
-      </section>
+        </div>
+      )}
 
-      {/* 4. Global Trending Movies Section */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
-        <SectionHeader title="Global Trending Movies" />
-        <HorizontalScrollRow ref={globalMoviesRef} contentClassName="gap-5">
-          {displayedTrendingMovies.map(video => (
-            <div
-              key={video.tmdb_id || video.id}
-              className={POSTER_RAIL_CARD_CLASS}
-            >
-              <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
-            </div>
-          ))}
-          {displayedTrendingMovies.length === 0 && trendingMovies.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCardSkeleton />
-            </div>
-          ))}
-        </HorizontalScrollRow>
-      </section>
-
-      {/* 4. Global Trending Series Section */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
-        <SectionHeader title="Global Trending Series" />
-        <HorizontalScrollRow ref={globalSeriesRef} contentClassName="gap-5">
-          {displayedTrendingSeries.map(video => (
-            <div
-              key={video.tmdb_id || video.id}
-              className={POSTER_RAIL_CARD_CLASS}
-            >
-              <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
-            </div>
-          ))}
-          {displayedTrendingSeries.length === 0 && trendingSeries.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCardSkeleton />
-            </div>
-          ))}
-        </HorizontalScrollRow>
-      </section>
-
-      {/* Recently Released Movies */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
+      {/* 3. Recently Released Section */}
+      <section className="mx-auto mt-3 max-w-[1600px] px-8">
         <SectionHeader
-          title="Recently Released Movies"
+          title="Recently Released"
           action={
-            <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-white/5 p-1 text-[11px] font-bold">
-              <button
-                onClick={() => setRecentMovieFilter('all')}
-                className={`rounded-lg px-2.5 py-1 transition-all ${
-                  recentMovieFilter === 'all'
-                    ? 'bg-primary text-white shadow-sm'
-                    : 'text-white/60 hover:text-white'
-                }`}
-              >
-                All Recent
-              </button>
-              <button
-                onClick={() => setRecentMovieFilter('indian')}
-                className={`rounded-lg px-2.5 py-1 transition-all ${
-                  recentMovieFilter === 'indian'
-                    ? 'bg-primary text-white shadow-sm'
-                    : 'text-white/60 hover:text-white'
-                }`}
-              >
-                Indian Cinema
-              </button>
-              <button
-                onClick={() => setRecentMovieFilter('international')}
-                className={`rounded-lg px-2.5 py-1 transition-all ${
-                  recentMovieFilter === 'international'
-                    ? 'bg-primary text-white shadow-sm'
-                    : 'text-white/60 hover:text-white'
-                }`}
-              >
-                International
-              </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <RegionFilterTabs
+                value={recentFilter}
+                onChange={setRecentFilter}
+                allLabel="All Recent"
+                indianLabel={recentType === 'movie' ? 'Indian Cinema' : 'Indian Series'}
+              />
+              <MediaTypeToggle value={recentType} onChange={setRecentType} />
             </div>
           }
         />
-        <HorizontalScrollRow ref={recentlyReleasedMoviesRef} contentClassName="gap-5">
-          {displayedRecentMovies.map(video => (
+        <HorizontalScrollRow
+          key={`recent-${recentType}`}
+          ref={recentlyReleasedRef}
+          contentClassName="gap-5"
+        >
+          {(recentType === 'movie' ? displayedRecentMovies : displayedRecentSeries).map(video => (
             <div
               key={video.tmdb_id || video.id}
               className={POSTER_RAIL_CARD_CLASS}
@@ -1940,244 +2073,132 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
               <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
             </div>
           ))}
-          {displayedRecentMovies.length === 0 && recentlyReleasedMovies.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCardSkeleton />
-            </div>
-          ))}
-          {displayedRecentMovies.length === 0 && recentlyReleasedMovies.length > 0 && (
-            <div className="py-8 text-xs font-semibold text-white/50">
-              No recent movies found for this filter.
-            </div>
+          {recentType === 'movie' ? (
+            <>
+              {displayedRecentMovies.length === 0 && renderDiscoveryFallback('recentlyReleasedMovies', recentlyReleasedMovies.length)}
+              {displayedRecentMovies.length === 0 && recentlyReleasedMovies.length > 0 && (
+                <div className="py-8 text-xs font-semibold text-muted">
+                  No recent movies found for this filter.
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {displayedRecentSeries.length === 0 && renderDiscoveryFallback('recentlyReleasedSeries', recentlyReleasedSeries.length)}
+              {displayedRecentSeries.length === 0 && recentlyReleasedSeries.length > 0 && (
+                <div className="py-8 text-xs font-semibold text-muted">
+                  No recent series found for this filter.
+                </div>
+              )}
+            </>
           )}
         </HorizontalScrollRow>
       </section>
 
-      {/* Recently Released Series */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
+      {/* 4. Global Trending Section */}
+      <section className="mx-auto mt-3 max-w-[1600px] px-8">
         <SectionHeader
-          title="Recently Released Series"
+          title="Global Trending"
+          action={<MediaTypeToggle value={globalTrendingType} onChange={setGlobalTrendingType} />}
+        />
+        <HorizontalScrollRow
+          key={`global-${globalTrendingType}`}
+          ref={globalTrendingRef}
+          contentClassName="gap-5"
+        >
+          {(globalTrendingType === 'movie' ? displayedTrendingMovies : displayedTrendingSeries).map(video => (
+            <div
+              key={video.tmdb_id || video.id}
+              className={POSTER_RAIL_CARD_CLASS}
+            >
+              <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
+            </div>
+          ))}
+          {globalTrendingType === 'movie'
+            ? displayedTrendingMovies.length === 0 && renderDiscoveryFallback('trendingMovies', trendingMovies.length)
+            : displayedTrendingSeries.length === 0 && renderDiscoveryFallback('trendingSeries', trendingSeries.length)}
+        </HorizontalScrollRow>
+      </section>
+
+      {/* 5. Indian Trending Section */}
+      <section className="mx-auto mt-3 max-w-[1600px] px-8">
+        <SectionHeader
+          title="Indian Trending"
+          action={<MediaTypeToggle value={indiaTrendingType} onChange={setIndiaTrendingType} />}
+        />
+        <HorizontalScrollRow
+          key={`india-${indiaTrendingType}`}
+          ref={indiaTrendingRef}
+          contentClassName="gap-5"
+        >
+          {(indiaTrendingType === 'movie' ? trendingIndiaMovies : trendingIndiaSeries).map(video => (
+            <div
+              key={video.tmdb_id || video.id}
+              className={POSTER_RAIL_CARD_CLASS}
+            >
+              <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
+            </div>
+          ))}
+          {indiaTrendingType === 'movie'
+            ? renderDiscoveryFallback('trendingIndiaMovies', trendingIndiaMovies.length)
+            : renderDiscoveryFallback('trendingIndiaSeries', trendingIndiaSeries.length)}
+        </HorizontalScrollRow>
+      </section>
+
+      {/* 6. Unified Streaming Platforms Section */}
+      <section className="mx-auto mt-3 max-w-[1600px] px-8">
+        <SectionHeader
+          title="Streaming Platforms"
           action={
-            <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-white/5 p-1 text-[11px] font-bold">
-              <button
-                onClick={() => setRecentSeriesFilter('all')}
-                className={`rounded-lg px-2.5 py-1 transition-all ${
-                  recentSeriesFilter === 'all'
-                    ? 'bg-primary text-white shadow-sm'
-                    : 'text-white/60 hover:text-white'
-                }`}
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* Platform Selector */}
+              <div
+                role="tablist"
+                aria-label="Streaming platform"
+                className="flex flex-wrap items-center gap-1 rounded-xl border border-line/10 bg-surface/80 p-1 text-[11px] font-bold backdrop-blur-md"
               >
-                All Recent
-              </button>
-              <button
-                onClick={() => setRecentSeriesFilter('indian')}
-                className={`rounded-lg px-2.5 py-1 transition-all ${
-                  recentSeriesFilter === 'indian'
-                    ? 'bg-primary text-white shadow-sm'
-                    : 'text-white/60 hover:text-white'
-                }`}
-              >
-                Indian Series
-              </button>
-              <button
-                onClick={() => setRecentSeriesFilter('international')}
-                className={`rounded-lg px-2.5 py-1 transition-all ${
-                  recentSeriesFilter === 'international'
-                    ? 'bg-primary text-white shadow-sm'
-                    : 'text-white/60 hover:text-white'
-                }`}
-              >
-                International
-              </button>
+                {STREAMING_PLATFORMS.map(platform => {
+                  const isActive = activePlatform === platform.id
+                  return (
+                    <button
+                      key={platform.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => setActivePlatform(platform.id)}
+                      className={`rounded-lg px-2.5 py-1 transition-all ${
+                        isActive
+                          ? 'bg-primary text-white shadow-sm'
+                          : 'text-text/65 hover:bg-line/5 hover:text-text'
+                      }`}
+                    >
+                      {platform.label}
+                    </button>
+                  )
+                })}
+              </div>
+
+              {/* Movies / Series Toggle */}
+              <MediaTypeToggle value={activePlatformType} onChange={setActivePlatformType} />
             </div>
           }
         />
-        <HorizontalScrollRow ref={recentlyReleasedSeriesRef} contentClassName="gap-5">
-          {displayedRecentSeries.map(video => (
-            <div
-              key={video.tmdb_id || video.id}
-              className={POSTER_RAIL_CARD_CLASS}
-            >
+        <HorizontalScrollRow
+          key={`${activePlatform}-${activePlatformType}`}
+          ref={platformRailRef}
+          contentClassName="gap-5"
+        >
+          {activePlatformRail.items.map(video => (
+            <div key={video.tmdb_id || video.id} className={POSTER_RAIL_CARD_CLASS}>
               <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
             </div>
           ))}
-          {displayedRecentSeries.length === 0 && recentlyReleasedSeries.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCardSkeleton />
-            </div>
-          ))}
-          {displayedRecentSeries.length === 0 && recentlyReleasedSeries.length > 0 && (
-            <div className="py-8 text-xs font-semibold text-white/50">
-              No recent series found for this filter.
-            </div>
-          )}
-        </HorizontalScrollRow>
-      </section>
-
-      {/* Upcoming Movies */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
-        <SectionHeader
-          title="Upcoming Movies"
-          action={
-            <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-white/5 p-1 text-[11px] font-bold">
-              <button
-                onClick={() => setUpcomingMovieFilter('all')}
-                className={`rounded-lg px-2.5 py-1 transition-all ${
-                  upcomingMovieFilter === 'all'
-                    ? 'bg-primary text-white shadow-sm'
-                    : 'text-white/60 hover:text-white'
-                }`}
-              >
-                All Upcoming
-              </button>
-              <button
-                onClick={() => setUpcomingMovieFilter('indian')}
-                className={`rounded-lg px-2.5 py-1 transition-all ${
-                  upcomingMovieFilter === 'indian'
-                    ? 'bg-primary text-white shadow-sm'
-                    : 'text-white/60 hover:text-white'
-                }`}
-              >
-                Indian Cinema
-              </button>
-              <button
-                onClick={() => setUpcomingMovieFilter('international')}
-                className={`rounded-lg px-2.5 py-1 transition-all ${
-                  upcomingMovieFilter === 'international'
-                    ? 'bg-primary text-white shadow-sm'
-                    : 'text-white/60 hover:text-white'
-                }`}
-              >
-                International
-              </button>
-            </div>
-          }
-        />
-        <HorizontalScrollRow ref={upcomingMoviesRef} contentClassName="gap-5">
-          {displayedUpcomingMovies.map(video => (
-            <div
-              key={video.tmdb_id || video.id}
-              className={POSTER_RAIL_CARD_CLASS}
-            >
-              <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
-            </div>
-          ))}
-          {displayedUpcomingMovies.length === 0 && upcomingMovies.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCardSkeleton />
-            </div>
-          ))}
-          {displayedUpcomingMovies.length === 0 && upcomingMovies.length > 0 && (
-            <div className="py-8 text-xs font-semibold text-white/50">
-              No upcoming movies found for this filter.
-            </div>
-          )}
-        </HorizontalScrollRow>
-      </section>
-
-      {/* Upcoming Series */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
-        <SectionHeader
-          title="Upcoming Series"
-          action={
-            <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-white/5 p-1 text-[11px] font-bold">
-              <button
-                onClick={() => setUpcomingSeriesFilter('all')}
-                className={`rounded-lg px-2.5 py-1 transition-all ${
-                  upcomingSeriesFilter === 'all'
-                    ? 'bg-primary text-white shadow-sm'
-                    : 'text-white/60 hover:text-white'
-                }`}
-              >
-                All Upcoming
-              </button>
-              <button
-                onClick={() => setUpcomingSeriesFilter('indian')}
-                className={`rounded-lg px-2.5 py-1 transition-all ${
-                  upcomingSeriesFilter === 'indian'
-                    ? 'bg-primary text-white shadow-sm'
-                    : 'text-white/60 hover:text-white'
-                }`}
-              >
-                Indian Series
-              </button>
-              <button
-                onClick={() => setUpcomingSeriesFilter('international')}
-                className={`rounded-lg px-2.5 py-1 transition-all ${
-                  upcomingSeriesFilter === 'international'
-                    ? 'bg-primary text-white shadow-sm'
-                    : 'text-white/60 hover:text-white'
-                }`}
-              >
-                International
-              </button>
-            </div>
-          }
-        />
-        <HorizontalScrollRow ref={upcomingSeriesRef} contentClassName="gap-5">
-          {displayedUpcomingSeries.map(video => (
-            <div
-              key={video.tmdb_id || video.id}
-              className={POSTER_RAIL_CARD_CLASS}
-            >
-              <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
-            </div>
-          ))}
-          {displayedUpcomingSeries.length === 0 && upcomingSeries.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCardSkeleton />
-            </div>
-          ))}
-          {displayedUpcomingSeries.length === 0 && upcomingSeries.length > 0 && (
-            <div className="py-8 text-xs font-semibold text-white/50">
-              No upcoming series found for this filter.
-            </div>
-          )}
-        </HorizontalScrollRow>
-      </section>
-
-      {/* 5. India Trending Movies Section */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
-        <SectionHeader title="Indian Trending Movies" />
-        <HorizontalScrollRow ref={indiaMoviesRef} contentClassName="gap-5">
-          {trendingIndiaMovies.map(video => (
-            <div
-              key={video.tmdb_id || video.id}
-              className={POSTER_RAIL_CARD_CLASS}
-            >
-              <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
-            </div>
-          ))}
-          {trendingIndiaMovies.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCardSkeleton />
-            </div>
-          ))}
-        </HorizontalScrollRow>
-      </section>
-
-      {/* 6. India Trending Series Section */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
-        <SectionHeader title="Indian Trending Series" />
-        <HorizontalScrollRow ref={indiaSeriesRef} contentClassName="gap-5">
-          {trendingIndiaSeries.map(video => (
-            <div
-              key={video.tmdb_id || video.id}
-              className={POSTER_RAIL_CARD_CLASS}
-            >
-              <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
-            </div>
-          ))}
-          {trendingIndiaSeries.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCardSkeleton />
-            </div>
-          ))}
+          {renderDiscoveryFallback(activePlatformRail.key, activePlatformRail.items.length)}
         </HorizontalScrollRow>
       </section>
 
       {/* 7. Trending Kdramas Section */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
+      <section className="mx-auto mt-3 max-w-[1600px] px-8">
         <SectionHeader title="Trending Kdramas" />
         <HorizontalScrollRow ref={kdramaRef} contentClassName="gap-5">
           {trendingKdrama.map(video => (
@@ -2188,16 +2209,12 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
               <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
             </div>
           ))}
-          {trendingKdrama.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCardSkeleton />
-            </div>
-          ))}
+          {renderDiscoveryFallback('trendingKdrama', trendingKdrama.length)}
         </HorizontalScrollRow>
       </section>
 
       {/* 8. Trending Animes Section */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
+      <section className="mx-auto mt-3 max-w-[1600px] px-8">
         <SectionHeader title="Trending Animes" />
         <HorizontalScrollRow ref={animeRef} contentClassName="gap-5">
           {trendingAnime.map(video => (
@@ -2208,144 +2225,71 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
               <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
             </div>
           ))}
-          {trendingAnime.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCardSkeleton />
-            </div>
-          ))}
+          {renderDiscoveryFallback('trendingAnime', trendingAnime.length)}
         </HorizontalScrollRow>
       </section>
 
-      {/* 9. Netflix Movies Section */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
-        <SectionHeader title="Netflix Movies" />
-        <HorizontalScrollRow ref={netflixMoviesRef} contentClassName="gap-5">
-          {trendingNetflixMovies.map(video => (
-            <div key={video.tmdb_id || video.id} className={POSTER_RAIL_CARD_CLASS}>
+      {/* 9. Upcoming Section */}
+      <section className="mx-auto mt-3 max-w-[1600px] px-8">
+        <SectionHeader
+          title="Upcoming"
+          action={
+            <div className="flex flex-wrap items-center gap-2.5">
+              <RegionFilterTabs
+                value={upcomingFilter}
+                onChange={setUpcomingFilter}
+                allLabel="All Upcoming"
+                indianLabel={upcomingType === 'movie' ? 'Indian Cinema' : 'Indian Series'}
+              />
+              <MediaTypeToggle value={upcomingType} onChange={setUpcomingType} />
+            </div>
+          }
+        />
+        <HorizontalScrollRow
+          key={`upcoming-${upcomingType}`}
+          ref={upcomingRef}
+          contentClassName="gap-5"
+        >
+          {(upcomingType === 'movie' ? displayedUpcomingMovies : displayedUpcomingSeries).map(video => (
+            <div
+              key={video.tmdb_id || video.id}
+              className={POSTER_RAIL_CARD_CLASS}
+            >
               <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
             </div>
           ))}
-          {trendingNetflixMovies.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}><VideoCardSkeleton /></div>
-          ))}
-        </HorizontalScrollRow>
-      </section>
-
-      {/* 10. Netflix Series Section */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
-        <SectionHeader title="Netflix Series" />
-        <HorizontalScrollRow ref={netflixSeriesRef} contentClassName="gap-5">
-          {trendingNetflixSeries.map(video => (
-            <div key={video.tmdb_id || video.id} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
-            </div>
-          ))}
-          {trendingNetflixSeries.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}><VideoCardSkeleton /></div>
-          ))}
-        </HorizontalScrollRow>
-      </section>
-
-      {/* 11. JioHotstar Movies Section */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
-        <SectionHeader title="JioHotstar Movies" />
-        <HorizontalScrollRow ref={jioHotstarMoviesRef} contentClassName="gap-5">
-          {trendingJioHotstarMovies.map(video => (
-            <div key={video.tmdb_id || video.id} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
-            </div>
-          ))}
-          {trendingJioHotstarMovies.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}><VideoCardSkeleton /></div>
-          ))}
-        </HorizontalScrollRow>
-      </section>
-
-      {/* 12. JioHotstar Series Section */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
-        <SectionHeader title="JioHotstar Series" />
-        <HorizontalScrollRow ref={jioHotstarSeriesRef} contentClassName="gap-5">
-          {trendingJioHotstarSeries.map(video => (
-            <div key={video.tmdb_id || video.id} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
-            </div>
-          ))}
-          {trendingJioHotstarSeries.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}><VideoCardSkeleton /></div>
-          ))}
-        </HorizontalScrollRow>
-      </section>
-
-      {/* 13. Apple TV Movies Section */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
-        <SectionHeader title="Apple TV Movies" />
-        <HorizontalScrollRow ref={appleMoviesRef} contentClassName="gap-5">
-          {trendingAppleMovies.map(video => (
-            <div key={video.tmdb_id || video.id} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
-            </div>
-          ))}
-          {trendingAppleMovies.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}><VideoCardSkeleton /></div>
-          ))}
-        </HorizontalScrollRow>
-      </section>
-
-      {/* 14. Apple TV Series Section */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
-        <SectionHeader title="Apple TV Series" />
-        <HorizontalScrollRow ref={appleSeriesRef} contentClassName="gap-5">
-          {trendingAppleSeries.map(video => (
-            <div key={video.tmdb_id || video.id} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
-            </div>
-          ))}
-          {trendingAppleSeries.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}><VideoCardSkeleton /></div>
-          ))}
-        </HorizontalScrollRow>
-      </section>
-
-      {/* 15. Prime Video Movies Section */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
-        <SectionHeader title="Prime Video Movies" />
-        <HorizontalScrollRow ref={primeMoviesRef} contentClassName="gap-5">
-          {trendingPrimeMovies.map(video => (
-            <div key={video.tmdb_id || video.id} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
-            </div>
-          ))}
-          {trendingPrimeMovies.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}><VideoCardSkeleton /></div>
-          ))}
-        </HorizontalScrollRow>
-      </section>
-
-      {/* 18. Prime Video Series Section */}
-      <section className="mx-auto mt-7 max-w-[1600px] px-8">
-        <SectionHeader title="Prime Video Series" />
-        <HorizontalScrollRow ref={primeSeriesRef} contentClassName="gap-5">
-          {trendingPrimeSeries.map(video => (
-            <div key={video.tmdb_id || video.id} className={POSTER_RAIL_CARD_CLASS}>
-              <VideoCard video={video} onPlay={handlePlayFromHome} onShowDetail={handleShowDetailFromHome} />
-            </div>
-          ))}
-          {trendingPrimeSeries.length === 0 && Array.from({ length: TRENDING_RAIL_LIMIT }, (_, i) => i + 1).map(i => (
-            <div key={i} className={POSTER_RAIL_CARD_CLASS}><VideoCardSkeleton /></div>
-          ))}
+          {upcomingType === 'movie' ? (
+            <>
+              {displayedUpcomingMovies.length === 0 && renderDiscoveryFallback('upcomingMovies', upcomingMovies.length)}
+              {displayedUpcomingMovies.length === 0 && upcomingMovies.length > 0 && (
+                <div className="py-8 text-xs font-semibold text-muted">
+                  No upcoming movies found for this filter.
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {displayedUpcomingSeries.length === 0 && renderDiscoveryFallback('upcomingSeries', upcomingSeries.length)}
+              {displayedUpcomingSeries.length === 0 && upcomingSeries.length > 0 && (
+                <div className="py-8 text-xs font-semibold text-muted">
+                  No upcoming series found for this filter.
+                </div>
+              )}
+            </>
+          )}
         </HorizontalScrollRow>
       </section>
 
       {/* Follow confirmation toast */}
       {followToast && (
         <div className="pointer-events-none fixed bottom-8 left-1/2 z-[90] -translate-x-1/2">
-          <div className="pointer-events-auto flex items-center gap-2.5 rounded-2xl border border-white/10 bg-[#0b111c]/95 px-5 py-3.5 shadow-[0_24px_70px_rgba(0,0,0,0.6)] backdrop-blur-xl animate-in fade-in slide-in-from-bottom-4 duration-300">
-            <Bell size={16} className="shrink-0 text-sky-300" />
-            <p className="whitespace-nowrap text-[12px] font-bold text-white/85">{followToast}</p>
+          <div className="pointer-events-auto flex items-center gap-2.5 rounded-2xl border border-slate-200 bg-white/95 px-5 py-3.5 text-slate-900 shadow-[0_24px_70px_rgba(0,0,0,0.22)] backdrop-blur-xl animate-in fade-in slide-in-from-bottom-4 duration-300 dark:border-white/10 dark:bg-[#0b111c]/95 dark:text-white dark:shadow-[0_24px_70px_rgba(0,0,0,0.6)]">
+            <Bell size={16} className="shrink-0 text-sky-600 dark:text-sky-300" />
+            <p className="whitespace-nowrap text-[12px] font-bold text-slate-800 dark:text-white/85">{followToast}</p>
             <button
               aria-label="Dismiss"
               onClick={() => setFollowToast(null)}
-              className="ml-1 rounded-lg p-1 text-white/40 transition-colors hover:bg-white/10 hover:text-white"
+              className="ml-1 rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-white/40 dark:hover:bg-white/10 dark:hover:text-white"
             >
               <X size={14} />
             </button>

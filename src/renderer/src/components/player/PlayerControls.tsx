@@ -44,6 +44,7 @@ export interface PlayerControlsProps {
   isPiPActive: boolean
   isPiPSupported: boolean
   isAnyFullscreen: boolean
+  isMpvMode?: boolean
   highSpeedPerformanceRate: number
 
   sleepTimerEnd: number | null
@@ -133,6 +134,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
   isPiPActive,
   isPiPSupported,
   isAnyFullscreen,
+  isMpvMode = false,
   highSpeedPerformanceRate,
   sleepTimerEnd,
   showSleepMenu,
@@ -322,6 +324,8 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
               value={volume}
               onChange={handleVolumeChange}
               onClick={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.currentTarget.blur()}
+              onMouseUp={(e) => e.currentTarget.blur()}
               className="w-20 h-1 accent-primary cursor-pointer flex-shrink-0"
             />
           </div>
@@ -397,6 +401,9 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
             <button
               onClick={(e) => {
                 e.stopPropagation()
+                setShowMediaMenu(false)
+                setShowSpeedMenu(false)
+                setShowAdvancedMenu(false)
                 setShowSleepMenu(!showSleepMenu)
               }}
               className={`transition-colors flex items-center relative ${sleepTimerEnd || showSleepMenu ? 'text-amber-400' : 'text-white hover:text-amber-400'}`}
@@ -569,26 +576,28 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
                     </button>
                   )}
 
-                  {/* FPS Boost Toggle */}
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      const nextEnabled = !fpsBoostEnabled
-                      setFpsBoostEnabled(nextEnabled)
-                    }}
-                    className={`w-full flex items-center justify-between px-3 py-3 rounded-xl transition-all duration-200 group ${fpsBoostEnabled ? 'bg-primary/10 text-primary' : 'text-white/60 hover:bg-white/5 hover:text-white'}`}
-                  >
-                    <div className="flex items-center space-x-3">
-                      <Zap size={18} className={fpsBoostEnabled ? "text-primary" : "text-white/30"} />
-                      <div className="text-left">
-                        <p className="text-[13px] font-bold tracking-tight">FPS Boost</p>
-                        <p className="text-[10px] opacity-50 font-medium">Smoother GPU motion</p>
+                  {/* FPS Boost Toggle (HTML5 engine only) */}
+                  {!isMpvMode && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        const nextEnabled = !fpsBoostEnabled
+                        setFpsBoostEnabled(nextEnabled)
+                      }}
+                      className={`w-full flex items-center justify-between px-3 py-3 rounded-xl transition-all duration-200 group ${fpsBoostEnabled ? 'bg-primary/10 text-primary' : 'text-white/60 hover:bg-white/5 hover:text-white'}`}
+                    >
+                      <div className="flex items-center space-x-3">
+                        <Zap size={18} className={fpsBoostEnabled ? "text-primary" : "text-white/30"} />
+                        <div className="text-left">
+                          <p className="text-[13px] font-bold tracking-tight">FPS Boost</p>
+                          <p className="text-[10px] opacity-50 font-medium">Smoother GPU motion</p>
+                        </div>
                       </div>
-                    </div>
-                    <div className={`flex-shrink-0 w-8 h-5 rounded-full relative transition-colors duration-300 ${fpsBoostEnabled ? 'bg-primary' : 'bg-white/10'}`}>
-                      <div className={`absolute top-1 left-1 w-3 h-3 rounded-full bg-white transition-transform duration-300 ${fpsBoostEnabled ? 'translate-x-3' : 'translate-x-0'}`} />
-                    </div>
-                  </button>
+                      <div className={`flex-shrink-0 w-8 h-5 rounded-full relative transition-colors duration-300 ${fpsBoostEnabled ? 'bg-primary' : 'bg-white/10'}`}>
+                        <div className={`absolute top-1 left-1 w-3 h-3 rounded-full bg-white transition-transform duration-300 ${fpsBoostEnabled ? 'translate-x-3' : 'translate-x-0'}`} />
+                      </div>
+                    </button>
+                  )}
 
                   {/* Audio Boost */}
                   <button
@@ -724,6 +733,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
                 e.stopPropagation(); 
                 setShowMediaMenu(false);
                 setShowSpeedMenu(false);
+                setShowSleepMenu(false);
                 setShowAdvancedMenu(!showAdvancedMenu); 
               }}
               className={`transition-colors flex items-center ${showAdvancedMenu ? 'text-primary' : 'text-white hover:text-primary'}`}
@@ -765,12 +775,15 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
             <button 
               onClick={(e) => { 
                 e.stopPropagation(); 
+                if (!canControlPlayback) return;
                 setShowMediaMenu(false); 
                 setShowAdvancedMenu(false);
+                setShowSleepMenu(false);
                 setShowSpeedMenu(!showSpeedMenu); 
               }}
-              className={`text-white transition-colors text-sm font-bold w-12 flex justify-center ${showSpeedMenu ? 'text-primary' : 'hover:text-primary'}`}
-              title="Playback Speed"
+              disabled={!canControlPlayback}
+              className={`text-white transition-colors text-sm font-bold w-12 flex justify-center disabled:opacity-40 disabled:cursor-not-allowed ${showSpeedMenu ? 'text-primary' : 'hover:text-primary'}`}
+              title={canControlPlayback ? 'Playback Speed' : 'Host controls playback speed'}
             >
               {playbackRate}x
             </button>

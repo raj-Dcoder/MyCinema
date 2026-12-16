@@ -169,14 +169,14 @@ export function useAudioBoost({ videoRef, audioRef, isPlaying, selectedAudioId, 
 
     const nativeMatch = selectedAudioId.match(/^nat-(\d+)$/)
     if (nativeMatch) {
-      const nativeIndex = Number(nativeMatch[1])
-      return embeddedAudio[nativeIndex]?.channels || fallback
+      const idx = Number(nativeMatch[1])
+      return embeddedAudio.find(track => track.index === idx)?.channels || embeddedAudio[idx]?.channels || fallback
     }
 
-    const externalMatch = selectedAudioId.match(/^ext-(\d+)$/)
+    const externalMatch = selectedAudioId.match(/^ext(?:-emb)?-(\d+)$/)
     if (externalMatch) {
       const streamIndex = Number(externalMatch[1])
-      return embeddedAudio.find(track => track.index === streamIndex)?.channels || fallback
+      return embeddedAudio.find(track => track.index === streamIndex)?.channels || embeddedAudio[streamIndex]?.channels || fallback
     }
 
     return fallback

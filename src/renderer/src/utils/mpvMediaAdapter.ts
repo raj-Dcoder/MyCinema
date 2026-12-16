@@ -110,7 +110,7 @@ export class MpvMediaAdapter extends EventTarget {
 
   public get playbackRate(): number { return this._playbackRate }
   public set playbackRate(value: number) {
-    const clamped = Math.max(0.25, Math.min(4, Number(value) || 1))
+    const clamped = Math.max(0.1, Math.min(5, Number(value) || 1))
     this._playbackRate = clamped
     void window.api?.mpvCommand?.('setSpeed', clamped)
   }
@@ -408,8 +408,12 @@ export class MpvMediaAdapter extends EventTarget {
       return
     }
 
-    if (evt.type === 'process-error') {
-      this._error = { code: 4, message: evt.message || 'mpv process error' }
+    if (evt.type === 'process-error' || evt.type === 'process-exit') {
+      const codeInfo = evt.type === 'process-exit' && evt.code != null ? ` (code ${evt.code})` : ''
+      this._error = {
+        code: 4,
+        message: evt.message || `mpv player exited unexpectedly${codeInfo}`
+      }
       this.dispatchEvent(new Event('error'))
     }
   }

@@ -18,7 +18,7 @@ interface FocusTubeCardProps {
   video: FtVideo
   onPlay: (video: FtVideo) => void
   onToggleSeen: (video: FtVideo) => void
-  onOpenSubscribeModal?: (channel: { channelId: string; title: string; handle?: string | null; avatarUrl?: string | null }) => void
+  onOpenSubscribeModal?: (channel: { channelId: string; title: string; handle?: string | null; avatarUrl?: string | null; videoId?: string }) => void
 }
 
 // 16:9 card. The RSS feed only publishes 4:3 hqdefault thumbnails, so we try
@@ -95,11 +95,13 @@ const FocusTubeCard: React.FC<FocusTubeCardProps> = ({ video, onPlay, onToggleSe
   const handleSubscribeChannel = (e: React.MouseEvent) => {
     e.stopPropagation()
     setMenuOpen(false)
-    if (onOpenSubscribeModal && video.channelId) {
+    if (onOpenSubscribeModal) {
       onOpenSubscribeModal({
-        channelId: video.channelId,
+        channelId: video.channelId || '',
         title: video.channelTitle,
-        avatarUrl: video.channelAvatarUrl
+        handle: video.channelHandle,
+        avatarUrl: video.channelAvatarUrl,
+        videoId: video.videoId,
       })
     }
   }

@@ -501,17 +501,30 @@
 
 /* Base Surfaces: buttons, pills, chips, inputs, cards */
 .light .bg-white\/5,
+.light .bg-white\/\[0\.01\],
+.light .bg-white\/\[0\.015\],
 .light .bg-white\/\[0\.02\],
+.light .bg-white\/\[0\.025\],
 .light .bg-white\/\[0\.03\],
+.light .bg-white\/\[0\.035\],
 .light .bg-white\/\[0\.04\],
-.light .bg-white\/\[0\.01\] {
+.light .bg-white\/\[0\.05\],
+.light .bg-white\/\[0\.06\],
+.light .bg-white\/\[0\.07\],
+.light .bg-white\/\[0\.08\] {
   background-color: #ffffff !important;
 }
-.light .bg-white\/10 {
+.light .bg-white\/10,
+.light .bg-white\/\[0\.12\],
+.light .bg-white\/15 {
   background-color: #f3f4f6 !important;
 }
 .light .hover\:bg-white\/5:hover,
+.light .hover\:bg-white\/\[0\.05\]:hover,
+.light .hover\:bg-white\/\[0\.08\]:hover,
 .light .hover\:bg-white\/10:hover,
+.light .hover\:bg-white\/\[0\.12\]:hover,
+.light .hover\:bg-white\/15:hover,
 .light .hover\:bg-white\/20:hover {
   background-color: #f3f4f6 !important;
   color: #111827 !important;
@@ -585,7 +598,10 @@
   border-color: #9ca3af !important;
 }
 .light .ring-white\/5,
+.light .ring-white\/\[0\.06\],
+.light .ring-white\/\[0\.07\],
 .light .ring-white\/10,
+.light .ring-white\/15,
 .light .ring-white\/20 {
   --tw-ring-color: #e5e7eb !important;
 }
@@ -611,11 +627,15 @@
 .light .bg-\[\#0b0e14\],
 .light .bg-\[\#0b1018\],
 .light .bg-\[\#0b111c\],
+.light .bg-\[\#0b111c\]\/95,
+.light .bg-\[\#070a0f\]\/95,
+.light .bg-\[\#0c131f\],
 .light .bg-\[\#0c0d14\],
 .light .bg-\[\#0c0e13\],
 .light .bg-\[\#0c0e14\],
 .light .bg-\[\#0c121b\],
 .light .bg-\[\#0d0f17\],
+.light .bg-\[\#0d121b\],
 .light .bg-\[\#0d121c\],
 .light .bg-\[\#0d141d\],
 .light .bg-\[\#0e1017\],
@@ -650,6 +670,7 @@
 .light .bg-\[\#0c0d14\]\/90,
 .light .bg-\[\#0c0e14\]\/75,
 .light .bg-\[\#0d0f17\]\/95,
+.light .bg-\[\#0b1018\]\/90,
 .light .bg-\[\#0b1018\]\/95,
 .light .bg-\[\#0b1018\]\/98,
 .light .bg-\[\#080c12\]\/92,
@@ -886,8 +907,10 @@
 }
 
 /* Skeleton & Shimmer */
-.light .skeleton { background-color: #e5e7eb !important; }
-.light .skeleton::after {
+.light .skeleton,
+.glass-light .skeleton { background-color: #e5e7eb !important; }
+.light .skeleton::after,
+.glass-light .skeleton::after {
   background-image: linear-gradient(
     90deg,
     rgba(255, 255, 255, 0) 0,
@@ -2563,83 +2586,155 @@
   color: #ffffff !important;
 }
 
-/* Detail Screen Source Drawer — Dark Cinema in all themes */
+/* Detail Screen Source Drawer — Dark Cinema in Dark/Glass, Clean White in Light */
 .detail-source-drawer,
-.light .detail-source-drawer,
-.glass-light .detail-source-drawer,
-:root[data-detail-shade="black"] .detail-source-drawer,
-.detail-screen-root.detail-ambient-disabled .detail-source-drawer {
+.dark .detail-source-drawer,
+.glass .detail-source-drawer {
   background-color: #0b101b !important;
   border-left-color: rgba(255, 255, 255, 0.1) !important;
   box-shadow: -16px 0 48px rgba(0, 0, 0, 0.5) !important;
 }
 
 .detail-source-header,
-.light .detail-source-header,
-.glass-light .detail-source-header,
-:root[data-detail-shade="black"] .detail-source-header,
-.detail-screen-root.detail-ambient-disabled .detail-source-header {
+.dark .detail-source-header,
+.glass .detail-source-header {
   background-color: #0b101b !important;
   border-bottom-color: rgba(255, 255, 255, 0.1) !important;
 }
 
 .detail-source-body,
-.light .detail-source-body,
-.glass-light .detail-source-body,
-:root[data-detail-shade="black"] .detail-source-body,
-.detail-screen-root.detail-ambient-disabled .detail-source-body {
+.dark .detail-source-body,
+.glass .detail-source-body {
   background-color: #080d16 !important;
 }
 
-.detail-source-drawer .bg-\[\#131A26\],
-.light .detail-source-drawer .bg-\[\#131A26\],
-.glass-light .detail-source-drawer .bg-\[\#131A26\],
-:root[data-detail-shade="black"] .detail-source-drawer .bg-\[\#131A26\],
-.detail-screen-root.detail-ambient-disabled .detail-source-drawer .bg-\[\#131A26\] {
+.detail-source-drawer:not(.is-drawer-light) .bg-\[\#131A26\] {
   background-color: #131A26 !important;
-  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border: none !important;
   box-shadow: none !important;
 }
 
-.detail-source-drawer .bg-\[\#111823\],
-.light .detail-source-drawer .bg-\[\#111823\],
-.glass-light .detail-source-drawer .bg-\[\#111823\],
-:root[data-detail-shade="black"] .detail-source-drawer .bg-\[\#111823\],
-.detail-screen-root.detail-ambient-disabled .detail-source-drawer .bg-\[\#111823\] {
+.detail-source-drawer:not(.is-drawer-light) .bg-\[\#111823\] {
   background-color: #111823 !important;
-  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border: none !important;
 }
 
-.detail-source-drawer .hover\:bg-\[\#141C2A\]:hover,
-.light .detail-source-drawer .hover\:bg-\[\#141C2A\]:hover,
-.glass-light .detail-source-drawer .hover\:bg-\[\#141C2A\]:hover,
-:root[data-detail-shade="black"] .detail-source-drawer .hover\:bg-\[\#141C2A\]:hover,
-.detail-screen-root.detail-ambient-disabled .detail-source-drawer .hover\:bg-\[\#141C2A\]:hover {
+.detail-source-drawer:not(.is-drawer-light) .hover\:bg-\[\#141C2A\]:hover {
   background-color: #141C2A !important;
 }
 
-.detail-source-drawer .text-amber-300,
-.light .detail-source-drawer .text-amber-300,
-.glass-light .detail-source-drawer .text-amber-300,
-:root[data-detail-shade="black"] .detail-source-drawer .text-amber-300,
-.detail-screen-root.detail-ambient-disabled .detail-source-drawer .text-amber-300 {
+.detail-source-drawer:not(.is-drawer-light) .text-amber-300 {
   color: #fcd34d !important;
 }
 
-.detail-source-drawer .text-sky-300,
-.light .detail-source-drawer .text-sky-300,
-.glass-light .detail-source-drawer .text-sky-300,
-:root[data-detail-shade="black"] .detail-source-drawer .text-sky-300,
-.detail-screen-root.detail-ambient-disabled .detail-source-drawer .text-sky-300 {
+.detail-source-drawer:not(.is-drawer-light) .text-sky-300 {
   color: #7dd3fc !important;
 }
 
-.detail-source-drawer .text-emerald-300,
-.light .detail-source-drawer .text-emerald-300,
-.glass-light .detail-source-drawer .text-emerald-300,
-:root[data-detail-shade="black"] .detail-source-drawer .text-emerald-300,
-.detail-screen-root.detail-ambient-disabled .detail-source-drawer .text-emerald-300 {
+.detail-source-drawer:not(.is-drawer-light) .text-emerald-300 {
   color: #6ee7b7 !important;
+}
+
+/* Light Theme Clean Minimalistic White Drawer */
+.light .detail-source-drawer.is-drawer-light,
+.glass-light .detail-source-drawer.is-drawer-light {
+  background-color: #ffffff !important;
+  border-left: 1px solid #e2e8f0 !important;
+  box-shadow: -20px 0 50px rgba(15, 23, 42, 0.12) !important;
+}
+
+.light .detail-source-drawer.is-drawer-light .detail-source-header,
+.glass-light .detail-source-drawer.is-drawer-light .detail-source-header {
+  background-color: #ffffff !important;
+  border-bottom: 1px solid #e2e8f0 !important;
+}
+
+.light .detail-source-drawer.is-drawer-light .detail-source-body,
+.glass-light .detail-source-drawer.is-drawer-light .detail-source-body {
+  background-color: #f8fafc !important;
+}
+
+.light .detail-source-drawer.is-drawer-light .bg-emerald-500,
+.glass-light .detail-source-drawer.is-drawer-light .bg-emerald-500,
+.light .detail-source-drawer.is-drawer-light .detail-play-circle-btn,
+.glass-light .detail-source-drawer.is-drawer-light .detail-play-circle-btn {
+  color: #ffffff !important;
+}
+
+.detail-popover-menu,
+.light .detail-screen-root .detail-popover-menu,
+.glass-light .detail-screen-root .detail-popover-menu,
+:root[data-detail-shade="black"] .detail-screen-root .detail-popover-menu,
+.detail-screen-root.detail-ambient-disabled .detail-popover-menu {
+  background-color: #121826 !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  color: #ffffff !important;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.65) !important;
+}
+
+.detail-popover-menu input,
+.light .detail-screen-root .detail-popover-menu input,
+.glass-light .detail-screen-root .detail-popover-menu input {
+  background-color: rgba(0, 0, 0, 0.35) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  color: #ffffff !important;
+}
+
+.detail-screen-root .cinema-series-card:not(.is-episodes-light),
+.light .detail-screen-root .cinema-series-card:not(.is-episodes-light),
+.glass-light .detail-screen-root .cinema-series-card:not(.is-episodes-light) {
+  background-color: rgba(12, 16, 23, 0.94) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  color: #ffffff !important;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45) !important;
+}
+
+.light .detail-screen-root .cinema-series-card.is-episodes-light,
+.glass-light .detail-screen-root .cinema-series-card.is-episodes-light {
+  background-color: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+  color: #0f172a !important;
+  box-shadow: 0 8px 30px rgba(15, 23, 42, 0.1) !important;
+}
+
+.light .download-queue-controls-popover,
+.glass-light .download-queue-controls-popover {
+  background-color: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+  color: #0f172a !important;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.14), 0 4px 12px rgba(15, 23, 42, 0.06) !important;
+}
+
+.light .download-queue-controls-popover .download-controls-divider,
+.glass-light .download-queue-controls-popover .download-controls-divider {
+  border-color: #e2e8f0 !important;
+}
+
+.light .download-queue-controls-popover .download-controls-seg,
+.glass-light .download-queue-controls-popover .download-controls-seg {
+  background-color: #f1f5f9 !important;
+  border-color: #e2e8f0 !important;
+}
+
+.light .download-queue-controls-popover .download-controls-seg button:not(.is-active),
+.glass-light .download-queue-controls-popover .download-controls-seg button:not(.is-active) {
+  color: #475569 !important;
+}
+
+.light .download-queue-controls-popover .download-controls-seg button:not(.is-active):hover,
+.glass-light .download-queue-controls-popover .download-controls-seg button:not(.is-active):hover {
+  background-color: #e2e8f0 !important;
+  color: #0f172a !important;
+}
+
+.light .download-queue-controls-popover .download-controls-seg button.is-active,
+.glass-light .download-queue-controls-popover .download-controls-seg button.is-active {
+  color: #ffffff !important;
+}
+
+.light .download-queue-controls-popover span,
+.glass-light .download-queue-controls-popover span {
+  color: #1e293b;
 }
 
 
@@ -3275,7 +3370,27 @@
   color: #6b7280 !important;
 }
 
-/* Quick Action Buttons (Expand All, Collapse All) */
+/* Quick Action Buttons (Expand All, Collapse All, Check for Updates, Report a Bug) */
+.light .updates-installed-badge,
+.glass-light .updates-installed-badge {
+  background-color: #ffffff !important;
+  border: 1px solid #fecaca !important;
+  color: #dc2626 !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04) !important;
+}
+.light .updates-report-bug-btn,
+.glass-light .updates-report-bug-btn {
+  background-color: #fef2f2 !important;
+  border: 1.5px solid #fca5a5 !important;
+  color: #dc2626 !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04) !important;
+}
+.light .updates-report-bug-btn:hover,
+.glass-light .updates-report-bug-btn:hover {
+  background-color: #fee2e2 !important;
+  border-color: #f87171 !important;
+  color: #b91c1c !important;
+}
 .light .updates-action-btn,
 .glass-light .updates-action-btn {
   background-color: #ffffff !important;
@@ -3291,6 +3406,10 @@
 }
 
 /* Search Bar & Version Select */
+.light .updates-search-box svg,
+.glass-light .updates-search-box svg {
+  color: #64748b !important;
+}
 .light .updates-search-box input,
 .glass-light .updates-search-box input {
   background-color: #ffffff !important;
@@ -3325,25 +3444,31 @@
   color: #111827 !important;
 }
 
-/* Release Cards */
-.light .updates-release-card,
-.glass-light .updates-release-card {
+/* Release Cards — Solid High-Contrast Surface (Ambient stays strictly in background) */
+.light .updates-page .updates-release-card,
+.glass-light .updates-page .updates-release-card {
+  background: #ffffff !important;
   background-color: #ffffff !important;
-  border: 1px solid #e5e7eb !important;
+  border: 1px solid #e2e8f0 !important;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.04), 0 1px 3px rgba(0, 0, 0, 0.03) !important;
+  backdrop-filter: none !important;
 }
-.light .updates-release-card:hover,
-.glass-light .updates-release-card:hover {
-  border-color: #d1d5db !important;
+.light .updates-page .updates-release-card:hover,
+.glass-light .updates-page .updates-release-card:hover {
+  background: #ffffff !important;
+  background-color: #ffffff !important;
+  border-color: #cbd5e1 !important;
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.06), 0 2px 4px rgba(0, 0, 0, 0.04) !important;
 }
 
-/* Latest Release Card (Special Accent) */
-.light .updates-release-card.is-latest,
-.glass-light .updates-release-card.is-latest {
-  background: linear-gradient(180deg, rgba(229, 9, 20, 0.03) 0%, #ffffff 100%) !important;
-  border: 1.5px solid rgba(229, 9, 20, 0.3) !important;
+/* Latest Release Card (Solid White + Crisp Accent Border) */
+.light .updates-page .updates-release-card.is-latest,
+.glass-light .updates-page .updates-release-card.is-latest {
+  background: #ffffff !important;
+  background-color: #ffffff !important;
+  border: 1.5px solid rgba(229, 9, 20, 0.35) !important;
   box-shadow: 0 8px 30px rgba(229, 9, 20, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04) !important;
+  backdrop-filter: none !important;
 }
 
 /* Release Card Header Banner */
@@ -3614,33 +3739,23 @@
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.05), 0 2px 6px rgba(0, 0, 0, 0.03) !important;
 }
 
-/* Settings Panels in Dark Mode */
+/* Settings Panels in Dark Mode — Solid High-Contrast Surface (Ambient stays strictly in background) */
 .dark .settings-panel {
-  background: linear-gradient(
-    165deg,
-    rgba(255, 255, 255, 0.03) 0%,
-    rgba(18, 24, 36, 0.76) 25%,
-    rgba(10, 14, 22, 0.90) 100%
-  ) !important;
-  backdrop-filter: blur(24px) saturate(160%) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(160%) !important;
+  background: #0d121b !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border: 1px solid rgba(255, 255, 255, 0.09) !important;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 8px 24px -6px rgba(0, 0, 0, 0.5) !important;
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 10px 28px -8px rgba(0, 0, 0, 0.65) !important;
 }
 
 .dark .settings-panel:hover {
-  background: linear-gradient(
-    165deg,
-    rgba(255, 255, 255, 0.05) 0%,
-    rgba(22, 28, 42, 0.82) 25%,
-    rgba(12, 16, 26, 0.94) 100%
-  ) !important;
-  border-color: rgba(255, 255, 255, 0.18) !important;
+  background: #101622 !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 14px 32px -8px rgba(0, 0, 0, 0.65) !important;
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 14px 34px -8px rgba(0, 0, 0, 0.75) !important;
 }
 
 /* Icon Boxes */
@@ -4187,16 +4302,16 @@
   color: #64748b !important;
 }
 
-.light .watchlist-filter-tab[aria-pressed="false"],
-.glass-light .watchlist-filter-tab[aria-pressed="false"] {
-  background-color: rgba(255, 255, 255, 0.88) !important;
+.light .watchlist-filter-tab[data-lane="all"][aria-pressed="false"],
+.glass-light .watchlist-filter-tab[data-lane="all"][aria-pressed="false"] {
+  background-color: rgba(255, 255, 255, 0.92) !important;
   border-color: rgba(15, 23, 42, 0.18) !important;
-  color: #475569 !important;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05) !important;
+  color: #334155 !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06) !important;
 }
 
-.light .watchlist-filter-tab[aria-pressed="false"]:hover,
-.glass-light .watchlist-filter-tab[aria-pressed="false"]:hover {
+.light .watchlist-filter-tab[data-lane="all"][aria-pressed="false"]:hover,
+.glass-light .watchlist-filter-tab[data-lane="all"][aria-pressed="false"]:hover {
   background-color: #ffffff !important;
   border-color: rgba(15, 23, 42, 0.35) !important;
   color: #0f172a !important;
@@ -4270,14 +4385,14 @@
 }
 
 /* Universal border & card fix for rounded containers in Light / Ambient mode */
-.light :not(.keep-dark) .rounded-3xl.border-white\/5:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal),
-.light :not(.keep-dark) .rounded-3xl.border-white\/10:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal),
-.light :not(.keep-dark) .rounded-2xl.border-white\/5:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal),
-.light :not(.keep-dark) .rounded-2xl.border-white\/10:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal),
-.glass-light :not(.keep-dark) .rounded-3xl.border-white\/5:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal),
-.glass-light :not(.keep-dark) .rounded-3xl.border-white\/10:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal),
-.glass-light :not(.keep-dark) .rounded-2xl.border-white\/5:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal),
-.glass-light :not(.keep-dark) .rounded-2xl.border-white\/10:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal) {
+.light :not(.keep-dark) .rounded-3xl.border-white\/5:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.cinema-series-card),
+.light :not(.keep-dark) .rounded-3xl.border-white\/10:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.cinema-series-card),
+.light :not(.keep-dark) .rounded-2xl.border-white\/5:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.cinema-series-card),
+.light :not(.keep-dark) .rounded-2xl.border-white\/10:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.updates-release-card):not(.cinema-series-card),
+.glass-light :not(.keep-dark) .rounded-3xl.border-white\/5:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.updates-release-card):not(.cinema-series-card),
+.glass-light :not(.keep-dark) .rounded-3xl.border-white\/10:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.updates-release-card):not(.cinema-series-card),
+.glass-light :not(.keep-dark) .rounded-2xl.border-white\/5:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.updates-release-card):not(.cinema-series-card),
+.glass-light :not(.keep-dark) .rounded-2xl.border-white\/10:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.updates-release-card):not(.cinema-series-card) {
   border: 1.5px solid rgba(15, 23, 42, 0.2) !important;
   background-color: rgba(255, 255, 255, 0.9) !important;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.06), inset 0 1px 0 #ffffff !important;

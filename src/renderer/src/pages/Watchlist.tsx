@@ -1,9 +1,11 @@
-import React, { useMemo, useState, useEffect, useRef } from 'react'
+import React, { useMemo, useState, useEffect, useRef, useCallback } from 'react'
 import { Video, WatchlistIntent } from '../types'
-import VideoCard from '../components/VideoCard'
+import VideoCard, { VideoCardSkeleton } from '../components/VideoCard'
+import PageHeader from '../components/PageHeader'
 import WatchlistIntentPicker from '../components/WatchlistIntentPicker'
 import { compareWatchlistItems, getWatchlistIntent, normalizeWatchlistIntent } from '../utils/watchlistIntent'
-import { Bookmark, BookmarkCheck, CalendarDays, Film, Hourglass, LayoutGrid, Loader2, Search, Tv, Zap, X } from 'lucide-react'
+import { useTheme } from '../theme/ThemeContext'
+import { AlertCircle, Bookmark, BookmarkCheck, CalendarDays, Film, Hourglass, LayoutGrid, Loader2, RefreshCw, Search, Tv, Zap, X } from 'lucide-react'
 
 interface WatchlistProps {
   onPlay: (video: Video) => void
@@ -34,43 +36,27 @@ type PickerState =
 const TMDB_IMG = 'https://image.tmdb.org/t/p'
 
 const FILTER_TABS: { id: WatchlistFilter; label: string; icon: React.ReactNode; hint: string }[] = [
-  { id: 'all', label: 'All', icon: <LayoutGrid size={13} />, hint: 'Everything, grouped by lane' },
+  { id: 'all', label: 'All', icon: <LayoutGrid size={13} />, hint: 'All saved titles' },
   { id: 'asap', label: 'ASAP', icon: <Zap size={13} fill="currentColor" />, hint: 'Tonight or tomorrow' },
   { id: 'weekend', label: 'Weekend', icon: <CalendarDays size={13} />, hint: 'Friday-night fuel' },
   { id: 'someday', label: 'Someday', icon: <Hourglass size={13} />, hint: 'Rainy-day stash' }
 ]
-
-const SECTION_META: Record<WatchlistIntent, { title: string; tagline: string; icon: React.ReactNode; tile: string }> = {
-  asap: {
-    title: 'Up next · ASAP',
-    tagline: 'Tonight or tomorrow — press play here first',
-    icon: <Zap size={15} fill="currentColor" />,
-    tile: 'bg-gradient-to-br from-red-500 to-orange-500 text-white shadow-[0_8px_24px_rgba(239,68,68,0.4)]'
-  },
-  weekend: {
-    title: 'Weekend',
-    tagline: 'Saved for the upcoming weekend',
-    icon: <CalendarDays size={15} />,
-    tile: 'bg-gradient-to-br from-violet-500 to-indigo-600 text-white shadow-[0_8px_24px_rgba(139,92,246,0.4)]'
-  },
-  someday: {
-    title: 'Someday stash',
-    tagline: 'No date, no pressure — older saves rest here',
-    icon: <Hourglass size={15} />,
-    tile: 'bg-gradient-to-br from-teal-400 to-emerald-600 text-white shadow-[0_8px_24px_rgba(20,184,166,0.35)]'
-  }
-}
 
 const intentOf = (video: Video): WatchlistIntent => getWatchlistIntent(video as any) ?? 'someday'
 
 // The watchlist is one inbox with three lanes: ASAP / Weekend / Someday.
 // DetailScreen files every save into a lane; this tab filters and groups by it.
 const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey = 0 }) => {
+  const { theme } = useTheme()
+  const isLightTheme = theme === 'light'
   const [items, setItems] = useState<Video[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<TMDBResult[]>([])
   const [searching, setSearching] = useState(false)
+  const [searchError, setSearchError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
   const [activeFilter, setActiveFilter] = useState<WatchlistFilter>('all')
   const [picker, setPicker] = useState<PickerState>(null)
   const [pickerBusy, setPickerBusy] = useState<WatchlistIntent | null>(null)
@@ -78,21 +64,28 @@ const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey 
   const isInitialLoad = useRef(true)
   const searchCacheRef = useRef<Map<string, TMDBResult[]>>(new Map())
 
-  const fetchWatchlist = async () => {
+  const fetchWatchlist = useCallback(async () => {
     if (isInitialLoad.current) {
       setLoading(true)
     }
 
     try {
+      setLoadError(null)
       const data = await window.api.getWatchlist()
-      setItems(data)
+      setItems(Array.isArray(data) ? data : [])
+    } catch (err) {
+      console.error('[Watchlist] Fetch error:', err)
+      setLoadError('Could not load your watchlist.')
     } finally {
       setLoading(false)
       isInitialLoad.current = false
     }
-  }
+  }, [])
 
-  const findExisting = (tmdbId: number) => items.find(item => item.tmdb_id === tmdbId) || null
+  const findExisting = (tmdbId: number, mediaType?: 'movie' | 'tv' | 'series') => {
+    const normalizedType = mediaType === 'tv' || mediaType === 'series' ? 'series' : mediaType === 'movie' ? 'movie' : null
+    return items.find(item => item.tmdb_id === tmdbId && (!normalizedType || item.type === normalizedType)) || null
+  }
 
   const toExternalVideo = (item: TMDBResult, priority: WatchlistIntent = 'someday'): Video => {
     const title = item.title || item.name || 'Untitled'
@@ -120,6 +113,7 @@ const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey 
   const clearSearch = () => {
     setQuery('')
     setResults([])
+    setSearchError(null)
   }
 
   useEffect(() => {
@@ -128,6 +122,7 @@ const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey 
     if (!trimmed) {
       setResults([])
       setSearching(false)
+      setSearchError(null)
       return
     }
 
@@ -136,11 +131,13 @@ const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey 
     if (cached) {
       setResults(cached)
       setSearching(false)
+      setSearchError(null)
       return
     }
 
     let cancelled = false
     setSearching(true)
+    setSearchError(null)
 
     const timer = window.setTimeout(async () => {
       try {
@@ -155,7 +152,10 @@ const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey 
         setResults(filtered)
       } catch (err) {
         console.error('[Watchlist] TMDB search error:', err)
-        if (!cancelled) setResults([])
+        if (!cancelled) {
+          setResults([])
+          setSearchError('Online search is unavailable right now.')
+        }
       } finally {
         if (!cancelled) setSearching(false)
       }
@@ -168,14 +168,14 @@ const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey 
   }, [query])
 
   useEffect(() => {
-    fetchWatchlist()
-    return window.api.onLibraryUpdated(fetchWatchlist)
-  }, [])
+    void fetchWatchlist()
+    return window.api.onLibraryUpdated(() => { void fetchWatchlist() })
+  }, [fetchWatchlist])
 
   useEffect(() => {
     if (isInitialLoad.current) return
-    fetchWatchlist()
-  }, [refreshKey])
+    void fetchWatchlist()
+  }, [refreshKey, fetchWatchlist])
 
   const counts = useMemo(() => {
     const next = { all: items.length, asap: 0, weekend: 0, someday: 0 } as Record<WatchlistFilter, number>
@@ -183,34 +183,32 @@ const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey 
     return next
   }, [items])
 
-  const grouped = useMemo(() => {
-    const groups: Record<WatchlistIntent, Video[]> = { asap: [], weekend: [], someday: [] }
-    for (const item of items) groups[intentOf(item)].push(item)
-    const byDate = (a: Video, b: Video) => {
-      const aTime = new Date((a as any)?.added_at ?? 0).getTime()
-      const bTime = new Date((b as any)?.added_at ?? 0).getTime()
-      return (Number.isFinite(bTime) ? bTime : 0) - (Number.isFinite(aTime) ? aTime : 0)
-    }
-    groups.asap.sort(byDate)
-    groups.weekend.sort(byDate)
-    groups.someday.sort(byDate)
-    return groups
-  }, [items])
+  const visibleItems = useMemo(() => {
+    const filtered = activeFilter === 'all'
+      ? items
+      : items.filter(item => intentOf(item) === activeFilter)
+    return [...filtered].sort(compareWatchlistItems)
+  }, [activeFilter, items])
 
-  const visibleSingle = useMemo(() => {
-    if (activeFilter === 'all') return [] as Video[]
-    return [...grouped[activeFilter]].sort((a, b) => {
-      const aTime = new Date((a as any)?.added_at ?? 0).getTime()
-      const bTime = new Date((b as any)?.added_at ?? 0).getTime()
-      return (Number.isFinite(bTime) ? bTime : 0) - (Number.isFinite(aTime) ? aTime : 0)
-    })
-  }, [activeFilter, grouped])
+  const trimmedQuery = query.trim()
+  const isSearchActive = trimmedQuery.length > 0
 
-  const sortedAll = useMemo(() => [...items].sort(compareWatchlistItems), [items])
+  const matchingSavedItems = useMemo(() => {
+    if (!isSearchActive) return [] as Video[]
+    const q = trimmedQuery.toLowerCase()
+    return items.filter(item =>
+      [item.title, item.series_name, item.release_year?.toString(), item.genres]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    )
+  }, [items, isSearchActive, trimmedQuery])
 
   const handlePickerSelect = async (intent: WatchlistIntent) => {
     if (!picker || pickerBusy || pickerRemoving) return
     setPickerBusy(intent)
+    setActionError(null)
     try {
       if (picker.kind === 'search') {
         const { result, existing } = picker
@@ -235,6 +233,7 @@ const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey 
       setPicker(null)
     } catch (err) {
       console.error('[Watchlist] Save error:', err)
+      setActionError('Could not update watchlist lane. Please try again.')
     } finally {
       setPickerBusy(null)
     }
@@ -243,6 +242,7 @@ const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey 
   const handlePickerRemove = async () => {
     if (!picker || pickerBusy || pickerRemoving) return
     setPickerRemoving(true)
+    setActionError(null)
     try {
       if (picker.kind === 'search') {
         if (picker.existing?.isExternal && picker.existing.tmdb_id) {
@@ -262,6 +262,7 @@ const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey 
       setPicker(null)
     } catch (err) {
       console.error('[Watchlist] Remove error:', err)
+      setActionError('Could not remove title from watchlist.')
     } finally {
       setPickerRemoving(false)
     }
@@ -293,117 +294,154 @@ const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey 
         : null
   const pickerHasExisting = picker?.kind === 'search' ? Boolean(picker.existing) : true
 
-  const renderCard = (video: Video) => (
-    <div key={`${video.isExternal ? 'external' : 'local'}-${video.tmdb_id || video.id}`} className="group relative">
+  const renderCard = (video: Video) => {
+    const intent = intentOf(video)
+    return (
       <VideoCard
+        key={`${video.isExternal ? 'external' : 'local'}-${video.type}-${video.tmdb_id || video.id}`}
         video={video}
         onPlay={onPlay}
         onShowDetail={onShowDetail}
+        watchlistIntent={intent}
       />
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation()
-          setPicker({ kind: 'manage', video })
-        }}
-        className="absolute top-2 right-2 z-20 flex h-7 items-center gap-1 rounded-lg border border-white/20 bg-black/75 px-2 text-[10px] font-bold text-white/80 opacity-0 backdrop-blur-md transition-all group-hover:opacity-100 hover:border-primary hover:text-white hover:bg-black/90 shadow-md"
-        title="Change watchlist lane"
-      >
-        <Bookmark size={12} className="text-primary" />
-        <span>Lane</span>
-      </button>
-    </div>
-  )
-
-  const renderSection = (intent: WatchlistIntent, list: Video[]) => {
-    if (list.length === 0) return null
-    const meta = SECTION_META[intent]
-    return (
-      <section key={intent} className="space-y-3">
-        <div className="flex items-center gap-3">
-          <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${meta.tile}`}>
-            {meta.icon}
-          </span>
-          <div className="min-w-0 flex-1">
-            <h3 className="text-[15px] font-black tracking-tight text-white">
-              {meta.title}
-              <span className="ml-2 rounded-full bg-white/[0.07] px-2 py-0.5 align-middle text-[10px] font-black text-white/60">
-                {list.length}
-              </span>
-            </h3>
-            <p className="truncate text-[11px] font-medium text-white/35">{meta.tagline}</p>
-          </div>
-        </div>
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-          {list.map(renderCard)}
-        </div>
-      </section>
     )
   }
 
   return (
     <div className="space-y-5">
-      <div className="watchlist-header flex min-w-0 flex-wrap items-center gap-3">
-        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-primary/20 bg-primary/10 text-primary">
-          <Bookmark size={24} />
+      <PageHeader
+        icon={<Bookmark size={22} />}
+        title="Your Watchlist"
+        subtitle={`${totalTitles} saved title${totalTitles === 1 ? '' : 's'} · ${counts.asap} ASAP · ${counts.weekend} Weekend · ${counts.someday} Someday`}
+        className="watchlist-header"
+        actions={
+          <div className="cinema-search-box group relative w-full sm:w-[280px]">
+            <Search className="cinema-search-icon absolute left-3 top-1/2 -translate-y-1/2 text-white/35 transition-colors group-focus-within:text-primary" size={17} />
+            <input
+              type="text"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search movies or series to save"
+              className="cinema-search-input h-11 w-full rounded-xl border border-white/20 bg-black/40 py-2 pl-10 pr-10 text-sm font-bold text-white outline-none backdrop-blur-xl transition-all placeholder:text-white/40 focus:border-primary focus:bg-black/60 focus:ring-2 focus:ring-primary/25"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                className="cinema-search-clear absolute right-3 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-white/40 transition-colors hover:bg-white/10 hover:text-white"
+                aria-label="Clear watchlist search"
+              >
+                <X size={16} />
+              </button>
+            )}
+          </div>
+        }
+      />
+
+      {actionError && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs font-bold text-red-300">
+          <div className="flex items-center gap-2">
+            <AlertCircle size={14} className="shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button type="button" onClick={() => setActionError(null)} className="opacity-70 hover:opacity-100" aria-label="Dismiss error">
+            <X size={14} />
+          </button>
         </div>
-        <div className="min-w-0 flex-1">
-          <h2 className="truncate text-2xl font-bold tracking-normal text-white md:text-3xl">Your Watchlist</h2>
-          <p className="text-[11px] font-medium text-white/40">
-            {totalTitles} saved title{totalTitles === 1 ? '' : 's'} · {counts.asap} ASAP · {counts.weekend} Weekend · {counts.someday} Someday
-          </p>
-        </div>
-        <div className="cinema-search-box group relative w-full sm:w-[280px]">
-          <Search className="cinema-search-icon absolute left-3 top-1/2 -translate-y-1/2 text-white/35 transition-colors group-focus-within:text-primary" size={17} />
-          <input
-            type="text"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search movies or series to save"
-            className="cinema-search-input h-11 w-full rounded-xl border border-white/20 bg-black/40 py-2 pl-10 pr-10 text-sm font-bold text-white outline-none backdrop-blur-xl transition-all placeholder:text-white/40 focus:border-primary focus:bg-black/60 focus:ring-2 focus:ring-primary/25"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              className="cinema-search-clear absolute right-3 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-white/40 transition-colors hover:bg-white/10 hover:text-white"
-              aria-label="Clear watchlist search"
-            >
-              <X size={16} />
-            </button>
-          )}
-        </div>
-      </div>
+      )}
 
       {/* Lane filter — premium segmented control with live counts */}
-      {totalTitles > 0 && results.length === 0 && (
+      {totalTitles > 0 && !isSearchActive && (
         <div className="flex flex-wrap items-center gap-2">
           {FILTER_TABS.map(tab => {
             const isActive = activeFilter === tab.id
             const count = counts[tab.id]
+            const pillStyle: React.CSSProperties = tab.id === 'asap'
+              ? isActive
+                ? {
+                    background: 'linear-gradient(135deg, #dc2626, #f97316)',
+                    borderColor: '#f87171',
+                    color: '#ffffff',
+                    boxShadow: '0 8px 22px rgba(239, 68, 68, 0.36)'
+                  }
+                : isLightTheme
+                  ? {
+                      backgroundColor: '#fee2e2',
+                      borderColor: '#fca5a5',
+                      color: '#b91c1c'
+                    }
+                  : {
+                      backgroundColor: 'rgba(127, 29, 29, 0.45)',
+                      borderColor: 'rgba(248, 113, 113, 0.45)',
+                      color: '#fca5a5'
+                    }
+              : tab.id === 'weekend'
+                ? isActive
+                  ? {
+                      background: 'linear-gradient(135deg, #7c3aed, #4f46e5)',
+                      borderColor: '#a78bfa',
+                      color: '#ffffff',
+                      boxShadow: '0 8px 22px rgba(139, 92, 246, 0.36)'
+                    }
+                  : isLightTheme
+                    ? {
+                        backgroundColor: '#ede9fe',
+                        borderColor: '#c4b5fd',
+                        color: '#6d28d9'
+                      }
+                    : {
+                        backgroundColor: 'rgba(76, 29, 149, 0.45)',
+                        borderColor: 'rgba(167, 139, 250, 0.45)',
+                        color: '#ddd6fe'
+                      }
+                : tab.id === 'someday'
+                  ? isActive
+                    ? {
+                        background: 'linear-gradient(135deg, #0d9488, #059669)',
+                        borderColor: '#5eead4',
+                        color: '#ffffff',
+                        boxShadow: '0 8px 22px rgba(20, 184, 166, 0.34)'
+                      }
+                    : isLightTheme
+                      ? {
+                          backgroundColor: '#ccfbf1',
+                          borderColor: '#5eead4',
+                          color: '#0f766e'
+                        }
+                      : {
+                          backgroundColor: 'rgba(17, 94, 89, 0.45)',
+                          borderColor: 'rgba(94, 234, 212, 0.45)',
+                          color: '#99f6e4'
+                        }
+                  : isActive
+                    ? isLightTheme
+                      ? { backgroundColor: '#0f172a', borderColor: '#0f172a', color: '#ffffff', boxShadow: '0 8px 20px rgba(15, 23, 42, 0.18)' }
+                      : { backgroundColor: '#ffffff', borderColor: '#ffffff', color: '#0f172a', boxShadow: '0 8px 20px rgba(255, 255, 255, 0.2)' }
+                    : isLightTheme
+                      ? { backgroundColor: 'rgba(255, 255, 255, 0.92)', borderColor: 'rgba(15, 23, 42, 0.18)', color: '#334155' }
+                      : { backgroundColor: 'rgba(15, 23, 42, 0.55)', borderColor: 'rgba(255, 255, 255, 0.14)', color: 'rgba(255, 255, 255, 0.72)' }
+
             return (
               <button
                 key={tab.id}
+                data-lane={tab.id}
                 onClick={() => setActiveFilter(tab.id)}
                 title={tab.hint}
                 aria-pressed={isActive}
-                className={`watchlist-filter-tab flex h-9 items-center gap-2 rounded-full border px-3.5 text-[11px] font-black uppercase tracking-[0.1em] transition-all active:scale-95 ${
-                  isActive
-                    ? tab.id === 'all'
-                      ? 'border-white bg-white text-black shadow-[0_8px_24px_rgba(255,255,255,0.2)]'
-                      : tab.id === 'asap'
-                        ? 'border-red-500 bg-gradient-to-r from-red-600 to-orange-500 text-white shadow-[0_8px_24px_rgba(239,68,68,0.4)]'
-                        : tab.id === 'weekend'
-                          ? 'border-violet-400 bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-[0_8px_24px_rgba(139,92,246,0.4)]'
-                          : 'border-teal-300 bg-gradient-to-r from-teal-500 to-emerald-600 text-white shadow-[0_8px_24px_rgba(20,184,166,0.35)]'
-                    : 'border-white/10 bg-white/[0.04] text-white/55 hover:border-white/20 hover:text-white'
-                }`}
+                style={pillStyle}
+                className="watchlist-filter-tab flex h-9 items-center gap-2 rounded-full border px-3.5 text-[11px] font-black uppercase tracking-[0.1em] backdrop-blur-md transition-all hover:brightness-105 active:scale-95"
               >
                 {tab.icon}
                 {tab.label}
-                <span className={`rounded-full px-1.5 py-px text-[10px] font-black ${
-                  isActive ? 'bg-black/20 text-white' : 'bg-white/10 text-white/45'
-                }`}>
+                <span
+                  style={{
+                    backgroundColor: isActive
+                      ? (tab.id === 'all' && !isLightTheme ? 'rgba(15, 23, 42, 0.12)' : 'rgba(0, 0, 0, 0.22)')
+                      : (isLightTheme ? 'rgba(0, 0, 0, 0.08)' : 'rgba(255, 255, 255, 0.12)'),
+                    color: 'inherit'
+                  }}
+                  className="rounded-full px-1.5 py-px text-[10px] font-black"
+                >
                   {count}
                 </span>
               </button>
@@ -421,10 +459,29 @@ const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey 
         </div>
       )}
 
+      {isSearchActive && matchingSavedItems.length > 0 && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-white/75">
+              Saved in your watchlist ({matchingSavedItems.length})
+            </h3>
+            <button
+              onClick={clearSearch}
+              className="text-xs font-bold text-muted hover:text-primary transition-colors"
+            >
+              Back to Watchlist
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+            {matchingSavedItems.map(renderCard)}
+          </div>
+        </div>
+      )}
+
       {results.length > 0 && (
         <div className="space-y-3">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-white/60">Search Results — pick a lane to save</h3>
+            <h3 className="text-sm font-semibold text-white/60">Online Results — pick a lane to save</h3>
             <button
               onClick={clearSearch}
               className="text-xs font-bold text-muted hover:text-primary transition-colors"
@@ -434,7 +491,7 @@ const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey 
           </div>
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
             {results.map(item => {
-              const existing = findExisting(item.id)
+              const existing = findExisting(item.id, item.media_type)
               const alreadyAdded = Boolean(existing)
               const existingIntent = existing ? intentOf(existing) : null
               return (
@@ -497,19 +554,51 @@ const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey 
       {loading ? (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
           {[1,2,3,4,5,6].map(i => (
-            <div key={i} className="aspect-[2/3] bg-white/5 rounded-2xl animate-pulse" />
+            <VideoCardSkeleton key={i} />
           ))}
         </div>
-      ) : results.length === 0 && items.length > 0 ? (
-        activeFilter === 'all' ? (
-          <div className="space-y-8">
-            {renderSection('asap', grouped.asap)}
-            {renderSection('weekend', grouped.weekend)}
-            {renderSection('someday', grouped.someday)}
-            {sortedAll.length === 0 && null}
+      ) : loadError && items.length === 0 ? (
+        <div className="cinema-empty-card flex flex-col items-center justify-center min-h-[340px] rounded-3xl border border-white/15 bg-black/40 backdrop-blur-xl p-10 text-center shadow-2xl space-y-4">
+          <AlertCircle size={40} className="text-amber-400/80" />
+          <div className="space-y-1">
+            <h3 className="text-xl font-black text-white">Failed to load watchlist</h3>
+            <p className="text-xs font-medium text-white/50">{loadError}</p>
           </div>
-        ) : visibleSingle.length > 0 ? (
-          renderSection(activeFilter as WatchlistIntent, visibleSingle)
+          <button
+            type="button"
+            onClick={() => { void fetchWatchlist() }}
+            className="inline-flex items-center gap-2 rounded-xl border border-primary/35 bg-primary/15 px-4 py-2 text-xs font-black uppercase tracking-widest text-primary hover:bg-primary/25 transition-colors"
+          >
+            <RefreshCw size={14} />
+            Retry
+          </button>
+        </div>
+      ) : isSearchActive ? (
+        !searching && results.length === 0 && matchingSavedItems.length === 0 ? (
+          <div className="cinema-empty-card flex flex-col items-center justify-center min-h-[300px] rounded-3xl border border-white/15 bg-black/40 backdrop-blur-xl p-10 text-center shadow-2xl">
+            <div className="cinema-empty-icon mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-white/15 bg-white/5 text-white/50">
+              {searchError ? <AlertCircle size={26} className="text-amber-400" /> : <Search size={24} />}
+            </div>
+            <h3 className="cinema-empty-title text-xl font-black text-white">
+              {searchError ? 'Search unavailable' : 'No matching titles found'}
+            </h3>
+            <p className="cinema-empty-sub mt-1 max-w-sm text-xs font-medium text-white/50">
+              {searchError || `No saved or online movies/series matched "${trimmedQuery}".`}
+            </p>
+            <button
+              type="button"
+              onClick={clearSearch}
+              className="mt-5 rounded-xl border border-white/15 bg-white/[0.06] px-5 py-2.5 text-[11px] font-black uppercase tracking-widest text-white/80 transition-all hover:bg-white/15 hover:text-white active:scale-95"
+            >
+              Back to Watchlist
+            </button>
+          </div>
+        ) : null
+      ) : items.length > 0 ? (
+        visibleItems.length > 0 ? (
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+            {visibleItems.map(renderCard)}
+          </div>
         ) : (
           <div className="cinema-empty-card flex flex-col items-center justify-center min-h-[340px] rounded-3xl border border-white/15 bg-black/40 backdrop-blur-xl p-10 text-center shadow-2xl">
             <div className={`cinema-empty-icon mb-4 flex h-16 w-16 items-center justify-center rounded-2xl border border-white/15 shadow-lg ${
@@ -539,7 +628,7 @@ const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey 
             </button>
           </div>
         )
-      ) : results.length === 0 ? (
+      ) : (
         <div className="cinema-empty-card flex flex-col items-center justify-center min-h-[380px] rounded-3xl border border-white/15 bg-black/40 backdrop-blur-xl p-10 text-center shadow-2xl transition-all">
           <div className="cinema-empty-icon mb-6 flex h-16 w-16 items-center justify-center rounded-2xl border border-white/15 bg-primary/10 text-primary shadow-lg">
             <Bookmark size={28} />
@@ -549,8 +638,6 @@ const Watchlist: React.FC<WatchlistProps> = ({ onPlay, onShowDetail, refreshKey 
             <p className="cinema-empty-sub text-sm font-medium text-white/50">Search movies or series, then file each one as ASAP, Weekend or Someday.</p>
           </div>
         </div>
-      ) : (
-        null
       )}
 
       {/* Shared lane picker — search saves and in-tab moves use the same sheet */}

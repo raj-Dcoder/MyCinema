@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Video } from '../types'
-import VideoCard from '../components/VideoCard'
+import VideoCard, { VideoCardSkeleton } from '../components/VideoCard'
+import PageHeader from '../components/PageHeader'
+import { groupMediaVersions, groupMovieCards } from '../utils/mediaVersions'
+import { groupSeriesCards } from '../utils/seriesCards'
 import {
   ArrowLeft, Check, Copy, FileDown, FolderOpen, Layers, MessageCircle, Pencil, Pin, PinOff, Plus,
   Search, Send, Share2, Sparkles, Trash2, Upload, X,
@@ -41,7 +44,7 @@ const resolvePoster = (path?: string | null) => {
 }
 
 const inputCls =
-  'cinema-search-input h-11 w-full rounded-xl border border-white/20 bg-black/40 px-3 text-sm font-bold text-white outline-none backdrop-blur-xl transition-all placeholder:text-white/40 focus:border-primary focus:bg-black/60 focus:ring-2 focus:ring-primary/25'
+  'cinema-search-input h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-900 outline-none backdrop-blur-xl transition-all placeholder:text-slate-400 focus:border-primary focus:ring-2 focus:ring-primary/25 dark:border-white/20 dark:bg-black/40 dark:text-white dark:placeholder:text-white/40 dark:focus:bg-black/60'
 
 const Collections: React.FC<CollectionsProps> = ({ onPlay, onShowDetail, focusCollectionId = null, focusNonce = 0 }) => {
   const [collections, setCollections] = useState<Collection[]>([])
@@ -54,6 +57,8 @@ const Collections: React.FC<CollectionsProps> = ({ onPlay, onShowDetail, focusCo
   const [editing, setEditing] = useState<Collection | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [shareTarget, setShareTarget] = useState<Collection | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<Collection | null>(null)
+  const [deletingCollection, setDeletingCollection] = useState(false)
   const noticeTimer = useRef<number | null>(null)
 
   const flash = useCallback((message: string) => {
@@ -281,8 +286,26 @@ const Collections: React.FC<CollectionsProps> = ({ onPlay, onShowDetail, focusCo
     latestPoint.current = null
     setDragId(null)
     if (wasDragging && persist && orderChangedRef.current) {
+      const previousOrder = [...dragStartOrder.current]
       const ids = collectionsRef.current.map((c) => c.id)
-      window.api.reorderCollections(ids).catch((err) => console.error('[Collections] Reorder failed:', err))
+      window.api.reorderCollections(ids)
+        .then((ok) => {
+          if (ok === false) {
+            throw new Error('Reorder rejected')
+          }
+        })
+        .catch((err) => {
+          console.error('[Collections] Reorder failed:', err)
+          if (previousOrder.length > 0) {
+            setCollections((curr) => {
+              const byId = new Map(curr.map((c) => [c.id, c]))
+              const restored = previousOrder.map((id) => byId.get(id)).filter((c): c is Collection => Boolean(c))
+              const remaining = curr.filter((c) => !previousOrder.includes(c.id))
+              return [...restored, ...remaining]
+            })
+          }
+          flash('Could not save collection order')
+        })
     }
     orderChangedRef.current = false
     // A drop is often followed by a click from the same gesture — let that one
@@ -331,15 +354,26 @@ const Collections: React.FC<CollectionsProps> = ({ onPlay, onShowDetail, focusCo
     setBuilderOpen(true)
   }
 
-  const handleDelete = async (collection: Collection) => {
-    if (!window.confirm(`Delete "${collection.name}"? This cannot be undone.`)) return
+  const handleDelete = (collection: Collection) => {
+    setDeleteTarget(collection)
+  }
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || deletingCollection) return
+    const target = deleteTarget
+    setDeletingCollection(true)
     try {
-      await window.api.deleteCollection(collection.id)
-      if (selectedId === collection.id) setSelectedId(null)
-      flash(`Deleted "${collection.name}"`)
+      await window.api.deleteCollection(target.id)
+      setCollections((prev) => prev.filter((c) => c.id !== target.id))
+      if (selectedId === target.id) setSelectedId(null)
+      setDeleteTarget(null)
+      flash(`Deleted "${target.name}"`)
+      void fetchCollections(false)
     } catch (err) {
       console.error(err)
       flash('Delete failed')
+    } finally {
+      setDeletingCollection(false)
     }
   }
 
@@ -412,13 +446,13 @@ const Collections: React.FC<CollectionsProps> = ({ onPlay, onShowDetail, focusCo
         </div>
 
         {notice && (
-          <div className="rounded-xl border border-primary/25 bg-primary/10 px-4 py-3 text-sm font-bold text-white">{notice}</div>
+          <div className="rounded-xl border border-primary/25 bg-primary/10 px-4 py-3 text-sm font-bold text-text">{notice}</div>
         )}
 
         {membersLoading ? (
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
             {Array.from({ length: 6 }).map((_, i) => (
-              <div key={i} className="aspect-[2/3] animate-pulse rounded-2xl bg-white/5" />
+              <VideoCardSkeleton key={i} />
             ))}
           </div>
         ) : members.length === 0 ? (
@@ -441,7 +475,7 @@ const Collections: React.FC<CollectionsProps> = ({ onPlay, onShowDetail, focusCo
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
               {members.map((video) => (
                 <VideoCard
-                  key={video.isExternal ? `ext-${video.id}` : video.id}
+                  key={video.isExternal ? `ext-${(video as any).collection_external_id || video.id}` : video.id}
                   video={video}
                   onPlay={onPlay}
                   onShowDetail={onShowDetail}
@@ -486,41 +520,45 @@ const Collections: React.FC<CollectionsProps> = ({ onPlay, onShowDetail, focusCo
             flash={flash}
           />
         )}
+        {deleteTarget && (
+          <DeleteCollectionModal
+            collection={deleteTarget}
+            deleting={deletingCollection}
+            onCancel={() => { if (!deletingCollection) setDeleteTarget(null) }}
+            onConfirm={confirmDelete}
+          />
+        )}
       </div>
     )
   }
 
   // ── Grid view ────────────────────────────────────────────────────────────
   return (
-    <div className="space-y-10">
-      <div className="flex flex-wrap items-start justify-between gap-5">
-        <div className="flex items-center gap-4">
-          <div className="p-4 bg-primary/10 rounded-2xl text-primary">
-            <Layers size={32} />
+    <div className="space-y-8">
+      <PageHeader
+        icon={<Layers size={22} />}
+        title="Collections"
+        subtitle="Hand-built lists — hold a card to pick it up, drag it anywhere"
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <button onClick={openCreate} className="flex h-11 items-center gap-2 rounded-xl bg-primary px-4 text-xs font-black text-white hover:opacity-90">
+              <Plus size={15} /> NEW COLLECTION
+            </button>
+            <button onClick={handleImport} className="flex h-11 items-center gap-2 rounded-xl border border-white/10 bg-white/[0.035] px-4 text-xs font-black text-white/70 hover:text-white">
+              <Upload size={15} /> IMPORT
+            </button>
           </div>
-          <div>
-            <h2 className="text-4xl font-black text-white tracking-tighter uppercase italic">Collections</h2>
-            <p className="text-white/30 font-bold text-sm tracking-wide">Hand-built lists — hold a card to pick it up, drag it anywhere</p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button onClick={openCreate} className="flex h-11 items-center gap-2 rounded-xl bg-primary px-4 text-xs font-black text-white hover:opacity-90">
-            <Plus size={15} /> NEW COLLECTION
-          </button>
-          <button onClick={handleImport} className="flex h-11 items-center gap-2 rounded-xl border border-white/10 bg-white/[0.035] px-4 text-xs font-black text-white/70 hover:text-white">
-            <Upload size={15} /> IMPORT
-          </button>
-        </div>
-      </div>
+        }
+      />
 
       {notice && (
-        <div className="rounded-xl border border-primary/25 bg-primary/10 px-4 py-3 text-sm font-bold text-white">{notice}</div>
+        <div className="rounded-xl border border-primary/25 bg-primary/10 px-4 py-3 text-sm font-bold text-text">{notice}</div>
       )}
 
       {loading ? (
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
           {Array.from({ length: 3 }).map((_, i) => (
-            <div key={i} className="h-56 animate-pulse rounded-[1.75rem] bg-white/5" />
+            <div key={i} className="h-56 skeleton rounded-[1.75rem] ring-1 ring-line/5" />
           ))}
         </div>
       ) : collections.length === 0 ? (
@@ -562,7 +600,10 @@ const Collections: React.FC<CollectionsProps> = ({ onPlay, onShowDetail, focusCo
                 onContextMenu={(e) => { if (pressRef.current) e.preventDefault() }}
                 className={`group relative select-none touch-pan-y ${dragId === collection.id ? 'invisible' : 'cursor-grab transition-transform duration-300 hover:-translate-y-1'}`}
               >
-                <div className="relative isolate overflow-hidden rounded-[1.75rem] bg-[#0b0e14] ring-1 ring-white/10 transition-shadow duration-300 hover:shadow-xl hover:ring-white/25 collection-card-container">
+                <div
+                  style={{ clipPath: 'inset(0 round 1.75rem)' }}
+                  className="relative isolate overflow-hidden rounded-[1.75rem] bg-[#0b0e14] ring-1 ring-white/10 transition-shadow duration-300 hover:shadow-xl hover:ring-white/25 collection-card-container"
+                >
                 <div className="absolute right-3 top-3 z-20 flex gap-1.5 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
                   <button
                     onClick={(e) => { e.stopPropagation(); openEdit(collection) }}
@@ -589,6 +630,7 @@ const Collections: React.FC<CollectionsProps> = ({ onPlay, onShowDetail, focusCo
                     }
                     setSelectedId(collection.id)
                   }}
+                  style={{ clipPath: 'inset(0 round 1.75rem)' }}
                   className="relative block h-56 w-full overflow-hidden rounded-[1.75rem] text-left"
                 >
                   {posters[0] ? (
@@ -646,16 +688,17 @@ const Collections: React.FC<CollectionsProps> = ({ onPlay, onShowDetail, focusCo
       {dragId != null && (() => {
         const dragged = collections.find((c) => c.id === dragId)
         if (!dragged) return null
-        return (
+        return createPortal(
           <div
             ref={ghostRef}
-            className="pointer-events-none fixed left-0 top-0 z-[90] w-60 cursor-grabbing rounded-3xl border border-white/20 bg-[#141a26]/95 p-4 shadow-[0_28px_60px_-12px_rgba(0,0,0,0.9)] backdrop-blur will-change-transform"
+            className="pointer-events-none fixed left-0 top-0 z-[1001] w-60 cursor-grabbing rounded-3xl border border-white/20 bg-[#141a26]/95 p-4 shadow-[0_28px_60px_-12px_rgba(0,0,0,0.9)] backdrop-blur will-change-transform"
           >
             <p className="truncate text-base font-black text-white">{dragged.name}</p>
             <p className="mt-0.5 text-[10px] font-black uppercase tracking-[0.24em] text-white/45">
               {dragged.memberCount ?? 0} title{(dragged.memberCount ?? 0) === 1 ? '' : 's'} · drop to place
             </p>
-          </div>
+          </div>,
+          document.body,
         )
       })()}
 
@@ -672,7 +715,84 @@ const Collections: React.FC<CollectionsProps> = ({ onPlay, onShowDetail, focusCo
           flash={flash}
         />
       )}
+      {deleteTarget && (
+        <DeleteCollectionModal
+          collection={deleteTarget}
+          deleting={deletingCollection}
+          onCancel={() => { if (!deletingCollection) setDeleteTarget(null) }}
+          onConfirm={confirmDelete}
+        />
+      )}
     </div>
+  )
+}
+
+const DeleteCollectionModal: React.FC<{
+  collection: Collection
+  deleting: boolean
+  onCancel: () => void
+  onConfirm: () => void
+}> = ({ collection, deleting, onCancel, onConfirm }) => {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deleting) onCancel()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [deleting, onCancel])
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      data-fullscreen-gesture-ignore="true"
+      className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
+      onClick={onCancel}
+    >
+      <div
+        className="w-full max-w-md rounded-3xl border border-red-500/25 bg-[#12161f] p-6 shadow-2xl space-y-4"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-red-500/30 bg-red-500/15 text-red-400">
+              <Trash2 size={18} />
+            </div>
+            <div>
+              <h3 className="text-lg font-black text-white tracking-tight">Delete collection?</h3>
+              <p className="text-xs font-bold text-white/45">This cannot be undone.</p>
+            </div>
+          </div>
+          <button
+            onClick={onCancel}
+            disabled={deleting}
+            className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/5 text-white/60 hover:text-white disabled:opacity-40"
+          >
+            <X size={15} />
+          </button>
+        </div>
+        <p className="rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-xs font-medium text-white/75">
+          "{collection.name}" will be permanently removed. Your local movie and series files on disk will not be deleted.
+        </p>
+        <div className="flex justify-end gap-2 pt-1">
+          <button
+            onClick={onCancel}
+            disabled={deleting}
+            className="flex h-10 items-center rounded-xl border border-white/10 bg-white/[0.03] px-4 text-xs font-black text-white/65 hover:text-white disabled:opacity-40"
+          >
+            CANCEL
+          </button>
+          <button
+            onClick={onConfirm}
+            disabled={deleting}
+            className="flex h-10 items-center rounded-xl bg-red-600 px-5 text-xs font-black text-white hover:bg-red-500 disabled:opacity-50"
+          >
+            {deleting ? 'DELETING…' : 'DELETE COLLECTION'}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -708,7 +828,13 @@ const CollectionEditor: React.FC<{
   }
 
   return createPortal(
-    <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md" onClick={onClose}>
+    <div
+      role="dialog"
+      aria-modal="true"
+      data-fullscreen-gesture-ignore="true"
+      className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
+      onClick={onClose}
+    >
       <div
         className="w-full max-w-md rounded-3xl border border-white/10 bg-[#12161f] p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
@@ -886,7 +1012,13 @@ const ShareModal: React.FC<{
   }
 
   return createPortal(
-    <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md" onClick={onClose}>
+    <div
+      role="dialog"
+      aria-modal="true"
+      data-fullscreen-gesture-ignore="true"
+      className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
+      onClick={onClose}
+    >
       <div
         className="w-full max-w-md rounded-3xl border border-white/10 bg-[#12161f] p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
@@ -1015,11 +1147,19 @@ const TitlePicker: React.FC<{
   const [tmdbQuery, setTmdbQuery] = useState('')
   const [tmdbResults, setTmdbResults] = useState<any[]>([])
   const [tmdbSearching, setTmdbSearching] = useState(false)
-  const [externalByTmdb, setExternalByTmdb] = useState<Map<number, number>>(new Map())
-  const [busyTmdbId, setBusyTmdbId] = useState<number | null>(null)
+  const [tmdbError, setTmdbError] = useState<string | null>(null)
+  const [externalByTmdb, setExternalByTmdb] = useState<Map<string, number>>(new Map())
+  const [busyTmdbKey, setBusyTmdbKey] = useState<string | null>(null)
+  const [busyVideoIds, setBusyVideoIds] = useState<Set<number>>(new Set())
   const tmdbTimer = useRef<number | null>(null)
   const tmdbInputRef = useRef<HTMLInputElement | null>(null)
   const tmdbCacheRef = useRef<Map<string, any[]>>(new Map())
+
+  const externalKeyOf = (tmdbId: number, mediaType?: string | null) => {
+    const t = String(mediaType || '').toLowerCase()
+    const normalized = t === 'tv' || t === 'series' ? 'series' : 'movie'
+    return `${normalized}:${tmdbId}`
+  }
 
   useEffect(() => {
     if (tab !== 'tmdb') return
@@ -1028,28 +1168,33 @@ const TitlePicker: React.FC<{
   }, [tab])
 
   useEffect(() => {
-    (async () => {
+    let cancelled = false
+    ;(async () => {
       try {
         const [all, members] = await Promise.all([
           window.api.getVideos(),
           window.api.getCollectionMembers(collection.id),
         ])
+        if (cancelled) return
         setVideos(Array.isArray(all) ? all : [])
         const memberList: Video[] = Array.isArray(members) ? members : []
         setPinned(new Set(memberList.filter((m) => !m.isExternal).map((m: Video) => m.id)))
-        const ext = new Map<number, number>()
+        const ext = new Map<string, number>()
         for (const m of memberList) {
           const tmdbId = (m as any).tmdb_id
           const extId = (m as any).collection_external_id
-          if (m.isExternal && tmdbId != null && extId != null) ext.set(Number(tmdbId), Number(extId))
+          if (m.isExternal && tmdbId != null && extId != null) {
+            ext.set(externalKeyOf(Number(tmdbId), m.type), Number(extId))
+          }
         }
         setExternalByTmdb(ext)
       } catch (err) {
         console.error(err)
       } finally {
-        setLoading(false)
+        if (!cancelled) setLoading(false)
       }
     })()
+    return () => { cancelled = true }
   }, [collection.id])
 
   useEffect(() => {
@@ -1059,6 +1204,7 @@ const TitlePicker: React.FC<{
     if (!trimmed) {
       setTmdbResults([])
       setTmdbSearching(false)
+      setTmdbError(null)
       return
     }
 
@@ -1067,13 +1213,17 @@ const TitlePicker: React.FC<{
     if (cached) {
       setTmdbResults(cached)
       setTmdbSearching(false)
+      setTmdbError(null)
       return
     }
 
+    let cancelled = false
     setTmdbSearching(true)
+    setTmdbError(null)
     tmdbTimer.current = window.setTimeout(async () => {
       try {
         const data = await window.api.searchTMDB(trimmed)
+        if (cancelled) return
         const list = ((Array.isArray(data) ? data : []) as any[])
           .filter((item) => item.media_type === 'movie' || item.media_type === 'tv')
           .slice(0, 20)
@@ -1081,32 +1231,81 @@ const TitlePicker: React.FC<{
         setTmdbResults(list)
       } catch (err) {
         console.error('[Collections] TMDB search error:', err)
-        setTmdbResults([])
+        if (!cancelled) {
+          setTmdbResults([])
+          setTmdbError('Online search failed. Check your connection and try again.')
+        }
       } finally {
-        setTmdbSearching(false)
+        if (!cancelled) setTmdbSearching(false)
       }
     }, 150)
     return () => {
+      cancelled = true
       if (tmdbTimer.current) window.clearTimeout(tmdbTimer.current)
     }
   }, [tmdbQuery, tab])
 
+  const { groupedLibrary, groupMemberIds } = useMemo(() => {
+    const movieGroups = groupMediaVersions(videos.filter((v) => v.type === 'movie'))
+    const groupedMovies = groupMovieCards(videos)
+    const groupedSeries = groupSeriesCards(videos)
+
+    const memberIdMap = new Map<number, number[]>()
+    for (const group of movieGroups) {
+      memberIdMap.set(group.representative.id, group.versions.map((v) => v.id))
+    }
+
+    const seriesIdsByName = new Map<string, number[]>()
+    for (const v of videos) {
+      if (v.type === 'series' && v.series_name) {
+        const key = v.series_name.trim().toLowerCase()
+        const arr = seriesIdsByName.get(key) || []
+        arr.push(v.id)
+        seriesIdsByName.set(key, arr)
+      }
+    }
+    for (const show of groupedSeries) {
+      const key = show.series_name?.trim().toLowerCase()
+      if (key) {
+        memberIdMap.set(show.id, seriesIdsByName.get(key) || [show.id])
+      }
+    }
+
+    const combined = [...groupedMovies, ...groupedSeries].sort((a, b) => {
+      const aName = (a.series_name || a.title || '').toLowerCase()
+      const bName = (b.series_name || b.title || '').toLowerCase()
+      return aName.localeCompare(bName, undefined, { numeric: true, sensitivity: 'base' })
+    })
+
+    return { groupedLibrary: combined, groupMemberIds: memberIdMap }
+  }, [videos])
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    const list = videos.filter((v) => v.type === 'movie' || v.type === 'series')
-    if (!q) return list.slice(0, 60)
-    return list.filter((v) =>
+    if (!q) return groupedLibrary
+    return groupedLibrary.filter((v) =>
       [v.title, v.series_name, String(v.release_year || '')].filter(Boolean).join(' ').toLowerCase().includes(q),
-    ).slice(0, 60)
-  }, [videos, query])
+    )
+  }, [groupedLibrary, query])
+
+  const isGroupPinned = (video: Video) => {
+    const ids = groupMemberIds.get(video.id) || [video.id]
+    return ids.some((id) => pinned.has(id))
+  }
 
   const toggle = async (video: Video) => {
+    if (busyVideoIds.has(video.id)) return
+    setBusyVideoIds((prev) => new Set(prev).add(video.id))
+    const ids = groupMemberIds.get(video.id) || [video.id]
+    const pinnedInGroup = ids.filter((id) => pinned.has(id))
     try {
-      if (pinned.has(video.id)) {
-        await window.api.unpinCollectionVideo(collection.id, video.id)
+      if (pinnedInGroup.length > 0) {
+        for (const id of pinnedInGroup) {
+          await window.api.unpinCollectionVideo(collection.id, id)
+        }
         setPinned((prev) => {
           const next = new Set(prev)
-          next.delete(video.id)
+          pinnedInGroup.forEach((id) => next.delete(id))
           return next
         })
       } else {
@@ -1116,45 +1315,69 @@ const TitlePicker: React.FC<{
     } catch (err) {
       console.error(err)
       flash('Pin update failed')
+    } finally {
+      setBusyVideoIds((prev) => {
+        const next = new Set(prev)
+        next.delete(video.id)
+        return next
+      })
     }
   }
 
   const toggleExternal = async (item: any) => {
     const tmdbId = Number(item.id)
-    if (!Number.isFinite(tmdbId) || busyTmdbId != null) return
-    setBusyTmdbId(tmdbId)
+    const key = externalKeyOf(tmdbId, item.media_type)
+    if (!Number.isFinite(tmdbId) || busyTmdbKey != null) return
+    setBusyTmdbKey(key)
     try {
-      const existing = externalByTmdb.get(tmdbId)
+      const existing = externalByTmdb.get(key)
       if (existing != null) {
         await window.api.removeCollectionExternal(existing)
         setExternalByTmdb((prev) => {
           const next = new Map(prev)
-          next.delete(tmdbId)
+          next.delete(key)
           return next
         })
       } else {
         const added = await window.api.addCollectionExternal(collection.id, item)
         const extId = (added as any)?.collection_external_id
         if (extId != null) {
-          setExternalByTmdb((prev) => new Map(prev).set(tmdbId, Number(extId)))
+          setExternalByTmdb((prev) => new Map(prev).set(key, Number(extId)))
         } else {
           const members = await window.api.getCollectionMembers(collection.id)
-          const match = (Array.isArray(members) ? members : []).find((m: any) => m.isExternal && Number(m.tmdb_id) === tmdbId)
-          if (match) setExternalByTmdb((prev) => new Map(prev).set(tmdbId, Number((match as any).collection_external_id)))
+          const targetType = item.media_type === 'tv' ? 'series' : 'movie'
+          const match = (Array.isArray(members) ? members : []).find(
+            (m: any) => m.isExternal && Number(m.tmdb_id) === tmdbId && m.type === targetType,
+          )
+          if (match) setExternalByTmdb((prev) => new Map(prev).set(key, Number((match as any).collection_external_id)))
         }
       }
     } catch (err) {
       console.error(err)
       flash('Online title update failed')
     } finally {
-      setBusyTmdbId(null)
+      setBusyTmdbKey(null)
     }
   }
 
   const tmdbYearOf = (item: any) => (item.release_date || item.first_air_date || '').slice(0, 4)
 
+  const pinnedGroupedCount = useMemo(() => {
+    let count = 0
+    for (const item of groupedLibrary) {
+      if (isGroupPinned(item)) count += 1
+    }
+    return count
+  }, [groupedLibrary, pinned, groupMemberIds])
+
   return createPortal(
-    <div className="fixed inset-0 z-[1000] flex overflow-y-auto bg-black/80 p-4 backdrop-blur-md" onClick={onClose}>
+    <div
+      role="dialog"
+      aria-modal="true"
+      data-fullscreen-gesture-ignore="true"
+      className="fixed inset-0 z-[1000] flex overflow-y-auto bg-black/80 p-4 backdrop-blur-md"
+      onClick={onClose}
+    >
       <div
         className="m-auto flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#12161f] p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
@@ -1162,7 +1385,7 @@ const TitlePicker: React.FC<{
         <div className="mb-4 flex shrink-0 items-start justify-between gap-4">
           <div>
             <h3 className="text-xl font-black text-white tracking-tight">Add titles</h3>
-            <p className="text-xs font-bold text-white/40">Search any movie or show and tap ADD — or pin from MY LIBRARY. {pinned.size + externalByTmdb.size} added.</p>
+            <p className="text-xs font-bold text-white/40">Search any movie or show and tap ADD — or pin from MY LIBRARY. {pinnedGroupedCount + externalByTmdb.size} added.</p>
           </div>
           <button onClick={onClose} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/5 text-white/60 hover:text-white"><X size={16} /></button>
         </div>
@@ -1193,7 +1416,8 @@ const TitlePicker: React.FC<{
                 <p className="py-8 text-center text-sm font-bold text-white/30">No titles found</p>
               ) : (
                 filtered.map((video) => {
-                  const isPinned = pinned.has(video.id)
+                  const isPinned = isGroupPinned(video)
+                  const isBusy = busyVideoIds.has(video.id)
                   const poster = resolvePoster(video.poster_path)
                   return (
                     <div key={video.id} className="flex items-center gap-3 rounded-2xl border border-white/[0.06] bg-white/[0.02] p-2.5">
@@ -1202,11 +1426,15 @@ const TitlePicker: React.FC<{
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-black text-white">{video.series_name || video.title}</p>
-                        <p className="text-[11px] font-bold text-white/35">{video.release_year || ''} {video.vote_average ? `★ ${Number(video.vote_average).toFixed(1)}` : ''}</p>
+                        <p className="text-[11px] font-bold text-white/35">
+                          {video.release_year || ''} {video.vote_average ? `★ ${Number(video.vote_average).toFixed(1)}` : ''}
+                          {video.type === 'series' ? ` · ${video.episode_count || 1} ep${(video.episode_count || 1) === 1 ? '' : 's'}` : ''}
+                        </p>
                       </div>
                       <button
                         onClick={() => toggle(video)}
-                        className={`flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-[11px] font-black ${isPinned
+                        disabled={isBusy}
+                        className={`flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-[11px] font-black disabled:opacity-50 ${isPinned
                           ? 'bg-primary/15 text-primary'
                           : 'bg-white/[0.05] text-white/50 hover:text-white'}`}
                       >
@@ -1229,15 +1457,18 @@ const TitlePicker: React.FC<{
                 <p className="py-8 text-center text-sm font-bold text-white/30">Searching…</p>
               ) : !tmdbQuery.trim() ? (
                 <p className="py-8 text-center text-sm font-bold text-white/30">Type to search the full TMDB catalog</p>
+              ) : tmdbError ? (
+                <p className="py-8 text-center text-sm font-bold text-amber-300/80">{tmdbError}</p>
               ) : tmdbResults.length === 0 ? (
                 <p className="py-8 text-center text-sm font-bold text-white/30">No online titles found</p>
               ) : (
                 tmdbResults.map((item) => {
                   const tmdbId = Number(item.id)
-                  const isAdded = externalByTmdb.has(tmdbId)
+                  const extKey = externalKeyOf(tmdbId, item.media_type)
+                  const isAdded = externalByTmdb.has(extKey)
                   const poster = item.poster_path ? `${TMDB_THUMB}${item.poster_path}` : null
                   return (
-                    <div key={tmdbId} className="flex items-center gap-3 rounded-2xl border border-white/[0.06] bg-white/[0.02] p-2.5">
+                    <div key={`${item.media_type}-${tmdbId}`} className="flex items-center gap-3 rounded-2xl border border-white/[0.06] bg-white/[0.02] p-2.5">
                       <div className="h-14 w-10 shrink-0 overflow-hidden rounded-lg bg-white/5">
                         {poster && <img src={poster} alt="" className="h-full w-full object-cover" loading="lazy" />}
                       </div>
@@ -1249,7 +1480,7 @@ const TitlePicker: React.FC<{
                       </div>
                       <button
                         onClick={() => toggleExternal(item)}
-                        disabled={busyTmdbId === tmdbId}
+                        disabled={busyTmdbKey === extKey}
                         className={`flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-[11px] font-black disabled:opacity-50 ${isAdded
                           ? 'bg-primary/15 text-primary'
                           : 'bg-white/[0.05] text-white/50 hover:text-white'}`}

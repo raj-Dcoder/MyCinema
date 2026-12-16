@@ -27,6 +27,19 @@ import {
 } from '../utils/subtitleSync'
 import { useTheme } from '../theme/ThemeContext'
 import { MpvMediaAdapter } from '../utils/mpvMediaAdapter'
+import {
+  SERIES_SUBTITLE_AUTO_LOAD_VALUE,
+  buildSubtitleCandidates,
+  findMatchingTrackCandidate,
+  formatTrackLabel,
+  getAudioPrefStorageKey,
+  getPreferenceSeriesKey,
+  getSeriesSubtitleAutoLoadStorageKey,
+  getSubtitlePrefStorageKey,
+  isStoredTrackPreferenceOff,
+  resolveRestoredSubtitleId,
+  serializeTrackPreference,
+} from '../utils/trackPreferences'
 
 const isTorrentStreamPath = (filePath?: string | null) => Boolean(filePath?.startsWith('torrent://'))
 const getVideoSourceUrl = (filePath: string) => (
@@ -110,7 +123,6 @@ const HIGH_SPEED_MIN_FRAME_SAMPLE = 24
 const HIGH_SPEED_DROPPED_FRAME_LIMIT = 8
 const HIGH_SPEED_DROPPED_FRAME_RATIO = 0.18
 const BUFFERING_INDICATOR_DELAY_MS = 450
-const SERIES_SUBTITLE_AUTO_LOAD_VALUE = 'external'
 const DOUBLE_TAP_WINDOW_MS = 300
 const ARROW_SEEK_STEP_SECONDS = 10
 const SHIFT_ARROW_SEEK_STEP_SECONDS = 3
@@ -167,18 +179,6 @@ function parseVTT(content: string): SubCue[] {
   }
   cues.sort((a, b) => a.start - b.start)
   return cues
-}
-
-function getPreferenceSeriesKey(video: Video) {
-  if (video.type === 'series' && video.series_name) {
-    return `series_${video.series_name}`
-  }
-  // For standalone movies, scope strictly per-movie so movies never cross-contaminate subtitle preferences
-  return `movie_${video.id || video.title || 'single'}`
-}
-
-function getSeriesSubtitleAutoLoadStorageKey(seriesKey: string) {
-  return `mycinema_series_subtitle_auto_${seriesKey}`
 }
 
 interface VideoPlayerProps {
@@ -328,8 +328,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
           if (msg.rate !== undefined) {
             setPlaybackRate(msg.rate);
             if (videoRef.current) videoRef.current.playbackRate = msg.rate;
-            const audioEl = document.querySelector('audio');
-            if (audioEl) audioEl.playbackRate = msg.rate;
+            if (audioRef.current) audioRef.current.playbackRate = msg.rate;
           }
           break;
         case 'TALK_START': {
@@ -485,6 +484,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     } catch (err) { /* ignore */ }
   }
   const [isBuffering, setIsBuffering] = useState(false)
+  const [playbackError, setPlaybackError] = useState<string | null>(null)
   const [isTorrentLoading, setIsTorrentLoading] = useState(isTorrentStream)
   const [torrentBuffering, setTorrentBuffering] = useState(false)
   const [torrentLoadProgress, setTorrentLoadProgress] = useState(0)
@@ -545,6 +545,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   const [embeddedAudio, setEmbeddedAudio] = useState<any[]>([])
   const [audioTrackSwitching, setAudioTrackSwitching] = useState(false)
   const audioTrackSwitchRetryRef = useRef<{ token: string; cleanup: () => void } | null>(null)
+  const audioTrackRetryTimerRef = useRef<number | null>(null)
   const [convertedSubPaths, setConvertedSubPaths] = useState<Map<string, string>>(new Map())
   const [lastSeekTime, setLastSeekTime] = useState(0)
   const audioRef = useRef<HTMLAudioElement>(null)
@@ -565,6 +566,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   const holdTimeoutRef = useRef<NodeJS.Timeout | null>(null)
   const wasHoldingRef = useRef(false)
   const [isHolding2x, setIsHolding2x] = useState(false)
+  const isHolding2xRef = useRef(false)
   const [isHoldingRev2x, setIsHoldingRev2x] = useState(false)
   const reverseRafRef = useRef<number | null>(null)
   const forwardIntervalRef = useRef<NodeJS.Timeout | null>(null)
@@ -992,6 +994,14 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       speedToastRef.current.remove()
       speedToastRef.current = null
     }
+    if (audioTrackRetryTimerRef.current !== null) {
+      window.clearTimeout(audioTrackRetryTimerRef.current)
+      audioTrackRetryTimerRef.current = null
+    }
+    audioTrackSwitchRetryRef.current?.cleanup()
+    audioTrackSwitchRetryRef.current = null
+    isHolding2xRef.current = false
+    setIsHolding2x(false)
     if (subtitleContainerRef.current) {
       subtitleContainerRef.current.remove()
       subtitleContainerRef.current = null
@@ -1183,7 +1193,8 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     if (!hasEnded) return
     const onKey = (e: KeyboardEvent) => {
       const active = document.activeElement as HTMLElement | null
-      if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT')) return
+      if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable)) return
+      if (!isHost && roomId !== null) return
       if (e.code === 'Enter' || e.code === 'NumpadEnter') {
         e.preventDefault()
         const el = videoRef.current
@@ -1195,12 +1206,16 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
             el.play().catch(() => {})
             setIsPlaying(true)
           }
+          if (isHost) {
+            broadcastState({ type: 'SEEK', time: 0 })
+            broadcastState({ type: 'PLAY', time: 0 })
+          }
         } catch { /* ignore */ }
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [hasEnded])
+  }, [hasEnded, isHost, roomId])
 
   const handleOpenFolder = () => {
     if (isTorrentStream) return
@@ -1385,39 +1400,10 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     return () => ro.disconnect()
   }, [])
 
-  const formatTrackLabel = (track: any, defaultIndex: number) => {
-    let langName = ''
-    if (track.language && track.language !== 'und' && track.language !== 'Unknown') {
-      try {
-        const displayNames = new Intl.DisplayNames(['en'], { type: 'language' })
-        langName = displayNames.of(track.language) || track.language
-      } catch (e) {
-        langName = track.language.toUpperCase()
-      }
-    }
-    
-    if (langName) {
-      langName = langName.charAt(0).toUpperCase() + langName.slice(1)
-    }
-
-    const title = track.title
-    
-    if (title && title.toLowerCase() !== track.language?.toLowerCase() && title.toLowerCase() !== langName.toLowerCase()) {
-      return langName ? `${langName} (${title})` : title
-    }
-    
-    if (langName) return langName
-    return `Track ${defaultIndex}`
-  }
-
-  const availableSubtitles: any[] = []
-  let trackIdx = 0
-  if (subtitlePath) {
-    availableSubtitles.push({ idx: trackIdx++, id: 'external-0', label: 'External SRT' })
-  }
-  embeddedSubs.forEach((sub) => {
-    availableSubtitles.push({ idx: trackIdx++, id: `embedded-${sub.index}`, label: formatTrackLabel(sub, sub.index) })
-  })
+  const availableSubtitles = useMemo(
+    () => buildSubtitleCandidates(subtitlePath, embeddedSubs).map(c => ({ ...c, idx: c.index })),
+    [subtitlePath, embeddedSubs]
+  )
 
   const isChromiumNativeAudioCodec = (codec?: string): boolean => {
     if (!codec) return false
@@ -1448,10 +1434,22 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
               mpvAid: i + 1,
               native: isNative,
               embedded: true,
+              isExternal: false,
+              language: t.language,
+              title: t.title,
               label: formatTrackLabel(t, i + 1)
             })
           } else {
-            arr.push({ id: `ext-${t.index}`, index: t.index, native: false, embedded: false, label: formatTrackLabel(t, i + 1) })
+            arr.push({
+              id: `ext-${t.index}`,
+              index: t.index,
+              native: false,
+              embedded: false,
+              isExternal: true,
+              language: t.language,
+              title: t.title,
+              label: formatTrackLabel(t, i + 1)
+            })
           }
         })
         return arr
@@ -1459,7 +1457,17 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       if (audioTracks.length > 0) {
         audioTracks.forEach((t, i) => {
           const isNative = isMpvMode || (i === 0 && isChromiumNativeAudioCodec(t.codec || t.label))
-          arr.push({ id: isNative ? `nat-${i}` : `ext-emb-${i}`, index: i, mpvAid: i + 1, native: isNative, embedded: true, label: formatTrackLabel(t, i + 1) })
+          arr.push({
+            id: isNative ? `nat-${i}` : `ext-emb-${i}`,
+            index: i,
+            mpvAid: i + 1,
+            native: isNative,
+            embedded: true,
+            isExternal: false,
+            language: t.language,
+            title: t.title || t.label,
+            label: formatTrackLabel(t, i + 1)
+          })
         })
       }
       return arr
@@ -1467,19 +1475,50 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
 
     if (audioTracks.length > 0 && audioTracks.length === embeddedAudio.length) {
       audioTracks.forEach((t, i) => {
+        const meta = embeddedAudio[i] || t
         const isNative = isMpvMode || (i === 0 && isChromiumNativeAudioCodec(embeddedAudio[i]?.codec || t.codec))
-        arr.push({ id: isNative ? `nat-${i}` : `ext-emb-${embeddedAudio[i]?.index ?? i}`, index: i, mpvAid: i + 1, native: isNative, embedded: true, label: formatTrackLabel(embeddedAudio[i] || t, i + 1) })
+        arr.push({
+          id: isNative ? `nat-${i}` : `ext-emb-${embeddedAudio[i]?.index ?? i}`,
+          index: i,
+          mpvAid: i + 1,
+          native: isNative,
+          embedded: true,
+          isExternal: false,
+          language: meta?.language,
+          title: meta?.title,
+          label: formatTrackLabel(meta, i + 1)
+        })
       })
     } else if (embeddedAudio.length > 0) {
       embeddedAudio.forEach((t, i) => {
         const isNative = isMpvMode || (i === 0 && isChromiumNativeAudioCodec(t.codec))
         // Same audio-relative index convention as above (see torrent branch).
-        arr.push({ id: isNative ? `nat-${t.index}` : `ext-emb-${t.index}`, index: i, mpvAid: i + 1, native: isNative, embedded: true, label: formatTrackLabel(t, i + 1) })
+        arr.push({
+          id: isNative ? `nat-${t.index}` : `ext-emb-${t.index}`,
+          index: i,
+          mpvAid: i + 1,
+          native: isNative,
+          embedded: true,
+          isExternal: false,
+          language: t.language,
+          title: t.title,
+          label: formatTrackLabel(t, i + 1)
+        })
       })
     } else if (audioTracks.length > 0) {
       audioTracks.forEach((t, i) => {
         const isNative = isMpvMode || (i === 0 && isChromiumNativeAudioCodec(t.codec || t.label))
-        arr.push({ id: isNative ? `nat-${i}` : `ext-emb-${i}`, index: i, mpvAid: i + 1, native: isNative, embedded: true, label: formatTrackLabel(t, i + 1) })
+        arr.push({
+          id: isNative ? `nat-${i}` : `ext-emb-${i}`,
+          index: i,
+          mpvAid: i + 1,
+          native: isNative,
+          embedded: true,
+          isExternal: false,
+          language: t.language,
+          title: t.title || t.label,
+          label: formatTrackLabel(t, i + 1)
+        })
       })
     }
     return arr
@@ -1657,12 +1696,19 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
         onReady?.()
         return
       }
+      if (audioTrackRetryTimerRef.current !== null) {
+        window.clearTimeout(audioTrackRetryTimerRef.current)
+        audioTrackRetryTimerRef.current = null
+      }
       audioTrackSwitchRetryRef.current?.cleanup()
       const reqToken = `at-${Date.now()}-${Math.random().toString(36).slice(2)}`
       const handleErr = () => {
         if (audioTrackSwitchRetryRef.current?.token !== reqToken) return
         audioTrackSwitchRetryRef.current = null
-        setTimeout(() => attemptLoad(attempt + 1), 2500)
+        audioTrackRetryTimerRef.current = window.setTimeout(() => {
+          audioTrackRetryTimerRef.current = null
+          if (!isPlayerClosingRef.current) attemptLoad(attempt + 1)
+        }, 2500)
       }
       audioTrackSwitchRetryRef.current = {
         token: reqToken,
@@ -1804,61 +1850,56 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     setIsPlaying(true)
   }
 
+  const resolveTargetAudioTrack = () => {
+    if (availableAudio.length === 0) return null
+    const seriesKey = getPreferenceSeriesKey(currentVideo)
+    const savedPref = localStorage.getItem(getAudioPrefStorageKey(seriesKey))
+    const match = findMatchingTrackCandidate(availableAudio, savedPref)
+    return (match ? availableAudio.find(a => a.id === match.id) : null) || availableAudio[0]
+  }
+
   useEffect(() => {
-    if (availableAudio.length > 0) {
-      if (!availableAudio.find(a => a.id === selectedAudioId)) {
-        const seriesKey = currentVideo.type === 'series' && currentVideo.series_name ? currentVideo.series_name : 'global'
-        const savedPref = localStorage.getItem(`mycinema_audio_pref_${seriesKey}`)
-        
-        let target = availableAudio[0]
-        if (savedPref) {
-           const match = availableAudio.find(a => a.label === savedPref)
-           if (match) target = match
-        }
-        
-        setSelectedAudioId(target.id)
-        
-        if (isMpvMode) {
-          if (target.native) {
-            void window.api.mpvCommand('setAid', target.mpvAid ?? (target.index + 1))
-            if (videoRef.current) videoRef.current.muted = volume === 0
-          } else {
-            void window.api.mpvCommand('addExternalTorrentAudio', currentVideo.file_path, target.index)
-          }
-        } else if (!target.native) {
-          if (videoRef.current) videoRef.current.muted = true
-          if (!startupPlaybackPendingRef.current && audioRef.current && videoRef.current) {
-            const time = videoRef.current.currentTime
-            startExternalAudioTrack(target.index, time, !videoRef.current.paused, undefined, target.embedded)
-          }
+    if (!audioProbeReady || availableAudio.length === 0) return
+    if (startupPlaybackPendingRef.current) return
+    if (!availableAudio.find(a => a.id === selectedAudioId)) {
+      const target = resolveTargetAudioTrack()
+      if (!target) return
+
+      setSelectedAudioId(target.id)
+
+      if (isMpvMode) {
+        if (target.native) {
+          void window.api.mpvCommand('setAid', target.mpvAid ?? (target.index + 1))
+          if (videoRef.current) videoRef.current.muted = volume === 0
         } else {
-           if (videoRef.current && (videoRef.current as any).audioTracks) {
-              const tracks = (videoRef.current as any).audioTracks
-              for (let i = 0; i < tracks.length; i++) {
-                tracks[i].enabled = i === target.index
-              }
-           }
-           if (videoRef.current) {
-             videoRef.current.muted = volume === 0
-             setTimeout(primeNativeAudioTrack, 60)
-           }
+          void window.api.mpvCommand('addExternalTorrentAudio', currentVideo.file_path, target.index)
+        }
+      } else if (!target.native) {
+        if (videoRef.current) videoRef.current.muted = true
+        if (audioRef.current && videoRef.current) {
+          const time = videoRef.current.currentTime
+          startExternalAudioTrack(target.index, time, !videoRef.current.paused, undefined, target.embedded)
+        }
+      } else {
+        if (videoRef.current && (videoRef.current as any).audioTracks) {
+          const tracks = (videoRef.current as any).audioTracks
+          for (let i = 0; i < tracks.length; i++) {
+            tracks[i].enabled = i === target.index
+          }
+        }
+        if (videoRef.current) {
+          videoRef.current.muted = volume === 0
+          setTimeout(primeNativeAudioTrack, 60)
         }
       }
     }
-  }, [availableAudio, selectedAudioId, currentVideo.file_path, currentVideo.series_name, volume, playbackRate])
+  }, [availableAudio, audioProbeReady, selectedAudioId, currentVideo.id, currentVideo.file_path, currentVideo.series_name, currentVideo.type, currentVideo.tmdb_id, currentVideo.title, currentVideo.folder_name, volume, playbackRate, isMpvMode])
 
   useEffect(() => {
-    if (!hasVideoMetadata || (!isMpvMode && !audioProbeReady) || !startupProgressReady || !startupPlaybackPendingRef.current || startupPlaybackLaunchingRef.current) return
+    if (!hasVideoMetadata || !audioProbeReady || !startupProgressReady || !startupPlaybackPendingRef.current || startupPlaybackLaunchingRef.current) return
 
     const token = startupPlaybackTokenRef.current
-    const seriesKey = currentVideo.type === 'series' && currentVideo.series_name ? currentVideo.series_name : 'global'
-    const savedPref = localStorage.getItem(`mycinema_audio_pref_${seriesKey}`)
-    let target = availableAudio[0] || null
-
-    if (savedPref) {
-      const match = availableAudio.find(a => a.label === savedPref)
-      if (match) target = match
-    }
+    const target = resolveTargetAudioTrack()
 
     if (!target) {
       startupPlaybackLaunchingRef.current = true
@@ -1901,7 +1942,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       videoRef.current.muted = true
     }
     void startStartupExternalAudioPlayback(target.index, token, target.embedded)
-  }, [availableAudio, audioProbeReady, currentVideo.series_name, currentVideo.type, hasVideoMetadata, isMpvMode, selectedAudioId, startupProgressReady, volume])
+  }, [availableAudio, audioProbeReady, currentVideo.id, currentVideo.series_name, currentVideo.type, currentVideo.tmdb_id, currentVideo.title, currentVideo.folder_name, hasVideoMetadata, isMpvMode, selectedAudioId, startupProgressReady, volume])
 
   useEffect(() => {
     if (seekPopup.show) {
@@ -1993,82 +2034,85 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       if (!isCancelled) setStartupProgressReady(true)
     }
 
-    const fetchMediaTracks = async () => {
-      if (isTorrentStreamPath(currentVideo.file_path)) {
-        setSubtitlePath(null)
-        setEmbeddedSubs([])
-        setAudioProbeReady(false)
-        let torrentAudio: any[] = []
-        try {
-          const embeddedA = await window.api.getEmbeddedAudio(currentVideo.file_path)
-          if (isCancelled || isPlayerClosingRef.current || sessionToken !== playerSessionTokenRef.current) return
-          torrentAudio = embeddedA || []
-        } catch (err) {
-          console.error('Torrent audio probe failed:', err)
-        }
-        setEmbeddedAudio(torrentAudio)
-        setAudioProbeReady(true)
-        clearActiveSubtitleSelection(false)
-        console.log('[Audio] Torrent probe result for', currentVideo.file_path, JSON.stringify(torrentAudio))
-        if (torrentAudio.length === 0) {
-          forceTorrentNativeAudio()
-        }
-        try {
-          const embeddedS = await window.api.getEmbeddedSubtitles(currentVideo.file_path)
-          if (!isCancelled && !isPlayerClosingRef.current && sessionToken === playerSessionTokenRef.current) {
-            setEmbeddedSubs(embeddedS || [])
-          }
-        } catch (err) {
-          console.error('Torrent subtitle probe failed:', err)
-        }
-        return
-      }
-      setSelectedAudioId('')
-      const srt = await window.api.getSubtitlePath(currentVideo.file_path)
-      if (isCancelled || isPlayerClosingRef.current || sessionToken !== playerSessionTokenRef.current) return
-      if (srt) setSubtitlePath(srt)
-      else setSubtitlePath(null)
+    const restorePreferredSubtitle = async (srtPath: string | null, embeddedS: any[]) => {
+      const seriesKey = getPreferenceSeriesKey(currentVideo)
+      const savedSubPref = localStorage.getItem(getSubtitlePrefStorageKey(seriesKey))
+      const seriesSubtitleAutoLoad = localStorage.getItem(getSeriesSubtitleAutoLoadStorageKey(seriesKey))
+      const candidates = buildSubtitleCandidates(srtPath, embeddedS)
+      const restoredId = resolveRestoredSubtitleId(candidates, {
+        savedSubPref,
+        seriesSubtitleAutoLoad,
+        isSeries: currentVideo.type === 'series',
+        hasExternalSrt: Boolean(srtPath),
+      })
 
+      if (restoredId) {
+        await selectSubtitleTrack(restoredId, {
+          closeMenu: false,
+          persistPreference: false,
+          externalSubtitlePath: srtPath
+        })
+      } else {
+        clearActiveSubtitleSelection(false)
+      }
+    }
+
+    const fetchMediaTracks = async () => {
       try {
+        if (isTorrentStreamPath(currentVideo.file_path)) {
+          setSubtitlePath(null)
+          setEmbeddedSubs([])
+          setAudioProbeReady(false)
+          let torrentAudio: any[] = []
+          try {
+            const embeddedA = await window.api.getEmbeddedAudio(currentVideo.file_path)
+            if (isCancelled || isPlayerClosingRef.current || sessionToken !== playerSessionTokenRef.current) return
+            torrentAudio = embeddedA || []
+          } catch (err) {
+            console.error('Torrent audio probe failed:', err)
+          }
+          setEmbeddedAudio(torrentAudio)
+          setAudioProbeReady(true)
+          console.log('[Audio] Torrent probe result for', currentVideo.file_path, JSON.stringify(torrentAudio))
+          if (torrentAudio.length === 0) {
+            forceTorrentNativeAudio()
+          }
+          try {
+            const embeddedS = await window.api.getEmbeddedSubtitles(currentVideo.file_path)
+            if (!isCancelled && !isPlayerClosingRef.current && sessionToken === playerSessionTokenRef.current) {
+              setEmbeddedSubs(embeddedS || [])
+              await restorePreferredSubtitle(null, embeddedS || [])
+            }
+          } catch (err) {
+            console.error('Torrent subtitle probe failed:', err)
+            if (!isCancelled && !isPlayerClosingRef.current && sessionToken === playerSessionTokenRef.current) {
+              clearActiveSubtitleSelection(false)
+            }
+          }
+          return
+        }
+        setSelectedAudioId('')
+        const srt = await window.api.getSubtitlePath(currentVideo.file_path)
+        if (isCancelled || isPlayerClosingRef.current || sessionToken !== playerSessionTokenRef.current) return
+        if (srt) setSubtitlePath(srt)
+        else setSubtitlePath(null)
+
         const [embeddedS, embeddedA] = await Promise.all([
-           window.api.getEmbeddedSubtitles(currentVideo.file_path),
-            window.api.getEmbeddedAudio(currentVideo.file_path)
+          window.api.getEmbeddedSubtitles(currentVideo.file_path),
+          window.api.getEmbeddedAudio(currentVideo.file_path)
         ])
         if (isCancelled || isPlayerClosingRef.current || sessionToken !== playerSessionTokenRef.current) return
         setEmbeddedSubs(embeddedS || [])
         setEmbeddedAudio(embeddedA || [])
         setAudioProbeReady(true)
 
-        const seriesKey = getPreferenceSeriesKey(currentVideo)
-        const savedSubPref = localStorage.getItem(`mycinema_sub_pref_${seriesKey}`)
-        const seriesSubtitleAutoLoad = localStorage.getItem(getSeriesSubtitleAutoLoadStorageKey(seriesKey))
-        let restoredId = null
-        
-        if (srt && currentVideo.type === 'series' && seriesSubtitleAutoLoad === SERIES_SUBTITLE_AUTO_LOAD_VALUE && savedSubPref !== 'Off') {
-          restoredId = 'external-0'
-        } else if (savedSubPref && savedSubPref !== 'Off') {
-          const tempSubs: any[] = []
-          if (srt) tempSubs.push({ id: 'external-0', label: 'External SRT' })
-          for (const sub of (embeddedS || [])) {
-            tempSubs.push({ id: `embedded-${sub.index}`, label: formatTrackLabel(sub, sub.index) })
-          }
-          const match = tempSubs.find(s => s.label === savedSubPref)
-          if (match) restoredId = match.id
-        }
-
-        if (restoredId) {
-          await selectSubtitleTrack(restoredId, {
-            closeMenu: false,
-            persistPreference: false,
-            externalSubtitlePath: srt
-          })
-        } else {
-          clearActiveSubtitleSelection(false)
-        }
+        await restorePreferredSubtitle(srt, embeddedS || [])
       } catch (err) {
         console.error('Failed to get embedded tracks:', err)
-        if (!isCancelled) setAudioProbeReady(true)
       } finally {
+        if (!isCancelled && !isPlayerClosingRef.current && sessionToken === playerSessionTokenRef.current) {
+          setAudioProbeReady(true)
+        }
       }
     }
 
@@ -2106,8 +2150,13 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     setEmbeddedAudio([])
     setEmbeddedSubs([])
     setAudioTrackSwitching(false)
+    if (audioTrackRetryTimerRef.current !== null) {
+      window.clearTimeout(audioTrackRetryTimerRef.current)
+      audioTrackRetryTimerRef.current = null
+    }
     audioTrackSwitchRetryRef.current?.cleanup()
     audioTrackSwitchRetryRef.current = null
+    setPlaybackError(null)
     clearActiveSubtitleSelection(false)
     setConvertedSubPaths(new Map())
     setMediaInfo(null)
@@ -2147,8 +2196,12 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       }
 
       void window.api.mpvLoadFile(currentVideo.file_path, { paused: false }).then((res) => {
-        if (!res?.ok) {
+        if (!res?.ok && !isCancelled) {
           console.error('[MPV] Failed to load file:', res?.error)
+          setIsTorrentLoading(false)
+          setTorrentBuffering(false)
+          setIsBuffering(false)
+          setPlaybackError(res?.error || 'Failed to load media in MPV player.')
         }
       })
     } else if (startupVideoEl) {
@@ -2475,11 +2528,16 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   // Dedicated Keyboard Shortcuts Effect
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      // Only block shortcuts for actual text inputs (not range sliders, checkboxes etc)
-      const active = document.activeElement as HTMLInputElement | null
-      if (active?.tagName === 'INPUT' && active?.type !== 'range') return
+      // Only block shortcuts for text inputs / editable fields / selects (not range sliders)
+      const active = document.activeElement as HTMLElement | null
+      if (active) {
+        const tag = active.tagName
+        if ((tag === 'INPUT' && (active as HTMLInputElement).type !== 'range') || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable) {
+          return
+        }
+      }
 
-      if (!isHost && roomId !== null && ['Space', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+      if (!isHost && roomId !== null && ['Space', 'ArrowLeft', 'ArrowRight', 'Equal', 'NumpadAdd', 'Minus', 'NumpadSubtract', 'KeyN'].includes(e.code)) {
         e.preventDefault()
         return
       }
@@ -2495,6 +2553,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       if (e.code === 'Space' && !e.repeat) {
         spaceHoldTimerRef.current = setTimeout(() => {
           if (videoRef.current && !videoRef.current.paused) {
+            isHolding2xRef.current = true
             setIsHolding2x(true)
             videoRef.current.playbackRate = 2
             if (audioRef.current) audioRef.current.playbackRate = 2
@@ -2581,7 +2640,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
               break
             }
             const currentT = videoRef.current?.currentTime ?? 0
-            const nextT = Math.min(videoRef.current?.duration || 0, currentT + stepRight)
+            const rawDur = videoRef.current?.duration
+            const knownDur = (typeof rawDur === 'number' && Number.isFinite(rawDur) && rawDur > 0)
+              ? rawDur
+              : (Number.isFinite(durationRef.current) && durationRef.current > 1 ? durationRef.current : 0)
+            const nextT = knownDur > 0 ? Math.min(knownDur, currentT + stepRight) : currentT + stepRight
             if (videoRef.current) {
               seekWasPlayingRef.current = !videoRef.current.paused
               pendingControlledSeekTimeRef.current = nextT
@@ -2674,7 +2737,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
         case 'KeyF': toggleFullscreen(); break
         case 'KeyP': togglePictureInPicture(); break
         case 'KeyR': cycleAspectRatio(); break
-        case 'KeyN': if (currentVideo.type === 'series' && hasNextEpisode) playNextEpisode(); break
+        case 'KeyN': if (currentVideo.type === 'series' && hasNextEpisode && (isHost || roomId === null)) playNextEpisode(); break
         case 'KeyS':
           if (availableSubtitles.length > 0) {
             const subOptions = [
@@ -2723,6 +2786,32 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
             setShowControls(true)
             break
           }
+          if (
+            showOnlineSearch ||
+            showSubtitleSyncPanel ||
+            showSubtitleAppearancePanel ||
+            showWatchTogetherState ||
+            showEpisodesPanel ||
+            showMagnetsPanel ||
+            showInfoPanel ||
+            showMediaMenu ||
+            showAdvancedMenu ||
+            showSpeedMenu ||
+            showSleepMenu
+          ) {
+            setShowOnlineSearch(false)
+            setShowSubtitleSyncPanel(false)
+            setShowSubtitleAppearancePanel(false)
+            setShowWatchTogetherState(false)
+            setShowEpisodesPanel(false)
+            setShowMagnetsPanel(false)
+            setShowInfoPanel(false)
+            setShowMediaMenu(false)
+            setShowAdvancedMenu(false)
+            setShowSpeedMenu(false)
+            setShowSleepMenu(false)
+            break
+          }
           onClose()
           break
         case 'KeyI': handleToggleInfoPanel(); break
@@ -2744,10 +2833,15 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     }
 
     const handleGlobalKeyUp = (e: KeyboardEvent) => {
-      const active = document.activeElement as HTMLInputElement | null
-      if (active?.tagName === 'INPUT' && active?.type !== 'range') return
+      const active = document.activeElement as HTMLElement | null
+      if (active) {
+        const tag = active.tagName
+        if ((tag === 'INPUT' && (active as HTMLInputElement).type !== 'range') || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable) {
+          return
+        }
+      }
 
-      if (!isHost && roomId !== null && ['Space', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+      if (!isHost && roomId !== null && ['Space', 'ArrowLeft', 'ArrowRight', 'Equal', 'NumpadAdd', 'Minus', 'NumpadSubtract', 'KeyN'].includes(e.code)) {
         e.preventDefault()
         return
       }
@@ -2758,7 +2852,8 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
           clearTimeout(spaceHoldTimerRef.current); 
           spaceHoldTimerRef.current = null;
           togglePlay();
-        } else if (isHolding2x) {
+        } else if (isHolding2x || isHolding2xRef.current) {
+          isHolding2xRef.current = false
           setIsHolding2x(false)
           if (videoRef.current) videoRef.current.playbackRate = playbackRate
           if (audioRef.current) audioRef.current.playbackRate = playbackRate
@@ -2795,14 +2890,44 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
             setCurrentTime(finalT)
             resumeNativeVideoAfterSeek(seekWasPlayingRef.current)
           }
+          if (isHost) broadcastState({ type: 'SEEK', time: finalT })
           setSeekPreview(null)
           // Dismiss thumbnail preview
           setHoverTime(null)
           window.controlsTimeout = setTimeout(() => setShowControls(false), 3000)
         }
+        isHolding2xRef.current = false
         setIsHolding2x(false)
         setIsHoldingRev2x(false)
       }
+    }
+
+    const handleWindowBlur = () => {
+      if (spaceHoldTimerRef.current) {
+        clearTimeout(spaceHoldTimerRef.current)
+        spaceHoldTimerRef.current = null
+      }
+      if (arrowHoldTimerRef.current) {
+        clearTimeout(arrowHoldTimerRef.current)
+        arrowHoldTimerRef.current = null
+      }
+      if (seekPreviewIntervalRef.current) {
+        clearInterval(seekPreviewIntervalRef.current)
+        seekPreviewIntervalRef.current = null
+      }
+      if (isHolding2xRef.current) {
+        isHolding2xRef.current = false
+        setIsHolding2x(false)
+        if (videoRef.current) videoRef.current.playbackRate = playbackRate
+        if (audioRef.current) audioRef.current.playbackRate = playbackRate
+        if (isHost) broadcastState({ type: 'SPEED', time: videoRef.current?.currentTime || 0, rate: playbackRate })
+      }
+      if (speedToastRef.current) {
+        speedToastRef.current.remove()
+        speedToastRef.current = null
+      }
+      setIsHoldingRev2x(false)
+      setSeekPreview(null)
     }
 
     const handleGlobalMouseDown = (e: MouseEvent) => {
@@ -2814,13 +2939,15 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
 
     window.addEventListener('keydown', handleGlobalKeyDown)
     window.addEventListener('keyup', handleGlobalKeyUp)
+    window.addEventListener('blur', handleWindowBlur)
     window.addEventListener('mousedown', handleGlobalMouseDown)
     return () => {
       window.removeEventListener('keydown', handleGlobalKeyDown)
       window.removeEventListener('keyup', handleGlobalKeyUp)
+      window.removeEventListener('blur', handleWindowBlur)
       window.removeEventListener('mousedown', handleGlobalMouseDown)
     }
-  }, [currentVideo, hasNextEpisode, availableSubtitles, playbackRate, isHolding2x, isHoldingRev2x, volume, seekPreview, roomId, voiceEnabled, localPeerId, isHost, isWindowFullscreen, isMinimized])
+  }, [currentVideo, hasNextEpisode, availableSubtitles, playbackRate, isHolding2x, isHoldingRev2x, volume, seekPreview, roomId, voiceEnabled, localPeerId, isHost, isWindowFullscreen, isMinimized, showOnlineSearch, showSubtitleSyncPanel, showSubtitleAppearancePanel, showWatchTogetherState, showEpisodesPanel, showMagnetsPanel, showInfoPanel, showMediaMenu, showAdvancedMenu, showSpeedMenu, showSleepMenu])
 
   useEffect(() => {
     if (!('mediaSession' in navigator)) return
@@ -3179,15 +3306,19 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
         // Continuous micro-drift correction: smoothly adjust playbackRate
         // If drift > 0, audio is ahead of video -> slow down audio slightly
         // If drift < 0, audio is behind video -> speed up audio slightly
+        const targetRate = isHolding2xRef.current ? 2 : playbackRate
         const nudgeFactor = drift > 0 ? 0.95 : 1.05
-        audioEl.playbackRate = playbackRate * nudgeFactor
-      } else if (driftAbs < 0.03 && Math.abs(audioEl.playbackRate - playbackRate) > 0.001) {
-        // Back in sync -> restore target playback rate
-        audioEl.playbackRate = playbackRate
+        audioEl.playbackRate = targetRate * nudgeFactor
+      } else if (driftAbs < 0.03) {
+        const targetRate = isHolding2xRef.current ? 2 : playbackRate
+        if (Math.abs(audioEl.playbackRate - targetRate) > 0.001) {
+          // Back in sync -> restore target playback rate
+          audioEl.playbackRate = targetRate
+        }
       }
     }, 200)
     return () => clearInterval(driftInterval)
-  }, [isPlaying, lastSeekTime, isSeeking, selectedAudioId, availableAudio, isBuffering, torrentBuffering, isTorrentLoading, playbackRate, audioTrackSwitching, fpsBoostEnabled, audioStrainMode])
+  }, [isPlaying, lastSeekTime, isSeeking, selectedAudioId, availableAudio, isBuffering, torrentBuffering, isTorrentLoading, playbackRate, isHolding2x, audioTrackSwitching, fpsBoostEnabled, audioStrainMode])
 
   // Audio watchdog: if the external audio element dies (404 from a destroyed
   // torrent, a failed drift reload, a stalled ffmpeg stream, an autoplay
@@ -3285,16 +3416,32 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     setIsPlaying(false)
     setShowControls(true)
     clearTimeout(window.controlsTimeout)
-    // Persist completed state for library items so Home/History reflect it.
+    // Persist completed state for both local library items and online streams.
     try {
-      if (currentVideoRef.current.id >= 0 && !isTorrentStreamPath(currentVideoRef.current.file_path)) {
-        const total = Number(durationRef.current) || Number(videoRef.current?.duration) || 0
-        const at = total > 0 ? total : Number(timeRef.current) || 0
-        if (at > 0) {
-          timeRef.current = at
-          setCurrentTime(videoRef.current?.currentTime ?? at)
-          window.api.updateVideoProgress(currentVideoRef.current.id, at, true, true)
+      const cur = currentVideoRef.current
+      const total = Number(durationRef.current) || Number(videoRef.current?.duration) || 0
+      const at = total > 0 ? total : Number(timeRef.current) || 0
+      if (isTorrentStreamPath(cur.file_path)) {
+        if (isOnlineProgressEnabled()) {
+          const ident = getStreamResumeIdentity(cur)
+          if (ident && at > 0) {
+            safeUpdateStreamProgress({
+              ...ident,
+              ...buildStreamResumeSnapshot(cur),
+              position: at,
+              duration: total,
+              completed: true,
+              source_magnet: (cur as any).sourceMagnet || null,
+              file_index: parsePackFileIndex(cur.file_path),
+              isClosing: true,
+            })
+            skipStreamSaveForRef.current = cur.file_path
+          }
         }
+      } else if (cur.id >= 0 && at > 0) {
+        timeRef.current = at
+        setCurrentTime(videoRef.current?.currentTime ?? at)
+        window.api.updateVideoProgress(cur.id, at, true, true)
       }
     } catch { /* ignore */ }
     setHasEnded(true)
@@ -4426,7 +4573,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     console.log('[Audio] selectAudioTrack ->', trackId, JSON.stringify({ native: trackObj.native, embedded: trackObj.embedded, index: trackObj.index }))
 
     const seriesKey = getPreferenceSeriesKey(currentVideo)
-    localStorage.setItem(`mycinema_audio_pref_${seriesKey}`, trackObj.label)
+    localStorage.setItem(getAudioPrefStorageKey(seriesKey), serializeTrackPreference(availableAudio, trackId))
     setSelectedAudioId(trackId)
     setShowMediaMenu(false)
 
@@ -4558,19 +4705,22 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     if (key === null) {
       subtitleLoadTokenRef.current += 1
       if (persistPreference) {
-        localStorage.setItem(`mycinema_sub_pref_${seriesKey}`, 'Off')
+        localStorage.setItem(getSubtitlePrefStorageKey(seriesKey), 'Off')
         localStorage.removeItem(getSeriesSubtitleAutoLoadStorageKey(seriesKey))
       }
       clearActiveSubtitleSelection(closeMenu)
       return
     }
 
-    const trackObj = availableSubtitles.find(s => s.id === key)
     if (persistPreference) {
-      const trackLabel = trackObj?.label || (key === 'external-0' ? 'External SRT' : key)
-      localStorage.setItem(`mycinema_sub_pref_${seriesKey}`, trackLabel)
+      localStorage.setItem(
+        getSubtitlePrefStorageKey(seriesKey),
+        serializeTrackPreference(availableSubtitles, key)
+      )
       if (key === 'external-0' && currentVideo.type === 'series') {
         localStorage.setItem(getSeriesSubtitleAutoLoadStorageKey(seriesKey), SERIES_SUBTITLE_AUTO_LOAD_VALUE)
+      } else {
+        localStorage.removeItem(getSeriesSubtitleAutoLoadStorageKey(seriesKey))
       }
     }
 
@@ -4662,10 +4812,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
 
     const refreshExternalSubtitle = async () => {
       const seriesKey = getPreferenceSeriesKey(videoToRefresh)
+      const savedSubPref = localStorage.getItem(getSubtitlePrefStorageKey(seriesKey))
       if (
         videoToRefresh.type !== 'series' ||
         localStorage.getItem(getSeriesSubtitleAutoLoadStorageKey(seriesKey)) !== SERIES_SUBTITLE_AUTO_LOAD_VALUE ||
-        localStorage.getItem(`mycinema_sub_pref_${seriesKey}`) === 'Off'
+        isStoredTrackPreferenceOff(savedSubPref)
       ) {
         return
       }
@@ -5022,6 +5173,23 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     const isOutroAdvance = segment.type === 'outro' && hasNextEpisode
     if (isOutroAdvance) {
       if (isTorrentStream || (currentVideo.id < 0 && !currentVideo.file_path?.includes(':') && !currentVideo.file_path?.startsWith('/'))) {
+        if (isOnlineProgressEnabled()) {
+          const ident = getStreamResumeIdentity(currentVideo)
+          const completedAt = Number(durationRef.current) || Number(duration) || segment.endSec
+          if (ident && completedAt > 0) {
+            safeUpdateStreamProgress({
+              ...ident,
+              ...buildStreamResumeSnapshot(currentVideo),
+              position: completedAt,
+              duration: completedAt,
+              completed: true,
+              source_magnet: (currentVideo as any).sourceMagnet || null,
+              file_index: parsePackFileIndex(currentVideo.file_path),
+              isClosing: true,
+            })
+            skipStreamSaveForRef.current = currentVideo.file_path
+          }
+        }
         playNextEpisode()
         return
       }
@@ -5286,6 +5454,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       const nextPip = !isPiPActive
       if (nextPip) {
         setIsMinimized(false)
+        setShowWatchTogetherState(false)
         setShowEpisodesPanel(false)
         setShowMagnetsPanel(false)
         setShowInfoPanel(false)
@@ -5866,7 +6035,14 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     const onMpvSurfaceReady = () => {
       checkMpvSurface()
     }
-    const onError = () => console.error('[MPV] Video Error:', adapter.error)
+    const onError = () => {
+      const msg = adapter.error?.message || 'MPV playback encountered an error.'
+      console.error('[MPV] Video Error:', adapter.error)
+      setIsTorrentLoading(false)
+      setTorrentBuffering(false)
+      setIsBuffering(false)
+      setPlaybackError(msg)
+    }
 
     adapter.addEventListener('timeupdate', onTimeUpdate)
     adapter.addEventListener('seeked', onSeeked)
@@ -6145,6 +6321,19 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
             console.error('Video Error:', e)
             const error = (e.target as HTMLVideoElement).error
             console.error('Video Error Details:', error?.message, error?.code)
+            setIsTorrentLoading(false)
+            setTorrentBuffering(false)
+            setIsBuffering(false)
+            const codeMessage = error?.code === 1
+              ? 'Playback aborted.'
+              : error?.code === 2
+              ? 'Network or stream connection error.'
+              : error?.code === 3
+              ? 'Media decoding failed (try switching to MPV player).'
+              : error?.code === 4
+              ? 'Media format or source could not be loaded.'
+              : 'Video playback failed.'
+            setPlaybackError(error?.message ? `${codeMessage} (${error.message})` : codeMessage)
           }}
         >
         </video>
@@ -6524,6 +6713,53 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
 
       {/* Torrent Loading Overlay (rendered inside video container when in compact/PiP mode) */}
       {!isCompactOverlay && torrentLoadingOverlayNode}
+
+      {/* Playback Error Overlay */}
+      {playbackError && !hasEnded && (
+        <div className="absolute inset-0 z-[65] flex items-center justify-center bg-black/75 backdrop-blur-md p-6">
+          <div className="max-w-md w-full rounded-2xl border border-red-500/30 bg-zinc-950/95 p-6 text-center shadow-2xl space-y-4">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-red-500/15 text-red-400">
+              <AlertTriangle size={24} />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold text-white">Playback Error</h3>
+              <p className="text-xs leading-relaxed text-white/65 break-words">{playbackError}</p>
+            </div>
+            <div className="flex items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setPlaybackError(null)
+                  if (isMpvMode) {
+                    void window.api.mpvLoadFile(currentVideo.file_path, { paused: false }).then((res) => {
+                      if (!res?.ok) {
+                        setPlaybackError(res?.error || 'Failed to load media in MPV player.')
+                      }
+                    })
+                  } else if (videoRef.current) {
+                    videoRef.current.load()
+                    videoRef.current.play().catch(() => {})
+                  }
+                }}
+                className="rounded-xl bg-white px-4 py-2 text-xs font-bold text-black transition hover:bg-white/90 active:scale-95"
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onClose()
+                }}
+                className="rounded-xl border border-white/15 bg-white/10 px-4 py-2 text-xs font-bold text-white transition hover:bg-white/20 active:scale-95"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Online resume receipt */}
       {resumeNotice && (
@@ -7353,7 +7589,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
               )}
             </div>
 
-          {currentVideo.type === 'series' && (hasNextEpisode || packBinge) && (
+          {currentVideo.type === 'series' && (hasNextEpisode || packBinge) && canControlPlayback && (
             <button
               onClick={(e) => {
                 e.stopPropagation()
@@ -7410,6 +7646,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
         playbackRate={playbackRate}
         isPiPActive={isPiPActive}
         isPiPSupported={isPiPSupported}
+        isMpvMode={isMpvMode}
         isAnyFullscreen={isAnyFullscreen}
         highSpeedPerformanceRate={HIGH_SPEED_PERFORMANCE_RATE}
         sleepTimerEnd={sleepTimerEnd}

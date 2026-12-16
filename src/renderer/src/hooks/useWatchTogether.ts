@@ -344,7 +344,7 @@ peer.on('connection', (conn: any) => {
       connectionTimeoutRef.current = null;
       setError(err.message);
       setIsConnecting(false);
-      cleanup();
+      cleanup(false);
     });
   }, [cleanup, addLog, bindIncomingVoiceCalls, connectVoiceToPeer, handleIncomingMessage, removeRemoteStream]);
 

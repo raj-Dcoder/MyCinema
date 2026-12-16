@@ -17,6 +17,10 @@ export function getCachedTmdbIp(): string | null {
   return cachedTmdbIp
 }
 
+export function clearCachedTmdbIp(): void {
+  cachedTmdbIp = null
+}
+
 // Pre-warm TMDB DNS-over-HTTPS resolution in the background on startup
 void resolveDnsDoH('api.themoviedb.org').catch(() => {})
 
@@ -63,8 +67,9 @@ async function resolveDnsDoH(hostname: string): Promise<string | null> {
 const tmdbDispatcher = new Agent({
   connect: {
     lookup: (hostname: string, options: any, callback: (err: Error | null, addresses: any[]) => void) => {
-      // If it's TMDB and we have a cached IP from DoH, use it!
-      if ((hostname.includes('themoviedb.org') || hostname.includes('tmdb.org')) && cachedTmdbIp) {
+      // Only route api.themoviedb.org through the DoH-resolved API IP; image.tmdb.org
+      // lives on a separate CDN and must use its own DNS resolution.
+      if (hostname === 'api.themoviedb.org' && cachedTmdbIp) {
         return callback(null, [{ address: cachedTmdbIp, family: 4 }])
       }
       // Otherwise use standard system DNS
@@ -427,6 +432,7 @@ async function fetchTmdbJson(url: string, apiKey: string, label: string, retries
         return await response.json()
       } catch (err: any) {
         const isTransient = err?.message?.includes('timeout') || err?.code === 'ECONNRESET' || err?.code === 'ETIMEDOUT' || err?.message?.includes('fetch failed')
+        if (isTransient) clearCachedTmdbIp()
         if (attempt < retries && isTransient) {
           console.warn(`[TMDB] Transient error for ${label} (${err.message}), retrying in ${(attempt + 1) * 800}ms...`)
           await new Promise(r => setTimeout(r, (attempt + 1) * 800))
@@ -520,6 +526,7 @@ async function isYoutubeVideoPlayable(videoKey: string): Promise<boolean> {
   try {
     const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoKey)}&hl=en`
     const response = await fetch(watchUrl, {
+      signal: AbortSignal.timeout(10000),
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
         'Accept-Language': 'en-US,en;q=0.9'
@@ -2048,6 +2055,33 @@ export async function fetchUpcoming(type: 'movie' | 'series', forceRefresh = fal
   })
 }
 
+const NEGATIVE_SIDECAR_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+export function hasCachedTmdbSidecar(
+  title: string,
+  type: 'movie' | 'series',
+  year?: number,
+  existingTmdbId?: number
+): boolean {
+  try {
+    const cacheDir = getCacheDir()
+    const identityKey = existingTmdbId
+      ? `${type}::tmdb:${existingTmdbId}`
+      : `${type}::${title.toLowerCase().trim()}::${year || ''}`
+    const key = crypto.createHash('sha1').update(identityKey).digest('hex')
+    const sidecarPath = path.join(cacheDir, `${key}.json`)
+    if (!fs.existsSync(sidecarPath)) return false
+    const sidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'))
+    if (sidecar.tagline === undefined && sidecar.genres === undefined) return false
+    if (sidecar.tmdb_id === null && sidecar.cachedAt && Date.now() - Number(sidecar.cachedAt) > NEGATIVE_SIDECAR_TTL_MS) {
+      return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function fetchTmdbMetadata(
   videoId: number,
   title: string,
@@ -2078,10 +2112,11 @@ export async function fetchTmdbMetadata(
     try {
       const sidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'))
       
-      // Migration: if the sidecar exists but doesn't have tagline/genres, 
+      // Migration: if the sidecar exists but doesn't have tagline/genres,
       // we ignore the cache hit to force a fresh fetch with full details.
-      if (sidecar.tagline === undefined && sidecar.genres === undefined) {
-        console.log(`[TMDB] Old cache entry missing tagline/genres — forcing re-fetch for "${title}"`)
+      const isExpiredNegative = sidecar.tmdb_id === null && sidecar.cachedAt && (Date.now() - Number(sidecar.cachedAt) > NEGATIVE_SIDECAR_TTL_MS)
+      if (isExpiredNegative || (sidecar.tagline === undefined && sidecar.genres === undefined)) {
+        console.log(`[TMDB] ${isExpiredNegative ? 'Expired negative cache entry' : 'Old cache entry missing tagline/genres'} — forcing re-fetch for "${title}"`)
         // Fall through to fetch section
       } else {
         const cachedTmdbId = typeof sidecar.tmdb_id === 'number' ? sidecar.tmdb_id : null
@@ -2144,26 +2179,29 @@ export async function fetchTmdbMetadata(
       
       const controller = new AbortController()
       const timeoutId = setTimeout(() => controller.abort(), 30000)
-      
-      const response = await fetch(url, { 
-        signal: controller.signal,
-        dispatcher: tmdbDispatcher,
-        headers: {
-          'User-Agent': 'MyCinema/1.3.0 (Electron/29; Windows)',
-          'Accept': 'application/json'
+      let data: any
+      try {
+        const response = await fetch(url, { 
+          signal: controller.signal,
+          dispatcher: tmdbDispatcher,
+          headers: {
+            'User-Agent': 'MyCinema/1.3.0 (Electron/29; Windows)',
+            'Accept': 'application/json'
+          }
+        })
+
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status} for ${url}`)
         }
-      })
-      clearTimeout(timeoutId)
 
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status} for ${url}`)
+        data = await response.json() as any
+      } finally {
+        clearTimeout(timeoutId)
       }
-
-      const data = await response.json() as any
 
       if (!data.results || data.results.length === 0) {
         console.log(`[TMDB] No results for "${title}" ${year ? `(${year})` : ''}`)
-        fs.writeFileSync(sidecarPath, JSON.stringify({ overview: null, tmdb_id: null, tagline: null, genres: null, vote_average: null, release_year: null }))
+        fs.writeFileSync(sidecarPath, JSON.stringify({ overview: null, tmdb_id: null, tagline: null, genres: null, vote_average: null, release_year: null, cachedAt: Date.now() }))
         return empty
       }
 
@@ -2176,6 +2214,7 @@ export async function fetchTmdbMetadata(
     const detailsUrl = `${TMDB_BASE}/${endpoint}/${tmdb_id}?api_key=${apiKey}&language=en-US`
     
     const detailsResponse = await fetch(detailsUrl, {
+      signal: AbortSignal.timeout(15000),
       dispatcher: tmdbDispatcher,
       headers: {
         'User-Agent': 'MyCinema/1.3.0',
@@ -2199,19 +2238,20 @@ export async function fetchTmdbMetadata(
     const releaseStr = hit.release_date || hit.first_air_date
     const release_year = releaseStr ? parseInt(releaseStr.substring(0, 4)) : null
 
-    // Save sidecar
-    fs.writeFileSync(sidecarPath, JSON.stringify({ overview, tmdb_id, tagline, genres, vote_average, release_year }))
-
     let cachedPoster: string | null = null
     let cachedBackdrop: string | null = null
 
-    // 3. Download poster
+    // 3. Download poster BEFORE writing sidecar so a transient image failure doesn't poison cache
     if (remotePosterPath) {
       const posterUrl = `${TMDB_IMG}${remotePosterPath}`
       console.log(`[TMDB] Downloading poster for "${title}" from ${remotePosterPath}…`)
       
       try {
-        const imgResponse = await fetch(posterUrl, { dispatcher: tmdbDispatcher, headers: { 'User-Agent': 'MyCinema/1.3.0' } })
+        const imgResponse = await fetch(posterUrl, {
+          signal: AbortSignal.timeout(15000),
+          dispatcher: tmdbDispatcher,
+          headers: { 'User-Agent': 'MyCinema/1.3.0' }
+        })
         if (imgResponse.ok) {
           const arrayBuffer = await imgResponse.arrayBuffer()
           fs.writeFileSync(cachePath, Buffer.from(arrayBuffer))
@@ -2227,7 +2267,11 @@ export async function fetchTmdbMetadata(
       console.log(`[TMDB] Downloading backdrop for "${title}" from ${remoteBackdropPath}…`)
       
       try {
-        const bgResponse = await fetch(backdropUrl, { dispatcher: tmdbDispatcher, headers: { 'User-Agent': 'MyCinema/1.3.0' } })
+        const bgResponse = await fetch(backdropUrl, {
+          signal: AbortSignal.timeout(15000),
+          dispatcher: tmdbDispatcher,
+          headers: { 'User-Agent': 'MyCinema/1.3.0' }
+        })
         if (bgResponse.ok) {
           const arrayBuffer = await bgResponse.arrayBuffer()
           fs.writeFileSync(backdropCachePath, Buffer.from(arrayBuffer))
@@ -2237,9 +2281,17 @@ export async function fetchTmdbMetadata(
       } catch (e: any) { console.error(`[TMDB] Failed to download backdrop: ${e.message}`) }
     }
 
+    // Only write sidecar if there was no remote poster expected OR poster cached successfully
+    if (!remotePosterPath || cachedPoster) {
+      fs.writeFileSync(sidecarPath, JSON.stringify({ overview, tmdb_id, tagline, genres, vote_average, release_year, cachedAt: Date.now() }))
+    }
+
     return { poster_path: cachedPoster, backdrop_path: cachedBackdrop, overview, tagline, genres, tmdb_id, vote_average, release_year }
 
   } catch (err: any) {
+    if (err?.message?.includes('timeout') || err?.code === 'ECONNRESET' || err?.code === 'ETIMEDOUT' || err?.message?.includes('fetch failed')) {
+      clearCachedTmdbIp()
+    }
     console.error(`[TMDB] Error for "${title}" ${year ? `(${year})` : ''}:`, err.message)
     return empty
   }
@@ -2407,6 +2459,7 @@ export async function fetchTmdbTrailer(params: {
 
       const searchUrl = `${TMDB_BASE}/search/${endpoint}?${queryParams.toString()}`
       const searchResponse = await fetch(searchUrl, {
+        signal: AbortSignal.timeout(12000),
         dispatcher: tmdbDispatcher,
         headers: {
           'User-Agent': 'MyCinema/1.16.0',
@@ -2432,6 +2485,7 @@ export async function fetchTmdbTrailer(params: {
         })
         const detailsUrl = `${TMDB_BASE}/tv/${tmdbId}?${detailsParams.toString()}`
         const response = await fetch(detailsUrl, {
+          signal: AbortSignal.timeout(12000),
           dispatcher: tmdbDispatcher,
           headers: {
             'User-Agent': 'MyCinema/1.16.0',
@@ -2472,6 +2526,7 @@ export async function fetchTmdbTrailer(params: {
       const seasonPath = params.type === 'series' && seasonNumber ? `/season/${seasonNumber}` : ''
       const videosUrl = `${TMDB_BASE}/${endpoint}/${tmdbId}${seasonPath}/videos?${videoParams.toString()}`
       const response = await fetch(videosUrl, {
+        signal: AbortSignal.timeout(12000),
         dispatcher: tmdbDispatcher,
         headers: {
           'User-Agent': 'MyCinema/1.16.0',
@@ -2525,6 +2580,7 @@ export async function fetchTmdbTrailer(params: {
 
       try {
         const response = await fetch(searchUrl, {
+          signal: AbortSignal.timeout(12000),
           headers: {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
             'Accept-Language': 'en-US,en;q=0.9'
@@ -2811,7 +2867,10 @@ export async function fetchTmdbReleaseInfo(id: number, type: 'movie' | 'series')
 
   try {
     const endpoint = type === 'series' ? 'tv' : 'movie'
-    const url = `${TMDB_BASE}/${endpoint}/${id}?api_key=${apiKey}&append_to_response=watch/providers,release_dates`
+    const appendExtras = type === 'series'
+      ? 'watch/providers,content_ratings,credits,aggregate_credits,videos,images'
+      : 'watch/providers,release_dates,credits,videos,images'
+    const url = `${TMDB_BASE}/${endpoint}/${id}?api_key=${apiKey}&append_to_response=${appendExtras}&include_image_language=en,null`
     
     if (!cachedTmdbIp) {
       await resolveDnsDoH('api.themoviedb.org')
@@ -2828,6 +2887,142 @@ export async function fetchTmdbReleaseInfo(id: number, type: 'movie' | 'series')
 
     if (!response.ok) return null
     const data = await response.json() as any
+    const rawAggCast = type === 'series' && Array.isArray(data.aggregate_credits?.cast) && data.aggregate_credits.cast.length > 0
+      ? data.aggregate_credits.cast
+      : null
+    const castSource = rawAggCast || (Array.isArray(data.credits?.cast) ? data.credits.cast : [])
+    const cast = castSource
+      .filter((person: any) => person?.id && person?.name)
+      .slice(0, 30)
+      .map((person: any) => ({
+        id: person.id,
+        name: person.name,
+        character: rawAggCast
+          ? (person.roles?.[0]?.character || null)
+          : (person.character || null),
+        episodeCount: rawAggCast && typeof person.total_episode_count === 'number'
+          ? person.total_episode_count
+          : null,
+        profilePath: person.profile_path ? `https://image.tmdb.org/t/p/w185${person.profile_path}` : null
+      }))
+
+    const crewJobPriority: Record<string, number> = {
+      'Director': 1,
+      'Creator': 2,
+      'Screenplay': 3,
+      'Writer': 4,
+      'Story': 5,
+      'Original Music Composer': 6,
+      'Music': 7,
+      'Director of Photography': 8,
+      'Cinematography': 9,
+      'Producer': 10,
+      'Executive Producer': 11,
+      'Editor': 12
+    }
+    const rawAggCrew = type === 'series' && Array.isArray(data.aggregate_credits?.crew) && data.aggregate_credits.crew.length > 0
+      ? data.aggregate_credits.crew.map((person: any) => ({
+          id: person.id,
+          name: person.name,
+          job: person.jobs?.[0]?.job || null,
+          department: person.department || null,
+          episodeCount: typeof person.total_episode_count === 'number' ? person.total_episode_count : null,
+          profile_path: person.profile_path
+        }))
+      : null
+    const rawCrew: any[] = [
+      ...(type === 'series' && Array.isArray(data.created_by)
+        ? data.created_by.map((c: any) => ({ ...c, job: 'Creator', department: 'Directing', episodeCount: null }))
+        : []),
+      ...(rawAggCrew || (Array.isArray(data.credits?.crew) ? data.credits.crew : []))
+    ].filter((person: any) => person?.id && person?.name && person?.job)
+
+    rawCrew.sort((a, b) => (crewJobPriority[a.job] ?? 99) - (crewJobPriority[b.job] ?? 99))
+
+    const crewMap = new Map<number, { id: number; name: string; jobs: string[]; department: string | null; episodeCount: number | null; profilePath: string | null }>()
+    for (const person of rawCrew) {
+      const existing = crewMap.get(person.id)
+      const job = String(person.job).trim()
+      if (existing) {
+        if (job && !existing.jobs.includes(job) && existing.jobs.length < 2) {
+          existing.jobs.push(job)
+        }
+        continue
+      }
+      if (crewMap.size >= 30) continue
+      crewMap.set(person.id, {
+        id: person.id,
+        name: person.name,
+        jobs: job ? [job] : [],
+        department: person.department || null,
+        episodeCount: typeof person.episodeCount === 'number' ? person.episodeCount : null,
+        profilePath: person.profile_path ? `https://image.tmdb.org/t/p/w185${person.profile_path}` : null
+      })
+    }
+    const crew = Array.from(crewMap.values()).map(person => ({
+      id: person.id,
+      name: person.name,
+      job: person.jobs.length > 0 ? person.jobs.join(', ') : null,
+      department: person.department,
+      episodeCount: person.episodeCount,
+      profilePath: person.profilePath
+    }))
+
+    const productionCompanies = (Array.isArray(data.production_companies) ? data.production_companies : [])
+      .filter((c: any) => c?.id && c?.name)
+      .slice(0, 4)
+      .map((c: any) => ({
+        id: c.id,
+        name: c.name,
+        logoPath: c.logo_path ? `https://image.tmdb.org/t/p/w185${c.logo_path}` : null
+      }))
+
+    const allowedVideoTypes = new Set(['Featurette', 'Behind the Scenes', 'Clip', 'Teaser'])
+    const videos = (Array.isArray(data.videos?.results) ? data.videos.results : [])
+      .filter((v: any) => v?.site === 'YouTube' && v?.key && v?.name && allowedVideoTypes.has(v.type))
+      .slice(0, 6)
+      .map((v: any) => ({
+        id: String(v.id || v.key),
+        key: String(v.key),
+        name: String(v.name),
+        type: String(v.type),
+        site: String(v.site)
+      }))
+
+    // Prefer a locally relevant certification (IN -> US -> any other region)
+    // for both movies (release_dates) and series (content_ratings).
+    let certification: string | null = null
+    let certificationRegion: string | null = null
+    const preferredRegions = ['IN', 'US']
+    if (type === 'movie') {
+      const releaseResults = Array.isArray(data.release_dates?.results) ? data.release_dates.results : []
+      const orderedRegions = [
+        ...preferredRegions.map(code => releaseResults.find((item: any) => item.iso_3166_1 === code)).filter(Boolean),
+        ...releaseResults.filter((item: any) => !preferredRegions.includes(item.iso_3166_1))
+      ]
+      for (const release of orderedRegions) {
+        const entries = Array.isArray(release.release_dates) ? release.release_dates : []
+        const ratedRelease = entries.find((item: any) => typeof item.certification === 'string' && item.certification.trim())
+        if (ratedRelease) {
+          certification = ratedRelease.certification.trim()
+          certificationRegion = release.iso_3166_1 || null
+          break
+        }
+      }
+    } else if (type === 'series') {
+      const ratingResults = Array.isArray(data.content_ratings?.results) ? data.content_ratings.results : []
+      const orderedRegions = [
+        ...preferredRegions.map(code => ratingResults.find((item: any) => item.iso_3166_1 === code)).filter(Boolean),
+        ...ratingResults.filter((item: any) => !preferredRegions.includes(item.iso_3166_1))
+      ]
+      for (const entry of orderedRegions) {
+        if (typeof entry.rating === 'string' && entry.rating.trim()) {
+          certification = entry.rating.trim()
+          certificationRegion = entry.iso_3166_1 || null
+          break
+        }
+      }
+    }
 
     let releaseDate = null
     let releaseType: 'theatrical' | 'digital' | 'tv' | null = null
@@ -2837,43 +3032,58 @@ export async function fetchTmdbReleaseInfo(id: number, type: 'movie' | 'series')
     if (type === 'movie') {
       releaseDate = data.release_date || null
       const rdResults = data.release_dates?.results || []
+      const nowMs = Date.now()
+      const isFestivalOrPreviewNote = (note?: string | null) =>
+        Boolean(note && /\b(festival|premiere|screening)\b/i.test(note))
 
-      // 1. Check IN, US, or first region
+      // 1. Check IN, US, or first region for theatrical & actual digital release dates
       const regionRelease = rdResults.find((r: any) => r.iso_3166_1 === 'IN') || rdResults.find((r: any) => r.iso_3166_1 === 'US') || rdResults[0]
-      if (regionRelease && regionRelease.release_dates) {
-        const digital = regionRelease.release_dates.find((d: any) => d.type === 4 || d.type === 5)
-        const theatrical = regionRelease.release_dates.find((d: any) => d.type === 3)
-        if (digital) {
-          releaseType = 'digital'
-          digitalReleaseDate = digital.release_date || null
-          digitalNote = digital.note || null
-        } else if (theatrical) {
+      let hasTheatrical = false
+      if (regionRelease && Array.isArray(regionRelease.release_dates)) {
+        const digital = regionRelease.release_dates.find((d: any) => d.type === 4 && !isFestivalOrPreviewNote(d.note))
+        const theatrical = regionRelease.release_dates.find((d: any) => d.type === 3 || d.type === 2)
+        if (theatrical) {
+          hasTheatrical = true
           releaseType = 'theatrical'
+        }
+        if (digital?.release_date) {
+          digitalReleaseDate = digital.release_date
+          digitalNote = digital.note || null
+          const dTime = new Date(digital.release_date).getTime()
+          if (Number.isFinite(dTime) && dTime <= nowMs) {
+            releaseType = 'digital'
+          }
         }
       }
 
-      // 2. Scan all regions for Type 4 (digital) or Type 5 (physical/retail)
+      // 2. Scan primary/all regions for Type 4 (Digital) only — never treat Type 5 (Physical/Blu-ray)
+      // or future planned digital dates as already-released digital drops.
       for (const r of rdResults) {
         if (!Array.isArray(r.release_dates)) continue
         for (const d of r.release_dates) {
-          if (d.type === 4 || d.type === 5) {
-            if (d.release_date) {
-              const dTime = new Date(d.release_date).getTime()
-              if (!digitalReleaseDate) {
-                digitalReleaseDate = d.release_date
-                if (d.note) digitalNote = d.note
-                releaseType = 'digital'
-              } else if (!isNaN(dTime) && dTime <= Date.now()) {
-                const prevTime = new Date(digitalReleaseDate).getTime()
-                if (isNaN(prevTime) || dTime < prevTime || prevTime > Date.now()) {
-                  digitalReleaseDate = d.release_date
-                  if (d.note) digitalNote = d.note
-                  releaseType = 'digital'
-                }
-              }
+          if (d.type !== 4 || isFestivalOrPreviewNote(d.note) || !d.release_date) continue
+          const dTime = new Date(d.release_date).getTime()
+          if (!Number.isFinite(dTime)) continue
+
+          if (!digitalReleaseDate) {
+            digitalReleaseDate = d.release_date
+            if (d.note) digitalNote = d.note
+            if (dTime <= nowMs) {
+              releaseType = 'digital'
+            }
+          } else if (dTime <= nowMs) {
+            const prevTime = new Date(digitalReleaseDate).getTime()
+            if (isNaN(prevTime) || dTime < prevTime || prevTime > nowMs) {
+              digitalReleaseDate = d.release_date
+              if (d.note) digitalNote = d.note
+              releaseType = 'digital'
             }
           }
         }
+      }
+
+      if (!releaseType && hasTheatrical) {
+        releaseType = 'theatrical'
       }
     } else {
       releaseDate = data.first_air_date || null
@@ -2883,7 +3093,7 @@ export async function fetchTmdbReleaseInfo(id: number, type: 'movie' | 'series')
     const watchProviders = data['watch/providers']?.results || {}
 
     // Helper to extract streaming (flatrate, ads, free) and VOD (buy, rent)
-    const extractProviders = (regObj: any) => {
+    const extractProviders = (regObj: any, sourceRegion?: string) => {
       if (!regObj) return []
       const list: any[] = []
       const streamingGroups = [
@@ -2892,26 +3102,26 @@ export async function fetchTmdbReleaseInfo(id: number, type: 'movie' | 'series')
         ...(Array.isArray(regObj.free) ? regObj.free : [])
       ]
       for (const p of streamingGroups) {
-        if (p?.provider_name) list.push({ ...p, isStreaming: true })
+        if (p?.provider_name) list.push({ ...p, isStreaming: true, sourceRegion })
       }
       const vodGroups = [
         ...(Array.isArray(regObj.buy) ? regObj.buy : []),
         ...(Array.isArray(regObj.rent) ? regObj.rent : [])
       ]
       for (const p of vodGroups) {
-        if (p?.provider_name) list.push({ ...p, isVod: true })
+        if (p?.provider_name) list.push({ ...p, isVod: true, sourceRegion })
       }
       return list
     }
 
     let regionalProviders = watchProviders['IN']
     let region = 'IN'
-    let candidateList = extractProviders(regionalProviders)
+    let candidateList = extractProviders(regionalProviders, 'IN')
 
     // If IN doesn't have streaming options, check US
     if (!candidateList.some(p => p.isStreaming)) {
       if (watchProviders['US']) {
-        const usList = extractProviders(watchProviders['US'])
+        const usList = extractProviders(watchProviders['US'], 'US')
         if (usList.some(p => p.isStreaming)) {
           regionalProviders = watchProviders['US']
           region = 'US'
@@ -2921,8 +3131,8 @@ export async function fetchTmdbReleaseInfo(id: number, type: 'movie' | 'series')
     }
 
     // Global major OTT platform sweep:
-    // If a movie has dropped on Netflix, Prime Video, Disney, Apple TV etc. anywhere in the world,
-    // catch it even if IN / US regional entries are delayed or unpopulated in TMDB.
+    // Only sweep confirmed subscription/ad/free streaming (`isStreaming`) across regions —
+    // never treat foreign Buy/Rent pre-orders as an OTT drop.
     const GLOBAL_MAJOR_PROVIDERS = [
       'netflix', 'prime video', 'amazon video', 'disney', 'hotstar',
       'apple tv', 'max', 'hbo', 'paramount', 'hulu', 'peacock',
@@ -2932,17 +3142,27 @@ export async function fetchTmdbReleaseInfo(id: number, type: 'movie' | 'series')
     const globalMatched: any[] = []
     for (const [cCode, cData] of Object.entries<any>(watchProviders)) {
       if (cCode === region) continue
-      const cList = extractProviders(cData)
+      const cList = extractProviders(cData, cCode)
       for (const p of cList) {
+        if (!p.isStreaming) continue
         const clean = cleanProviderName(p.provider_name).toLowerCase()
         if (GLOBAL_MAJOR_PROVIDERS.some(g => clean.includes(g))) {
-          globalMatched.push({ ...p, sourceRegion: cCode })
+          globalMatched.push(p)
         }
       }
     }
 
     const justWatchLink = typeof regionalProviders?.link === 'string' ? regionalProviders.link : null
-    const providers: Array<{ provider_id?: number; provider_name: string; logo_path: string; link?: string | null; direct_url?: string | null }> = []
+    const providers: Array<{
+      provider_id?: number
+      provider_name: string
+      logo_path: string
+      link?: string | null
+      direct_url?: string | null
+      isStreaming?: boolean
+      isVod?: boolean
+      sourceRegion?: string
+    }> = []
 
     const combinedRaw = [...candidateList, ...globalMatched]
     for (const p of combinedRaw) {
@@ -2951,33 +3171,256 @@ export async function fetchTmdbReleaseInfo(id: number, type: 'movie' | 'series')
       const norm = cleaned.toLowerCase()
 
       const existing = providers.find(ep => ep.provider_name.toLowerCase() === norm)
-      if (existing) continue
+      if (existing) {
+        if (p.isStreaming) existing.isStreaming = true
+        continue
+      }
 
       providers.push({
         provider_id: p.provider_id,
         provider_name: cleaned,
         logo_path: p.logo_path ? `${TMDB_IMG}${p.logo_path}` : '',
         link: justWatchLink,
-        direct_url: null
+        direct_url: null,
+        isStreaming: Boolean(p.isStreaming),
+        isVod: Boolean(p.isVod),
+        sourceRegion: p.sourceRegion
       })
+    }
+
+    const originalTitleRaw = type === 'series' ? data.original_name : data.original_title
+    const originalTitle = typeof originalTitleRaw === 'string' && originalTitleRaw.trim() ? originalTitleRaw.trim() : null
+    const spokenLanguages = (Array.isArray(data.spoken_languages) ? data.spoken_languages : [])
+      .map((l: any) => String(l?.english_name || l?.name || '').trim())
+      .filter(Boolean)
+      .slice(0, 4)
+
+    const networks = type === 'series' && Array.isArray(data.networks)
+      ? data.networks
+          .filter((n: any) => n?.id && n?.name)
+          .slice(0, 3)
+          .map((n: any) => ({
+            id: n.id,
+            name: String(n.name),
+            logoPath: n.logo_path ? `https://image.tmdb.org/t/p/w185${n.logo_path}` : null
+          }))
+      : []
+
+    const nextEpisodeToAir = type === 'series' && data.next_episode_to_air?.air_date
+      ? {
+          seasonNumber: Number(data.next_episode_to_air.season_number) || 1,
+          episodeNumber: Number(data.next_episode_to_air.episode_number) || 1,
+          name: typeof data.next_episode_to_air.name === 'string' && data.next_episode_to_air.name.trim()
+            ? data.next_episode_to_air.name.trim()
+            : null,
+          airDate: String(data.next_episode_to_air.air_date)
+        }
+      : null
+
+    const images = {
+      backdrops: (Array.isArray(data.images?.backdrops) ? data.images.backdrops : [])
+        .filter((img: any) => img?.file_path)
+        .slice(0, 18)
+        .map((img: any) => ({
+          filePath: String(img.file_path),
+          thumbUrl: `https://image.tmdb.org/t/p/w780${img.file_path}`,
+          fullUrl: `https://image.tmdb.org/t/p/original${img.file_path}`,
+          width: typeof img.width === 'number' ? img.width : undefined,
+          height: typeof img.height === 'number' ? img.height : undefined
+        })),
+      posters: (Array.isArray(data.images?.posters) ? data.images.posters : [])
+        .filter((img: any) => img?.file_path)
+        .slice(0, 18)
+        .map((img: any) => ({
+          filePath: String(img.file_path),
+          thumbUrl: `https://image.tmdb.org/t/p/w342${img.file_path}`,
+          fullUrl: `https://image.tmdb.org/t/p/original${img.file_path}`,
+          width: typeof img.width === 'number' ? img.width : undefined,
+          height: typeof img.height === 'number' ? img.height : undefined
+        }))
     }
 
     const result = {
       title: data.title || data.name || null,
+      originalTitle,
+      spokenLanguages,
       imdbId: data.imdb_id || (data.external_ids?.imdb_id) || null,
       releaseDate,
+      cast,
+      crew,
+      certification,
+      certificationRegion,
       type: releaseType,
       digitalReleaseDate,
       digitalNote,
       providers,
       justWatchLink,
-      region
+      region,
+      budget: typeof data.budget === 'number' && data.budget > 0 ? data.budget : null,
+      revenue: typeof data.revenue === 'number' && data.revenue > 0 ? data.revenue : null,
+      status: typeof data.status === 'string' && data.status.trim() ? data.status.trim() : null,
+      originalLanguage: typeof data.original_language === 'string' && data.original_language.trim() ? data.original_language.trim().toUpperCase() : null,
+      networks,
+      nextEpisodeToAir,
+      images,
+      productionCompanies,
+      videos
     }
 
     tmdbReleaseInfoCache.set(cacheKey, { data: result, timestamp: Date.now() })
     return result
   } catch (err) {
     console.warn(`[TMDB] fetchTmdbReleaseInfo failed for ${id}:`, err)
+    return null
+  }
+}
+
+const tmdbKeywordDiscoverCache = new Map<string, { data: any[]; timestamp: number }>()
+const TMDB_KEYWORD_DISCOVER_TTL = 1000 * 60 * 60 * 6 // 6 hours
+
+export async function fetchTmdbDiscoverByKeyword(keyword: string): Promise<any[]> {
+  const cleanKw = String(keyword || '').trim().toLowerCase()
+  if (!cleanKw) return []
+
+  const cached = tmdbKeywordDiscoverCache.get(cleanKw)
+  if (cached && Date.now() - cached.timestamp < TMDB_KEYWORD_DISCOVER_TTL) {
+    return cached.data
+  }
+
+  const apiKey = getTmdbApiKey()
+  if (!apiKey) return []
+
+  try {
+    if (!cachedTmdbIp) {
+      await resolveDnsDoH('api.themoviedb.org')
+    }
+    const searchUrl = `${TMDB_BASE}/search/keyword?api_key=${apiKey}&query=${encodeURIComponent(cleanKw)}`
+    const kwRes = await fetchTmdbJson(searchUrl, apiKey, `search keyword ${cleanKw}`)
+    const kwList = Array.isArray(kwRes?.results) ? kwRes.results : []
+    const exactMatch = kwList.find((k: any) => String(k?.name || '').toLowerCase() === cleanKw) || kwList[0]
+    if (!exactMatch?.id) return []
+
+    const [movieRes, tvRes] = await Promise.all([
+      fetchTmdbJson(`${TMDB_BASE}/discover/movie?api_key=${apiKey}&with_keywords=${exactMatch.id}&sort_by=popularity.desc`, apiKey, `discover movie kw ${exactMatch.id}`),
+      fetchTmdbJson(`${TMDB_BASE}/discover/tv?api_key=${apiKey}&with_keywords=${exactMatch.id}&sort_by=popularity.desc`, apiKey, `discover tv kw ${exactMatch.id}`)
+    ])
+
+    const mapItem = (item: any, mediaType: 'movie' | 'series') => {
+      const rawDate = mediaType === 'series' ? item.first_air_date : item.release_date
+      const yearNum = rawDate ? parseInt(String(rawDate).slice(0, 4), 10) : NaN
+      return {
+        id: item.id,
+        title: item.title || item.name || 'Untitled',
+        mediaType,
+        releaseDate: rawDate || null,
+        releaseYear: Number.isFinite(yearNum) ? yearNum : undefined,
+        posterPath: item.poster_path ? `https://image.tmdb.org/t/p/w342${item.poster_path}` : null,
+        backdropPath: item.backdrop_path ? `https://image.tmdb.org/t/p/w780${item.backdrop_path}` : null,
+        voteAverage: typeof item.vote_average === 'number' && item.vote_average > 0 ? Number(item.vote_average.toFixed(1)) : undefined,
+        overview: item.overview || null,
+        _score: (Number(item.popularity) || 0) + (Number(item.vote_count) || 0) * 0.04
+      }
+    }
+
+    const combined = [
+      ...(Array.isArray(movieRes?.results) ? movieRes.results.map((m: any) => mapItem(m, 'movie')) : []),
+      ...(Array.isArray(tvRes?.results) ? tvRes.results.map((t: any) => mapItem(t, 'series')) : [])
+    ]
+      .filter(item => item.id && item.posterPath)
+      .sort((a, b) => b._score - a._score)
+      .slice(0, 24)
+      .map(({ _score, ...rest }) => rest)
+
+    tmdbKeywordDiscoverCache.set(cleanKw, { data: combined, timestamp: Date.now() })
+    return combined
+  } catch (err) {
+    console.warn(`[TMDB] fetchTmdbDiscoverByKeyword failed for "${cleanKw}":`, err)
+    return []
+  }
+}
+
+const tmdbPersonDetailsCache = new Map<number, { data: any; timestamp: number }>()
+const TMDB_PERSON_CACHE_TTL = 1000 * 60 * 60 * 6 // 6 hours
+
+export async function fetchTmdbPersonDetails(personId: number): Promise<any | null> {
+  if (!personId) return null
+  const cached = tmdbPersonDetailsCache.get(personId)
+  if (cached && Date.now() - cached.timestamp < TMDB_PERSON_CACHE_TTL) {
+    return cached.data
+  }
+
+  const apiKey = getTmdbApiKey()
+  if (!apiKey) return null
+
+  try {
+    if (!cachedTmdbIp) {
+      await resolveDnsDoH('api.themoviedb.org')
+    }
+    const url = `${TMDB_BASE}/person/${personId}?api_key=${apiKey}&append_to_response=combined_credits,external_ids`
+    const data = await fetchTmdbJson(url, apiKey, `person/${personId}`)
+    if (!data || !data.id) return null
+
+    const combinedRaw = [
+      ...(Array.isArray(data.combined_credits?.cast) ? data.combined_credits.cast.map((c: any) => ({ ...c, _role: c.character || null })) : []),
+      ...(Array.isArray(data.combined_credits?.crew) ? data.combined_credits.crew.map((c: any) => ({ ...c, _role: c.job || null })) : [])
+    ]
+
+    const creditMap = new Map<string, any>()
+    for (const item of combinedRaw) {
+      if (!item?.id || (item.media_type !== 'movie' && item.media_type !== 'tv')) continue
+      // Skip talk-show/news appearances that clutter actor filmographies
+      if (item.media_type === 'tv' && Array.isArray(item.genre_ids) && (item.genre_ids.includes(10767) || item.genre_ids.includes(10763))) {
+        continue
+      }
+      const key = `${item.media_type}:${item.id}`
+      const existing = creditMap.get(key)
+      const score = (Number(item.popularity) || 0) + (Number(item.vote_count) || 0) * 0.05
+      if (!existing || score > existing._score) {
+        const rawDate = item.media_type === 'tv' ? item.first_air_date : item.release_date
+        const yearNum = rawDate ? parseInt(String(rawDate).slice(0, 4), 10) : NaN
+        creditMap.set(key, {
+          id: item.id,
+          title: item.title || item.name || 'Untitled',
+          mediaType: item.media_type === 'tv' ? 'series' : 'movie',
+          role: item._role ? String(item._role).trim() : null,
+          releaseDate: rawDate || null,
+          releaseYear: Number.isFinite(yearNum) ? yearNum : undefined,
+          posterPath: item.poster_path ? `https://image.tmdb.org/t/p/w342${item.poster_path}` : null,
+          backdropPath: item.backdrop_path ? `https://image.tmdb.org/t/p/w780${item.backdrop_path}` : null,
+          voteAverage: typeof item.vote_average === 'number' && item.vote_average > 0 ? Number(item.vote_average.toFixed(1)) : undefined,
+          overview: item.overview || null,
+          _score: score
+        })
+      }
+    }
+
+    const knownFor = Array.from(creditMap.values())
+      .filter(item => item.posterPath)
+      .sort((a, b) => b._score - a._score)
+      .slice(0, 24)
+      .map(({ _score, ...rest }) => rest)
+
+    const result = {
+      id: data.id,
+      name: data.name || 'Unknown',
+      biography: typeof data.biography === 'string' && data.biography.trim() ? data.biography.trim() : null,
+      birthday: data.birthday || null,
+      deathday: data.deathday || null,
+      placeOfBirth: data.place_of_birth || null,
+      knownForDepartment: data.known_for_department || null,
+      profilePath: data.profile_path ? `https://image.tmdb.org/t/p/w342${data.profile_path}` : null,
+      externalIds: {
+        imdbId: data.external_ids?.imdb_id || null,
+        instagramId: data.external_ids?.instagram_id || null,
+        twitterId: data.external_ids?.twitter_id || null
+      },
+      knownFor
+    }
+
+    tmdbPersonDetailsCache.set(personId, { data: result, timestamp: Date.now() })
+    return result
+  } catch (err) {
+    console.warn(`[TMDB] fetchTmdbPersonDetails failed for ${personId}:`, err)
     return null
   }
 }

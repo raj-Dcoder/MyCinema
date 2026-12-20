@@ -2016,7 +2016,9 @@ public class MyCinemaMpvWin {
     if (video?.file_path) {
       void this.handleLoadFile(video.file_path, {
         paused: false,
-        startSeconds
+        startSeconds,
+        referrer: typeof video?.streamReferrer === 'string' ? video.streamReferrer : undefined,
+        userAgent: typeof video?.streamUserAgent === 'string' ? video.streamUserAgent : undefined
       })
     }
 
@@ -2234,7 +2236,10 @@ public class MyCinemaMpvWin {
     }
   }
 
-  private async handleLoadFile(rawPath: string, opts?: { startSeconds?: number; paused?: boolean }): Promise<{ ok: boolean; error?: string }> {
+  private async handleLoadFile(
+    rawPath: string,
+    opts?: { startSeconds?: number; paused?: boolean; referrer?: string; userAgent?: string }
+  ): Promise<{ ok: boolean; error?: string }> {
     if (this.inFlightLoad && this.inFlightLoad.rawPath === rawPath) {
       const result = await this.inFlightLoad.promise
       const startSeconds = Number(opts?.startSeconds)
@@ -2273,6 +2278,14 @@ public class MyCinemaMpvWin {
         }
 
         console.log(`[MPV] handleLoadFile target="${target.slice(0, 120)}" start=${startSeconds || 0} paused=${initialPaused}`)
+        if (target.startsWith('http://') || target.startsWith('https://')) {
+          await this.sendMpvCommand(['set_property', 'referrer', opts?.referrer || ''])
+          if (opts?.userAgent) {
+            await this.sendMpvCommand(['set_property', 'user-agent', opts.userAgent])
+          }
+        } else {
+          await this.sendMpvCommand(['set_property', 'referrer', ''])
+        }
         await this.sendMpvCommand(['set_property', 'sid', 'no'])
         await this.sendMpvCommand(['set_property', 'sub-visibility', false])
         await this.sendMpvCommand(['set_property', 'secondary-sid', 'no'])

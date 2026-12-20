@@ -8,6 +8,7 @@ import { getTorrentSourceHealthScore, getTorrentSourceSpeedLabel, isHevcSource }
 import { detectArchiveType, isGenericMediaTitle, parseTorrentTitle } from '../utils/torrentTitleParser'
 import DownloadQueue, { ActiveDownload } from '../components/DownloadQueue'
 import PageHeader from '../components/PageHeader'
+import { DeleteConfirmModal, DeleteActionMode, DeleteErrorState } from '../components/DeleteConfirmModal'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 interface TMDBResult {
@@ -802,19 +803,25 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
     }
   }
 
+  const [deleteDownloadTarget, setDeleteDownloadTarget] = useState<ActiveDownload | null>(null)
+  const [isDeletingDownload, setIsDeletingDownload] = useState(false)
+  const [deleteDownloadError, setDeleteDownloadError] = useState<DeleteErrorState | null>(null)
+
   const handleRemoveDownload = async (id: string | null, deleteFile: boolean = false) => {
     if (!id) return
     const targetId = id
     
-    // Optimistic UI update
+    // Optimistic UI update only for metadata-only list removal
     removedIdsRef.current.add(targetId)
     setDownloads(prev => prev.filter(d => d.id !== targetId))
     setDownloadMenu(null)
 
     try {
-      const success = await window.api.removeDownload(targetId, deleteFile)
-      if (!success) {
-        console.error('[Download] Remove failed in main process')
+      const res = await window.api.removeDownload(targetId, deleteFile, {
+        mode: deleteFile ? 'trash' : 'metadata-only'
+      })
+      if (!res?.ok) {
+        console.error('[Download] Remove failed in main process:', res?.errorMessage)
         removedIdsRef.current.delete(targetId)
       } else {
         setTimeout(() => {
@@ -828,6 +835,45 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
     } catch (err) {
       console.error('[Download] Remove error:', err)
       removedIdsRef.current.delete(targetId)
+    }
+  }
+
+  const executeDeleteDownload = async (mode: DeleteActionMode) => {
+    if (!deleteDownloadTarget) return
+    const targetId = deleteDownloadTarget.id
+    setIsDeletingDownload(true)
+    setDeleteDownloadError(null)
+    try {
+      const deleteFile = mode !== 'metadata-only'
+      const res = await window.api.removeDownload(targetId, deleteFile, { mode })
+      if (res?.ok) {
+        removedIdsRef.current.add(targetId)
+        setDownloads(prev => prev.filter(d => d.id !== targetId))
+        setTimeout(() => {
+          removedIdsRef.current.delete(targetId)
+        }, 5000)
+        setDeleteDownloadTarget(null)
+        setDeleteDownloadError(null)
+        if (deleteFile) {
+          fetchVideos()
+          refreshDownloadsStorage()
+        }
+      } else {
+        setDeleteDownloadError({
+          message: res?.errorMessage || 'Could not delete the file from disk. It may be locked or require Administrator permission.',
+          failedPath: res?.failedPaths?.[0] || deleteDownloadTarget.downloadPath,
+          lastMode: mode
+        })
+      }
+    } catch (err: any) {
+      console.error('[Download] Delete error:', err)
+      setDeleteDownloadError({
+        message: err?.message || 'Failed to delete download.',
+        failedPath: deleteDownloadTarget.downloadPath,
+        lastMode: mode
+      })
+    } finally {
+      setIsDeletingDownload(false)
     }
   }
 
@@ -1282,7 +1328,8 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
                 <button
                   onClick={(e) => {
                     e.stopPropagation()
-                    handleRemoveDownload(dlItem.id, true)
+                    setDeleteDownloadError(null)
+                    setDeleteDownloadTarget(dlItem)
                     setDownloadMenu(null)
                   }}
                   className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left hover:bg-red-500/15 text-red-400 transition-colors group"
@@ -1965,6 +2012,32 @@ const Download: React.FC<DownloadProps> = ({ onPlay, onShowDetail }) => {
           </div>
         )}
       </div>
+
+      <DeleteConfirmModal
+        open={Boolean(deleteDownloadTarget)}
+        title="Remove Download"
+        subtitle={deleteDownloadTarget?.title || deleteDownloadTarget?.name || undefined}
+        sizeLabel={deleteDownloadTarget?.size && deleteDownloadTarget.size !== '0 B' ? deleteDownloadTarget.size : undefined}
+        isDeleting={isDeletingDownload}
+        error={deleteDownloadError}
+        onConfirm={executeDeleteDownload}
+        onRetry={() => {
+          if (deleteDownloadError) void executeDeleteDownload(deleteDownloadError.lastMode)
+        }}
+        onOpenFolder={
+          deleteDownloadTarget
+            ? () => {
+                void handleOpenFolder(deleteDownloadTarget.downloadPath)
+              }
+            : undefined
+        }
+        onClose={() => {
+          if (!isDeletingDownload) {
+            setDeleteDownloadTarget(null)
+            setDeleteDownloadError(null)
+          }
+        }}
+      />
 
     </div>
   )

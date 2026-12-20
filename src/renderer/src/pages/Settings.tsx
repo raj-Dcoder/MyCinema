@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { FolderOpen, Trash2, Plus, HardDrive, AlertTriangle, Check, X as CloseIcon, Maximize2, Download, Upload, Image as ImageIcon, Wifi, Bell, Compass, RotateCcw, Sun, Moon, Sparkles, Palette, ChevronDown, ChevronUp, Play, Star, Film, Wind, Sliders, Waves, Search, PanelTop, Pencil, Settings as SettingsIcon } from 'lucide-react'
+import { FolderOpen, Trash2, Plus, HardDrive, AlertTriangle, Check, X as CloseIcon, Maximize2, Download, Upload, Image as ImageIcon, Wifi, Bell, Compass, Globe, LayoutGrid, ShieldCheck, RotateCcw, Sun, Moon, Sparkles, Palette, ChevronDown, ChevronUp, Play, Star, Film, Wind, Sliders, Waves, Search, PanelTop, Pencil, Settings as SettingsIcon } from 'lucide-react'
+import { ADBLOCK_MODULES_META, AdblockModuleKey, BrowserAdblockConfig, BrowserHomeLayout, DEFAULT_ADBLOCK_CONFIG, DEFAULT_BROWSER_HOME_LAYOUT } from '../../../shared/browserTypes'
 import FocusTubeIcon from '../components/focus/FocusTubeIcon'
 import ProfilePictureModal from '../components/ProfilePictureModal'
 import PageHeader from '../components/PageHeader'
@@ -116,6 +117,10 @@ const Settings: React.FC = () => {
   // Focus Tube. Defaults to on; the main process owns the persisted value in
   // app-settings.json and mirrors it here so the toggle can never disagree.
   const [focusTubeEnabled, setFocusTubeEnabled] = useState(true)
+  const [browserTabEnabled, setBrowserTabEnabled] = useState(true)
+  const [openLinksInBrowserTab, setOpenLinksInBrowserTab] = useState(true)
+  const [adblockConfig, setAdblockConfig] = useState<BrowserAdblockConfig>(DEFAULT_ADBLOCK_CONFIG)
+  const [browserHomeLayout, setBrowserHomeLayout] = useState<BrowserHomeLayout>(DEFAULT_BROWSER_HOME_LAYOUT)
   const [moviePlayerEngine, setMoviePlayerEngine] = useState<'mpv' | 'chromium'>('mpv')
   const [mpvAvailable, setMpvAvailable] = useState<boolean | null>(null)
   const [folderMessage, setFolderMessage] = useState<{ text: string; isError?: boolean } | null>(null)
@@ -380,6 +385,12 @@ const Settings: React.FC = () => {
       if (typeof settings?.focusTubeEnabled === 'boolean') {
         setFocusTubeEnabled(settings.focusTubeEnabled)
       }
+      if (typeof settings?.browserTabEnabled === 'boolean') {
+        setBrowserTabEnabled(settings.browserTabEnabled)
+      }
+      if (typeof settings?.openLinksInBrowserTab === 'boolean') {
+        setOpenLinksInBrowserTab(settings.openLinksInBrowserTab)
+      }
       if (settings?.moviePlayerEngine === 'chromium' || settings?.moviePlayerEngine === 'mpv') {
         setMoviePlayerEngine(settings.moviePlayerEngine)
       }
@@ -409,6 +420,12 @@ const Settings: React.FC = () => {
       if (typeof settings.focusTubeEnabled === 'boolean') {
         setFocusTubeEnabled(settings.focusTubeEnabled)
       }
+      if (typeof settings.browserTabEnabled === 'boolean') {
+        setBrowserTabEnabled(settings.browserTabEnabled)
+      }
+      if (typeof settings.openLinksInBrowserTab === 'boolean') {
+        setOpenLinksInBrowserTab(settings.openLinksInBrowserTab)
+      }
       if (settings.moviePlayerEngine === 'chromium' || settings.moviePlayerEngine === 'mpv') {
         setMoviePlayerEngine(settings.moviePlayerEngine)
       }
@@ -426,9 +443,20 @@ const Settings: React.FC = () => {
       }
     }).catch(() => {})
 
+    window.api.browserGetState?.().then(state => {
+      if (state?.adblockConfig) setAdblockConfig(state.adblockConfig)
+      if (state?.homeLayout) setBrowserHomeLayout(state.homeLayout)
+    }).catch(() => {})
+
+    const unsubBrowserState = window.api.onBrowserStateUpdated?.(state => {
+      if (state?.adblockConfig) setAdblockConfig(state.adblockConfig)
+      if (state?.homeLayout) setBrowserHomeLayout(state.homeLayout)
+    })
+
     return () => {
       unsubDir?.()
       unsubSettings?.()
+      unsubBrowserState?.()
     }
   }, [])
 
@@ -486,6 +514,54 @@ const Settings: React.FC = () => {
       console.error('Failed to update Focus Tube setting:', err)
       setFocusTubeEnabled(!enabled)
     }
+  }
+
+  const handleBrowserTabChange = async (enabled: boolean) => {
+    setBrowserTabEnabled(enabled)
+    try {
+      const settings = await window.api.setBrowserTabEnabled?.(enabled)
+      if (settings && typeof settings.browserTabEnabled === 'boolean') {
+        setBrowserTabEnabled(settings.browserTabEnabled)
+      }
+    } catch (err) {
+      console.error('Failed to update Browser Tab setting:', err)
+      setBrowserTabEnabled(!enabled)
+    }
+  }
+
+  const handleOpenLinksInBrowserTabChange = async (enabled: boolean) => {
+    setOpenLinksInBrowserTab(enabled)
+    try {
+      const settings = await window.api.setOpenLinksInBrowserTab?.(enabled)
+      if (settings && typeof settings.openLinksInBrowserTab === 'boolean') {
+        setOpenLinksInBrowserTab(settings.openLinksInBrowserTab)
+      }
+    } catch (err) {
+      console.error('Failed to update Browser link routing setting:', err)
+      setOpenLinksInBrowserTab(!enabled)
+    }
+  }
+
+  const handleToggleSettingsAdblock = async (key: AdblockModuleKey) => {
+    const nextVal = !adblockConfig[key]
+    setAdblockConfig(prev => ({ ...prev, [key]: nextVal }))
+    try {
+      const updated = await window.api.browserSetAdblockConfig?.({
+        config: { [key]: nextVal },
+        reloadActive: true
+      })
+      if (updated) setAdblockConfig(updated)
+    } catch {
+      setAdblockConfig(prev => ({ ...prev, [key]: !nextVal }))
+    }
+  }
+
+  const handleBrowserHomeLayoutChange = async (layout: BrowserHomeLayout) => {
+    setBrowserHomeLayout(layout)
+    try {
+      const updated = await window.api.browserSetHomeLayout?.(layout)
+      if (updated) setBrowserHomeLayout(updated)
+    } catch {}
   }
 
   const handleAddFolder = async () => {
@@ -665,6 +741,9 @@ const Settings: React.FC = () => {
   const showFocusTubeFeature = matchesSearch(
     'features focus tube beta youtube tab channels categories algorithm background refreshing watch progress'
   )
+  const showBrowserFeature = matchesSearch(
+    'features cinema browser tab web adblock sniffer mpv stream popup links moctale letterboxd hdhub4u'
+  )
 
   const watchedFolderPaths = useMemo(
     () => folders.map((f: any) => `${f.name || ''} ${f.path || ''}`).join(' '),
@@ -700,7 +779,7 @@ const Settings: React.FC = () => {
     ? (showThemeSetting || showStudioSection)
     : (activeSettingsTab === 'all' || activeSettingsTab === 'appearance')
   const showStreamingTab = normalizedSettingsQuery
-    ? (showStreamingSection || showFocusTubeFeature)
+    ? (showStreamingSection || showFocusTubeFeature || showBrowserFeature)
     : (activeSettingsTab === 'all' || activeSettingsTab === 'streaming')
   const showLibraryTab = normalizedSettingsQuery
     ? (showWatchedFolders || showDownloadsSection || showDownloadSites)
@@ -1711,10 +1790,11 @@ const Settings: React.FC = () => {
         </section>
         )}
 
-        {showFocusTubeFeature && (
+        {(showFocusTubeFeature || showBrowserFeature) && (
         <section>
           <h3 className={sectionTitleClass}>Features</h3>
-          <div data-tour="settings-focustube" className={panelClass}>
+          <div data-tour="settings-focustube" className={`${panelClass} divide-y divide-white/5`}>
+            {showFocusTubeFeature && (
             <div className="flex items-center justify-between gap-6 p-6">
               <div className="flex items-center gap-4 min-w-0">
                 <div className={iconBoxClass}>
@@ -1755,6 +1835,173 @@ const Settings: React.FC = () => {
                 />
               </button>
             </div>
+            )}
+
+            {showBrowserFeature && (
+            <>
+            <div className="flex items-center justify-between gap-6 p-6">
+              <div className="flex items-center gap-4 min-w-0">
+                <div className={iconBoxClass}>
+                  <Compass size={17} className="text-cyan-400" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-xs font-black text-white uppercase tracking-tight">Cinema Browser Tab</h4>
+                  <p className="mt-0.5 text-[11px] font-medium leading-4 text-white/35">
+                    Built-in multi-tab web workspace with Ghostery adblock shield, media stream sniffer (Play in MPV),
+                    TMDB library matching, and automatic tab memory hibernation.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={browserTabEnabled}
+                aria-label="Enable Cinema Browser Tab"
+                onClick={() => void handleBrowserTabChange(!browserTabEnabled)}
+                className={`settings-switch relative h-6 w-11 flex-shrink-0 rounded-full border transition-all ${
+                  browserTabEnabled
+                    ? 'border-cyan-500/50 bg-cyan-600 shadow-lg shadow-cyan-950/30'
+                    : 'border-white/10 bg-white/5'
+                }`}
+              >
+                <span
+                  className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow-lg transition-all ${
+                    browserTabEnabled ? 'left-6' : 'left-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {browserTabEnabled && (
+            <div className="flex items-center justify-between gap-6 p-6">
+              <div className="flex items-center gap-4 min-w-0">
+                <div className={iconBoxClass}>
+                  <Globe size={17} className="text-emerald-400" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-xs font-black text-white uppercase tracking-tight">Open Site Links in Browser Tab</h4>
+                  <p className="mt-0.5 text-[11px] font-medium leading-4 text-white/35">
+                    Open Moctale, Letterboxd, Google Search, and download portals as tabs inside the Browser workspace
+                    instead of launching a separate popup window.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={openLinksInBrowserTab}
+                aria-label="Open Site Links in Browser Tab"
+                onClick={() => void handleOpenLinksInBrowserTabChange(!openLinksInBrowserTab)}
+                className={`settings-switch relative h-6 w-11 flex-shrink-0 rounded-full border transition-all ${
+                  openLinksInBrowserTab
+                    ? 'border-emerald-500/50 bg-emerald-600 shadow-lg shadow-emerald-950/30'
+                    : 'border-white/10 bg-white/5'
+                }`}
+              >
+                <span
+                  className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow-lg transition-all ${
+                    openLinksInBrowserTab ? 'left-6' : 'left-1'
+                  }`}
+                />
+              </button>
+            </div>
+            )}
+
+            {browserTabEnabled && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6">
+              <div className="flex items-center gap-4 min-w-0">
+                <div className={iconBoxClass}>
+                  <LayoutGrid size={17} className="text-sky-400" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-xs font-black text-white uppercase tracking-tight">Browser Home Screen Layout</h4>
+                  <p className="mt-0.5 text-[11px] font-medium leading-4 text-white/35">
+                    Choose between Linear Studio Minimal (default), Editorial Cinema Spotlight, or Frosted Glass Studio. You can also switch directly on the New Tab page.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.03] p-1 shrink-0">
+                {([
+                  { id: 'linear', label: 'Linear' },
+                  { id: 'editorial', label: 'Editorial' },
+                  { id: 'frosted', label: 'Frosted' }
+                ] as const).map(opt => {
+                  const active = browserHomeLayout === opt.id
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => void handleBrowserHomeLayoutChange(opt.id)}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all ${
+                        active
+                          ? 'bg-primary text-white shadow'
+                          : 'text-white/50 hover:text-white hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+            )}
+
+            {browserTabEnabled && (
+            <div className="p-6 space-y-4">
+              <div className="flex items-center gap-4">
+                <div className={iconBoxClass}>
+                  <ShieldCheck size={17} className="text-emerald-400" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-xs font-black text-white uppercase tracking-tight">Browser AdBlocker Shields</h4>
+                  <p className="mt-0.5 text-[11px] font-medium leading-4 text-white/35">
+                    All 4 adblockers are active by default for YouTube, popups, trackers, and download mirrors. Toggle any module ON or OFF anytime.
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pl-0 sm:pl-14">
+                {ADBLOCK_MODULES_META.map(mod => {
+                  const enabled = adblockConfig[mod.key]
+                  return (
+                    <div
+                      key={mod.key}
+                      className="flex items-center justify-between gap-4 rounded-xl border border-white/10 bg-white/[0.03] p-4"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-bold text-white truncate">{mod.name}</span>
+                          <span className="rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-bold uppercase text-white/60 shrink-0">
+                            {mod.badge}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] leading-4 text-white/40">{mod.description}</p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={enabled}
+                        aria-label={`Enable ${mod.name}`}
+                        onClick={() => void handleToggleSettingsAdblock(mod.key)}
+                        className={`settings-switch relative h-6 w-11 flex-shrink-0 rounded-full border transition-all ${
+                          enabled
+                            ? 'border-emerald-500/50 bg-emerald-600 shadow-lg shadow-emerald-950/30'
+                            : 'border-white/10 bg-white/5'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow-lg transition-all ${
+                            enabled ? 'left-6' : 'left-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+            )}
+            </>
+            )}
           </div>
         </section>
         )}

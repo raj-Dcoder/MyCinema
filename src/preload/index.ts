@@ -5,7 +5,8 @@ import { electronAPI } from '@electron-toolkit/preload'
 const api = {
   selectFolder: () => ipcRenderer.invoke('select-folder'),
   getVideos: () => ipcRenderer.invoke('get-videos'),
-  deleteVideoFile: (video: any) => ipcRenderer.invoke('delete-video-file', video),
+  deleteVideoFile: (video: any, options?: { mode?: 'trash' | 'permanent' | 'metadata-only' }) =>
+    ipcRenderer.invoke('delete-video-file', video, options),
   getVideoProgress: (videoId: number) => ipcRenderer.invoke('get-video-progress', videoId),
   updateVideoProgress: (videoId: number, time: number, completed: boolean, isClosing?: boolean) => 
     ipcRenderer.send('update-video-progress', videoId, time, completed, isClosing),
@@ -136,8 +137,8 @@ const api = {
     ipcRenderer.invoke('start-torrent-download', magnetUrl, title, tmdbId, name, media),
   cancelTorrentDownload: (id: string) => 
     ipcRenderer.invoke('cancel-torrent-download', id),
-  removeDownload: (id: string, deleteFile?: boolean) => 
-    ipcRenderer.invoke('remove-download', id, deleteFile),
+  removeDownload: (id: string, deleteFile?: boolean, options?: { mode?: 'trash' | 'permanent' | 'metadata-only' }) =>
+    ipcRenderer.invoke('remove-download', id, deleteFile, options),
   pauseResumeTorrent: (id: string) => 
     ipcRenderer.invoke('pause-resume-torrent', id),
   retryTorrentDownload: (id: string) =>
@@ -267,6 +268,8 @@ const api = {
   setShowDownloadTray: (enabled: boolean) => ipcRenderer.invoke('set-show-download-tray', enabled),
   setNotifyNewEpisodes: (enabled: boolean) => ipcRenderer.invoke('set-notify-new-episodes', enabled),
   setFocusTubeEnabled: (enabled: boolean) => ipcRenderer.invoke('set-focus-tube-enabled', enabled),
+  setBrowserTabEnabled: (enabled: boolean) => ipcRenderer.invoke('set-browser-tab-enabled', enabled),
+  setOpenLinksInBrowserTab: (enabled: boolean) => ipcRenderer.invoke('set-open-links-in-browser-tab', enabled),
   setMoviePlayerEngine: (engine: 'mpv' | 'chromium') => ipcRenderer.invoke('set-movie-player-engine', engine),
   followSeries: (input: { tmdb_id: number; title?: string; poster_path?: string | null; backdrop_path?: string | null; overview?: string | null; season?: number | null; episode?: number | null }) =>
     ipcRenderer.invoke('follow-series', input),
@@ -454,6 +457,75 @@ const api = {
     const handler = (_event: any, streamId: string | null) => callback(streamId)
     ipcRenderer.on('mpv-stream-changed', handler)
     return () => ipcRenderer.removeListener('mpv-stream-changed', handler)
+  },
+  // ─── Integrated Cinema Browser Tab ────────────────────────────────────────
+  browserGetState: () => ipcRenderer.invoke('browser-get-state'),
+  browserSetHostState: (params: { tabActive: boolean; visible: boolean; bounds?: { x: number; y: number; width: number; height: number } }) =>
+    ipcRenderer.invoke('browser-set-host-state', params),
+  browserCreateTab: (opts?: { url?: string; title?: string; autoSearch?: string; mediaContext?: any; activate?: boolean }) =>
+    ipcRenderer.invoke('browser-create-tab', opts),
+  browserSwitchTab: (tabId: string) => ipcRenderer.invoke('browser-switch-tab', tabId),
+  browserCloseTab: (tabId: string) => ipcRenderer.invoke('browser-close-tab', tabId),
+  browserReopenClosedTab: () => ipcRenderer.invoke('browser-reopen-closed-tab'),
+  browserNavigate: (params: { tabId: string; input: string; autoSearch?: string; mediaContext?: any }) =>
+    ipcRenderer.invoke('browser-navigate', params),
+  browserGoBack: (tabId: string) => ipcRenderer.invoke('browser-go-back', tabId),
+  browserGoForward: (tabId: string) => ipcRenderer.invoke('browser-go-forward', tabId),
+  browserReload: (tabId: string) => ipcRenderer.invoke('browser-reload', tabId),
+  browserStop: (tabId: string) => ipcRenderer.invoke('browser-stop', tabId),
+  browserTogglePin: (tabId: string) => ipcRenderer.invoke('browser-toggle-pin', tabId),
+  browserToggleMute: (tabId: string) => ipcRenderer.invoke('browser-toggle-mute', tabId),
+  browserDuplicateTab: (tabId: string) => ipcRenderer.invoke('browser-duplicate-tab', tabId),
+  browserCloseOtherTabs: (tabId: string) => ipcRenderer.invoke('browser-close-other-tabs', tabId),
+  browserCloseTabsToRight: (tabId: string) => ipcRenderer.invoke('browser-close-tabs-to-right', tabId),
+  browserShowTabContextMenu: (tabId: string) => ipcRenderer.invoke('browser-show-tab-context-menu', tabId),
+  browserSetContextMatch: (params: { tabId: string; match: any | null }) =>
+    ipcRenderer.invoke('browser-set-context-match', params),
+  browserToggleShield: (tabId: string) => ipcRenderer.invoke('browser-toggle-shield', tabId),
+  browserSetAdblockConfig: (params: { config: Record<string, boolean>; reloadActive?: boolean }) =>
+    ipcRenderer.invoke('browser-set-adblock-config', params),
+  browserSetHomeLayout: (layout: 'linear' | 'editorial' | 'frosted') =>
+    ipcRenderer.invoke('browser-set-home-layout', layout),
+  browserSetZoom: (params: { tabId: string; zoomFactor: number }) => ipcRenderer.invoke('browser-set-zoom', params),
+  browserHibernateTab: (tabId: string) => ipcRenderer.invoke('browser-hibernate-tab', tabId),
+  browserFindInPage: (params: { tabId: string; text: string; forward?: boolean; findNext?: boolean }) =>
+    ipcRenderer.invoke('browser-find-in-page', params),
+  browserStopFind: (tabId: string) => ipcRenderer.invoke('browser-stop-find', tabId),
+  browserRescanMedia: (tabId: string) => ipcRenderer.invoke('browser-rescan-media', tabId),
+  browserDownloadDetected: (params: { tabId: string; url: string; label?: string }) =>
+    ipcRenderer.invoke('browser-download-detected', params),
+  browserPopOutTab: (tabId: string) => ipcRenderer.invoke('browser-popout-tab', tabId),
+  browserOpenExternalTab: (tabId: string) => ipcRenderer.invoke('browser-open-external-tab', tabId),
+  browserAddShortcut: (params: { title: string; url: string }) => ipcRenderer.invoke('browser-add-shortcut', params),
+  browserRemoveShortcut: (shortcutId: string) => ipcRenderer.invoke('browser-remove-shortcut', shortcutId),
+  browserClearHistory: () => ipcRenderer.invoke('browser-clear-history'),
+  browserClearData: () => ipcRenderer.invoke('browser-clear-data'),
+  browserOpenUrl: (params: { url: string; title?: string; autoSearch?: string; mediaContext?: any }) =>
+    ipcRenderer.invoke('browser-open-url', params),
+  onBrowserStateUpdated: (callback: (state: any) => void) => {
+    const handler = (_event: any, state: any) => callback(state)
+    ipcRenderer.on('browser-state-updated', handler)
+    return () => ipcRenderer.removeListener('browser-state-updated', handler)
+  },
+  onBrowserFindResult: (callback: (payload: { tabId: string; activeMatchOrdinal: number; matches: number; finalUpdate: boolean }) => void) => {
+    const handler = (_event: any, payload: any) => callback(payload)
+    ipcRenderer.on('browser-find-result', handler)
+    return () => ipcRenderer.removeListener('browser-find-result', handler)
+  },
+  onBrowserShortcut: (callback: (payload: { action: string }) => void) => {
+    const handler = (_event: any, payload: any) => callback(payload)
+    ipcRenderer.on('browser-shortcut', handler)
+    return () => ipcRenderer.removeListener('browser-shortcut', handler)
+  },
+  onBrowserPlayStreamRequest: (callback: (payload: { url: string; title?: string; referrer?: string }) => void) => {
+    const handler = (_event: any, payload: any) => callback(payload)
+    ipcRenderer.on('browser-play-stream-request', handler)
+    return () => ipcRenderer.removeListener('browser-play-stream-request', handler)
+  },
+  onBrowserDownloadStarted: (callback: (payload: { fileName: string; tabId?: string | null }) => void) => {
+    const handler = (_event: any, payload: any) => callback(payload)
+    ipcRenderer.on('browser-download-started', handler)
+    return () => ipcRenderer.removeListener('browser-download-started', handler)
   },
   log: (message: string) => ipcRenderer.send('log-to-main', message),
 }

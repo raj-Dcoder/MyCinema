@@ -32,6 +32,7 @@ import { Video } from '../types'
 import HorizontalScrollRow from '../components/HorizontalScrollRow'
 import { VideoCardSkeleton } from '../components/VideoCard'
 import PageHeader from '../components/PageHeader'
+import { DeleteConfirmModal, DeleteActionMode, DeleteErrorState } from '../components/DeleteConfirmModal'
 import { useTheme } from '../theme/ThemeContext'
 
 interface VideosProps {
@@ -364,6 +365,8 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
   const [renameTarget, setRenameTarget] = useState<Video | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<Video | Video[] | null>(null)
+  const [isDeletingTarget, setIsDeletingTarget] = useState(false)
+  const [deleteError, setDeleteError] = useState<DeleteErrorState | null>(null)
   const [copyFeedback, setCopyFeedback] = useState(false)
   const [isRegenerating, setIsRegenerating] = useState<number | null>(null)
 
@@ -672,16 +675,30 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
     }
   }
 
-  const handleConfirmDelete = async () => {
+  const handleConfirmDelete = async (mode: DeleteActionMode) => {
     if (!deleteTarget) return
     const targets = Array.isArray(deleteTarget) ? deleteTarget : [deleteTarget]
     const deletedIds = new Set<number>()
     let failedCount = 0
+    let firstErrorMessage: string | undefined
+    let firstFailedPath: string | undefined
+    let totalFreedBytes = 0
+
+    setIsDeletingTarget(true)
+    setDeleteError(null)
     try {
       for (const item of targets) {
-        const ok = await window.api.deleteVideoFile(item)
-        if (ok) deletedIds.add(item.id)
-        else failedCount += 1
+        const res = await window.api.deleteVideoFile(item, { mode })
+        if (res?.ok) {
+          deletedIds.add(item.id)
+          totalFreedBytes += res.freedBytes || 0
+        } else {
+          failedCount += 1
+          if (!firstErrorMessage) {
+            firstErrorMessage = res?.errorMessage
+            firstFailedPath = res?.failedPaths?.[0] || item.file_path
+          }
+        }
       }
       if (deletedIds.size > 0) {
         setVideos(prev => prev.filter(v => !deletedIds.has(v.id)))
@@ -693,15 +710,32 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
         })
       }
       if (failedCount > 0) {
-        flashNotice('error', `Could not delete ${failedCount} video file${failedCount === 1 ? '' : 's'} (file may be in use).`)
-      } else if (deletedIds.size > 0) {
-        flashNotice('info', `Deleted ${deletedIds.size} video${deletedIds.size === 1 ? '' : 's'}`)
+        setDeleteError({
+          message: firstErrorMessage || `Could not delete ${failedCount} video file${failedCount === 1 ? '' : 's'}. It may be in use or require Administrator permission.`,
+          failedPath: firstFailedPath,
+          lastMode: mode
+        })
+      } else {
+        setDeleteTarget(null)
+        setDeleteError(null)
+        if (deletedIds.size > 0) {
+          if (mode === 'metadata-only') {
+            flashNotice('info', `Removed ${deletedIds.size} video${deletedIds.size === 1 ? '' : 's'} from library`)
+          } else {
+            const freedLabel = totalFreedBytes > 0 ? ` · Freed ${formatBytes(totalFreedBytes)}` : ''
+            flashNotice('info', `${mode === 'trash' ? 'Moved to Recycle Bin' : 'Deleted'} ${deletedIds.size} video${deletedIds.size === 1 ? '' : 's'}${freedLabel}`)
+          }
+        }
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error('[Videos] Delete error:', e)
-      flashNotice('error', 'Failed to delete video file.')
+      setDeleteError({
+        message: e?.message || 'Failed to delete video file.',
+        failedPath: targets[0]?.file_path,
+        lastMode: mode
+      })
     } finally {
-      setDeleteTarget(null)
+      setIsDeletingTarget(false)
     }
   }
 
@@ -1759,61 +1793,43 @@ const Videos: React.FC<VideosProps> = ({ onPlay }) => {
       )}
 
       {/* ─── Delete Confirmation Modal ─────────────────────────────────────── */}
-      {deleteTarget && createPortal(
-        <div
-          role="dialog"
-          aria-modal="true"
-          data-fullscreen-gesture-ignore="true"
-          onClick={() => setDeleteTarget(null)}
-          className="fixed inset-0 z-[1000] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-md rounded-2xl p-6 shadow-2xl space-y-4 ${
-            isLight
-              ? 'border border-red-200 bg-white text-slate-900'
-              : 'border border-red-500/30 bg-[#0e141f] text-white'
-          }`}>
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-red-600/20 text-red-500 border border-red-500/30 flex items-center justify-center shrink-0">
-                <AlertTriangle size={20} />
-              </div>
-              <div>
-                <h3 className={`text-base font-bold ${isLight ? 'text-slate-900' : 'text-white'}`}>Permanently Delete Video?</h3>
-                <p className={`text-xs ${isLight ? 'text-slate-500' : 'text-white/50'}`}>
-                  {Array.isArray(deleteTarget)
-                    ? `Are you sure you want to delete ${deleteTarget.length} video files from disk?`
-                    : `Are you sure you want to delete "${deleteTarget.title}" from disk?`}
-                </p>
-              </div>
-            </div>
-            <p className={`text-xs p-3 rounded-xl border font-medium ${
-              isLight
-                ? 'bg-red-50 text-red-700 border-red-200'
-                : 'bg-red-500/10 text-red-400/90 border-red-500/20'
-            }`}>
-              Warning: This action will physically delete the file(s) from your storage and remove all watch progress.
-            </p>
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                onClick={() => setDeleteTarget(null)}
-                className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
-                  isLight ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' : 'text-white/60 hover:text-white hover:bg-white/5'
-                }`}
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleConfirmDelete}
-                className="px-5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-xs font-black text-white transition-colors shadow-lg shadow-red-600/30"
-              >
-                Yes, Delete
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
+      <DeleteConfirmModal
+        open={Boolean(deleteTarget)}
+        title={
+          Array.isArray(deleteTarget)
+            ? `Remove ${deleteTarget.length} Clips`
+            : deleteTarget?.type === 'series'
+              ? 'Remove Series'
+              : deleteTarget?.type === 'movie'
+                ? 'Remove Movie'
+                : 'Remove Clip'
+        }
+        subtitle={
+          Array.isArray(deleteTarget)
+            ? `${deleteTarget.length} selected items`
+            : deleteTarget?.title
+        }
+        isLight={isLight}
+        isDeleting={isDeletingTarget}
+        error={deleteError}
+        onConfirm={handleConfirmDelete}
+        onRetry={() => {
+          if (deleteError) void handleConfirmDelete(deleteError.lastMode)
+        }}
+        onOpenFolder={
+          !Array.isArray(deleteTarget) && deleteTarget?.file_path
+            ? () => {
+                void window.api.openFolder(deleteTarget.file_path)
+              }
+            : undefined
+        }
+        onClose={() => {
+          if (!isDeletingTarget) {
+            setDeleteTarget(null)
+            setDeleteError(null)
+          }
+        }}
+      />
 
     </div>
   )

@@ -3,6 +3,12 @@ import { promises as fsp } from 'fs'
 import path from 'path'
 import { ElectronBlocker, NetworkFilter } from '@ghostery/adblocker-electron'
 import { DOWNLOAD_SITES } from './downloadSites'
+import { isYoutubeAdUrl } from './browserTabUtils'
+import {
+  AdblockModuleKey,
+  BrowserAdblockConfig,
+  DEFAULT_ADBLOCK_CONFIG
+} from '../shared/browserTypes'
 
 // ─── Lightweight popup adblocker ─────────────────────────────────────────────
 // Same idea as uBlock Origin (block known ad/tracker hosts + hide leftover ad
@@ -328,7 +334,109 @@ function getEngine(): Promise<ElectronBlocker | null> {
   return enginePromise
 }
 
+/** YouTube-specific ad/banner/enforcement CSS hidden when YouTube AdBlocker is enabled. */
+export const YOUTUBE_COSMETIC_CSS = `
+  ytd-ad-slot-renderer,
+  ytd-in-feed-ad-layout-renderer,
+  ytd-banner-promo-renderer,
+  ytd-statement-banner-renderer,
+  ytd-promoted-sparkles-web-renderer,
+  ytd-promoted-sparkles-text-search-renderer,
+  ytd-display-ad-renderer,
+  ytd-companion-slot-renderer,
+  ytd-action-companion-ad-renderer,
+  ytd-merch-shelf-renderer,
+  ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"],
+  #masthead-ad,
+  #player-ads,
+  .ytp-ad-overlay-container,
+  .ytp-ad-text-overlay,
+  .ytp-ad-image-overlay,
+  .ytp-ad-action-interstitial,
+  .ytp-featured-product,
+  ytd-enforcement-message-view-model { display: none !important; pointer-events: none !important; }
+`
+
 const wiredSessions = new WeakSet<Electron.Session>()
+const shieldPausedHosts = new Set<string>()
+let currentAdblockConfig: BrowserAdblockConfig = { ...DEFAULT_ADBLOCK_CONFIG }
+let adblockObserver: ((webContentsId: number, blockedUrl: string, moduleKey: AdblockModuleKey) => void) | null = null
+let mediaSniffObserver: ((webContentsId: number, url: string, mimeType?: string | null, referrer?: string | null) => void) | null = null
+
+export function setAdblockConfig(next: Partial<BrowserAdblockConfig>): BrowserAdblockConfig {
+  currentAdblockConfig = {
+    easylistCore: next.easylistCore ?? currentAdblockConfig.easylistCore,
+    youtubeAdblock: next.youtubeAdblock ?? currentAdblockConfig.youtubeAdblock,
+    popupGuard: next.popupGuard ?? currentAdblockConfig.popupGuard,
+    strictCosmetic: next.strictCosmetic ?? currentAdblockConfig.strictCosmetic
+  }
+  return { ...currentAdblockConfig }
+}
+
+export function getAdblockConfig(): BrowserAdblockConfig {
+  return { ...currentAdblockConfig }
+}
+
+function normalizeBareHost(hostOrUrl: string): string {
+  if (!hostOrUrl) return ''
+  let host = hostOrUrl.trim().toLowerCase()
+  if (/^https?:\/\//i.test(host)) {
+    host = hostnameOf(host)
+  }
+  return host.replace(/^www\./, '')
+}
+
+export function setShieldPausedForHost(hostOrUrl: string, paused: boolean): boolean {
+  const bare = normalizeBareHost(hostOrUrl)
+  if (!bare) return false
+  if (paused) shieldPausedHosts.add(bare)
+  else shieldPausedHosts.delete(bare)
+  return shieldPausedHosts.has(bare)
+}
+
+export function isShieldPausedForHost(hostOrUrl: string): boolean {
+  const bare = normalizeBareHost(hostOrUrl)
+  if (!bare) return false
+  return shieldPausedHosts.has(bare)
+}
+
+export function setAdblockObserver(
+  observer: ((webContentsId: number, blockedUrl: string, moduleKey: AdblockModuleKey) => void) | null
+): void {
+  adblockObserver = observer
+}
+
+export function setMediaSniffObserver(
+  observer: ((webContentsId: number, url: string, mimeType?: string | null, referrer?: string | null) => void) | null
+): void {
+  mediaSniffObserver = observer
+}
+
+function resolvePageUrlForRequest(details: { referrer?: string; webContentsId?: number }): string {
+  if (details.referrer) return details.referrer
+  if (details.webContentsId) {
+    try {
+      const wc = webContents.fromId(details.webContentsId)
+      if (wc && !wc.isDestroyed()) return wc.getURL()
+    } catch {}
+  }
+  return ''
+}
+
+function isMediaSniffCandidate(url: string, resourceType?: string, contentType?: string): boolean {
+  const lower = url.toLowerCase()
+  if (lower.includes('googlevideo.com') || lower.includes('youtube.com/') || lower.includes('range=')) {
+    return false
+  }
+  const mime = (contentType || '').toLowerCase()
+  if (mime.includes('mpegurl') || mime.includes('dash+xml') || (mime.startsWith('video/') && !mime.includes('mp2t'))) {
+    return true
+  }
+  if (resourceType === 'media' || /\.(m3u8|mpd|mp4|mkv|webm|mov|m4v)(\?|#|$)/i.test(lower)) {
+    return true
+  }
+  return false
+}
 
 /** Attach request-level blocking to a popup session. Idempotent. */
 export function registerPopupAdblock(target?: Electron.Session): void {
@@ -338,41 +446,81 @@ export function registerPopupAdblock(target?: Electron.Session): void {
 
   let activeEngine: ElectronBlocker | null = null
 
-  // Electron allows only one webRequest.onBeforeRequest listener per session,
-  // and ElectronBlocker.enableBlockingInSession overrides any prior listener.
-  // Keep a single unified handler that always runs Layer 1 strict rules first
-  // and delegates remaining sub-resources to the Ghostery engine once ready.
-  const installUnifiedBeforeRequest = () => {
+  // Electron allows only one listener per webRequest event per session, and
+  // ElectronBlocker.enableBlockingInSession overrides both onBeforeRequest and
+  // onHeadersReceived. Keep unified handlers that always run Layer 1 strict
+  // rules + media sniffing first and delegate to the Ghostery engine once ready.
+  const installUnifiedHandlers = () => {
     ses.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
-      // Never block main-frame navigation here (handled by window/nav guards).
-      if (details.resourceType !== 'mainFrame' && isBlockedAdUrl(details.url)) {
-        callback({ cancel: true })
-        return
-      }
-      // Strict script policy on download-site pages (kills rotating ad loaders).
-      if (details.resourceType === 'script') {
-        let pageRef = details.referrer
-        if (!pageRef && details.webContentsId) {
-          try {
-            const wc = webContents.fromId(details.webContentsId)
-            if (wc && !wc.isDestroyed()) pageRef = wc.getURL()
-          } catch {}
+      const pageRef = resolvePageUrlForRequest(details)
+      const pageHost = hostnameOf(pageRef)
+      const shieldPaused = Boolean(pageHost && isShieldPausedForHost(pageHost))
+      const cfg = currentAdblockConfig
+
+      if (!shieldPaused) {
+        // 1. Dedicated YouTube AdBlocker network layer
+        if (cfg.youtubeAdblock && details.resourceType !== 'mainFrame' && isYoutubeAdUrl(details.url)) {
+          if (details.webContentsId) adblockObserver?.(details.webContentsId, details.url, 'youtubeAdblock')
+          callback({ cancel: true })
+          return
         }
-        if (isStrictScriptBlock(details.url, pageRef)) {
+        // 2. Pop-Up & Redirect Guard host/path filter
+        if (cfg.popupGuard && details.resourceType !== 'mainFrame' && isBlockedAdUrl(details.url)) {
+          if (details.webContentsId) adblockObserver?.(details.webContentsId, details.url, 'popupGuard')
+          callback({ cancel: true })
+          return
+        }
+        // 3. Strict 3rd-party script firewall on download-site pages
+        if (cfg.strictCosmetic && details.resourceType === 'script' && isStrictScriptBlock(details.url, pageRef)) {
+          if (details.webContentsId) adblockObserver?.(details.webContentsId, details.url, 'strictCosmetic')
           callback({ cancel: true })
           return
         }
       }
-      if (activeEngine) {
-        activeEngine.onBeforeRequest(details, callback)
+
+      if (details.webContentsId && mediaSniffObserver && isMediaSniffCandidate(details.url, details.resourceType)) {
+        mediaSniffObserver(details.webContentsId, details.url, null, pageRef || null)
+      }
+
+      // 4. Ghostery EasyList + EasyPrivacy engine
+      if (cfg.easylistCore && activeEngine && !shieldPaused) {
+        activeEngine.onBeforeRequest(details, (resp) => {
+          if (resp?.cancel && details.webContentsId) {
+            adblockObserver?.(details.webContentsId, details.url, 'easylistCore')
+          }
+          callback(resp)
+        })
         return
       }
       callback({})
     })
+
+    ses.webRequest.onHeadersReceived({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+      try {
+        if (details.webContentsId && mediaSniffObserver && details.responseHeaders) {
+          const ctHeader = Object.entries(details.responseHeaders).find(([k]) => k.toLowerCase() === 'content-type')
+          const contentType = Array.isArray(ctHeader?.[1]) ? ctHeader[1][0] : ctHeader?.[1]
+          if (contentType && isMediaSniffCandidate(details.url, details.resourceType, String(contentType))) {
+            const pageRef = resolvePageUrlForRequest(details)
+            mediaSniffObserver(details.webContentsId, details.url, String(contentType), pageRef || null)
+          }
+        }
+      } catch {}
+
+      const pageRef = resolvePageUrlForRequest(details)
+      const pageHost = hostnameOf(pageRef)
+      const shieldPaused = Boolean(pageHost && isShieldPausedForHost(pageHost))
+
+      if (currentAdblockConfig.easylistCore && activeEngine && !shieldPaused) {
+        activeEngine.onHeadersReceived(details, callback)
+        return
+      }
+      callback({ cancel: false })
+    })
   }
 
   // Layer 1 (always on from first tick).
-  installUnifiedBeforeRequest()
+  installUnifiedHandlers()
 
   // Layer 2 (when available): full EasyList-grade engine + cosmetic filters.
   void getEngine()
@@ -381,7 +529,7 @@ export function registerPopupAdblock(target?: Electron.Session): void {
         applyCustomEngineFilters(engine)
         engine.enableBlockingInSession(ses)
         activeEngine = engine
-        installUnifiedBeforeRequest()
+        installUnifiedHandlers()
         console.log('[PopupAdblock] Full filter engine + strict Layer 1 active on popup session')
       }
     })

@@ -10,10 +10,22 @@ interface ImportMeta {
   readonly env: ImportMetaEnv
 }
 
+export type DeleteMode = 'trash' | 'permanent' | 'metadata-only'
+
+export interface DeleteResult {
+  ok: boolean
+  deletedCount: number
+  failedPaths: string[]
+  errorCode?: string
+  errorMessage?: string
+  freedBytes: number
+  removedMetadataOnly?: boolean
+}
+
 interface Api {
   selectFolder: () => Promise<string | null>
   getVideos: () => Promise<any[]>
-  deleteVideoFile: (video: any) => Promise<boolean>
+  deleteVideoFile: (video: any, options?: { mode?: DeleteMode }) => Promise<DeleteResult>
   getVideoProgress: (videoId: number) => Promise<any>
   updateVideoProgress: (videoId: number, time: number, completed: boolean, isClosing?: boolean) => void
   scanFolder: (path: string) => Promise<void>
@@ -173,7 +185,7 @@ interface Api {
   onTorrentSourcesProgress: (callback: (data: any) => void) => () => void
   startTorrentDownload: (magnetUrl: string, title: string, tmdbId?: number, name?: string, media?: { mediaType?: 'movie' | 'series'; season?: number; episode?: number }) => Promise<string | boolean>
   cancelTorrentDownload: (id: string) => Promise<boolean>
-  removeDownload: (id: string, deleteFile?: boolean) => Promise<boolean>
+  removeDownload: (id: string, deleteFile?: boolean, options?: { mode?: DeleteMode }) => Promise<DeleteResult>
   pauseResumeTorrent: (id: string) => Promise<boolean>
   retryTorrentDownload: (id: string) => Promise<boolean>
   getMaxConcurrentDownloads: () => Promise<number>
@@ -298,12 +310,14 @@ interface Api {
   isFullscreen: () => Promise<boolean>
   closeWindow: () => Promise<void>
   onFullscreenChanged: (callback: (isFullscreen: boolean) => void) => () => void
-  getAppSettings: () => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; moviePlayerEngine?: 'mpv' | 'chromium'; showDownloadTray?: boolean; downloadPath?: string; userName?: string; profileImage?: string | null }>
+  getAppSettings: () => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; browserTabEnabled?: boolean; openLinksInBrowserTab?: boolean; moviePlayerEngine?: 'mpv' | 'chromium'; showDownloadTray?: boolean; downloadPath?: string; userName?: string; profileImage?: string | null }>
   setUserProfile: (profile: { userName?: string; profileImage?: string | null }) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; showDownloadTray?: boolean; downloadPath?: string; userName?: string; profileImage?: string | null }>
   setLaunchFullscreen: (launchFullscreen: boolean) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; showDownloadTray?: boolean; downloadPath?: string }>
   setRememberOnlineProgress: (enabled: boolean) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; showDownloadTray?: boolean; downloadPath?: string }>
   setNotifyNewEpisodes: (enabled: boolean) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; showDownloadTray?: boolean; downloadPath?: string }>
-  setFocusTubeEnabled: (enabled: boolean) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; showDownloadTray?: boolean; downloadPath?: string }>
+  setFocusTubeEnabled: (enabled: boolean) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; browserTabEnabled?: boolean; openLinksInBrowserTab?: boolean; showDownloadTray?: boolean; downloadPath?: string }>
+  setBrowserTabEnabled: (enabled: boolean) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; browserTabEnabled?: boolean; openLinksInBrowserTab?: boolean; showDownloadTray?: boolean; downloadPath?: string }>
+  setOpenLinksInBrowserTab: (enabled: boolean) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; browserTabEnabled?: boolean; openLinksInBrowserTab?: boolean; showDownloadTray?: boolean; downloadPath?: string }>
   setMoviePlayerEngine: (engine: 'mpv' | 'chromium') => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; moviePlayerEngine?: 'mpv' | 'chromium'; showDownloadTray?: boolean; downloadPath?: string }>
   setShowDownloadTray: (enabled: boolean) => Promise<{ launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; showDownloadTray?: boolean; downloadPath?: string }>
   followSeries: (input: { tmdb_id: number; title?: string; poster_path?: string | null; backdrop_path?: string | null; overview?: string | null; season?: number | null; episode?: number | null }) => Promise<{ followed: boolean; isNew?: boolean; hasNewDrop?: boolean; dropSeason?: number; dropEpisode?: number }>
@@ -323,7 +337,7 @@ interface Api {
   getStreamContinueWatching: () => Promise<any[]>
   getStreamHistory: (limit?: number) => Promise<any[]>
   deleteStreamProgress: (tmdbId: number, mediaType: string, season?: number | null, episode?: number | null) => Promise<any>
-  onAppSettingsChanged: (callback: (settings: { launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; moviePlayerEngine?: 'mpv' | 'chromium'; showDownloadTray?: boolean; downloadPath?: string; userName?: string; profileImage?: string | null }) => void) => () => void
+  onAppSettingsChanged: (callback: (settings: { launchFullscreen: boolean; rememberOnlineProgress: boolean; notifyNewEpisodes: boolean; focusTubeEnabled: boolean; browserTabEnabled?: boolean; openLinksInBrowserTab?: boolean; moviePlayerEngine?: 'mpv' | 'chromium'; showDownloadTray?: boolean; downloadPath?: string; userName?: string; profileImage?: string | null }) => void) => () => void
   getTmdbReleaseInfo: (id: number, type: 'movie' | 'series') => Promise<import('./types').TmdbReleaseInfo | null>
   getTmdbPersonDetails: (personId: number) => Promise<import('./types').TmdbPersonDetails | null>
   discoverTmdbByKeyword: (keyword: string) => Promise<import('./types').TmdbDiscoverVibeResult[]>
@@ -433,6 +447,54 @@ interface Api {
   onMpvLoadVideo: (callback: (video: any) => void) => () => void
   onMpvPlayerClosed: (callback: (payload: { streamId?: string | null }) => void) => () => void
   onMpvStreamChanged: (callback: (streamId: string | null) => void) => () => void
+  // ─── Integrated Cinema Browser Tab ────────────────────────────────────────
+  browserGetState: () => Promise<import('../../shared/browserTypes').BrowserWorkspaceState>
+  browserSetHostState: (params: { tabActive: boolean; visible: boolean; bounds?: import('../../shared/browserTypes').BrowserViewportBounds }) => Promise<boolean>
+  browserCreateTab: (opts?: { url?: string; title?: string; autoSearch?: string; mediaContext?: any; activate?: boolean }) => Promise<import('../../shared/browserTypes').BrowserSubTabState>
+  browserSwitchTab: (tabId: string) => Promise<boolean>
+  browserCloseTab: (tabId: string) => Promise<boolean>
+  browserReopenClosedTab: () => Promise<import('../../shared/browserTypes').BrowserSubTabState | null>
+  browserNavigate: (params: { tabId: string; input: string; autoSearch?: string; mediaContext?: any }) => Promise<boolean>
+  browserGoBack: (tabId: string) => Promise<boolean>
+  browserGoForward: (tabId: string) => Promise<boolean>
+  browserReload: (tabId: string) => Promise<boolean>
+  browserStop: (tabId: string) => Promise<boolean>
+  browserTogglePin: (tabId: string) => Promise<boolean>
+  browserToggleMute: (tabId: string) => Promise<boolean>
+  browserDuplicateTab: (tabId: string) => Promise<import('../../shared/browserTypes').BrowserSubTabState | null>
+  browserCloseOtherTabs: (tabId: string) => Promise<boolean>
+  browserCloseTabsToRight: (tabId: string) => Promise<boolean>
+  browserShowTabContextMenu: (tabId: string) => Promise<boolean>
+  browserSetContextMatch: (params: {
+    tabId: string
+    match: import('../../shared/browserTypes').BrowserContextMatch | null
+  }) => Promise<boolean>
+  browserToggleShield: (tabId: string) => Promise<boolean>
+  browserSetAdblockConfig: (params: {
+    config: Partial<import('../../shared/browserTypes').BrowserAdblockConfig>
+    reloadActive?: boolean
+  }) => Promise<import('../../shared/browserTypes').BrowserAdblockConfig>
+  browserSetHomeLayout: (
+    layout: import('../../shared/browserTypes').BrowserHomeLayout
+  ) => Promise<import('../../shared/browserTypes').BrowserHomeLayout>
+  browserSetZoom: (params: { tabId: string; zoomFactor: number }) => Promise<boolean>
+  browserHibernateTab: (tabId: string) => Promise<boolean>
+  browserFindInPage: (params: { tabId: string; text: string; forward?: boolean; findNext?: boolean }) => Promise<boolean>
+  browserStopFind: (tabId: string) => Promise<boolean>
+  browserRescanMedia: (tabId: string) => Promise<import('../../shared/browserTypes').DetectedMediaItem[]>
+  browserDownloadDetected: (params: { tabId: string; url: string; label?: string }) => Promise<boolean>
+  browserPopOutTab: (tabId: string) => Promise<boolean>
+  browserOpenExternalTab: (tabId: string) => Promise<boolean>
+  browserAddShortcut: (params: { title: string; url: string }) => Promise<boolean>
+  browserRemoveShortcut: (shortcutId: string) => Promise<boolean>
+  browserClearHistory: () => Promise<boolean>
+  browserClearData: () => Promise<boolean>
+  browserOpenUrl: (params: { url: string; title?: string; autoSearch?: string; mediaContext?: any }) => Promise<import('../../shared/browserTypes').BrowserSubTabState>
+  onBrowserStateUpdated: (callback: (state: import('../../shared/browserTypes').BrowserWorkspaceState) => void) => () => void
+  onBrowserFindResult: (callback: (payload: { tabId: string; activeMatchOrdinal: number; matches: number; finalUpdate: boolean }) => void) => () => void
+  onBrowserShortcut: (callback: (payload: { action: string }) => void) => () => void
+  onBrowserPlayStreamRequest: (callback: (payload: { url: string; title?: string; referrer?: string }) => void) => () => void
+  onBrowserDownloadStarted: (callback: (payload: { fileName: string; tabId?: string | null }) => void) => () => void
 
 }
 

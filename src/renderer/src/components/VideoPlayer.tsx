@@ -42,6 +42,8 @@ import {
 } from '../utils/trackPreferences'
 
 const isTorrentStreamPath = (filePath?: string | null) => Boolean(filePath?.startsWith('torrent://'))
+const isOnlineStreamPath = (filePath?: string | null) =>
+  Boolean(filePath && (filePath.startsWith('torrent://') || /^https?:\/\//i.test(filePath)))
 const getVideoSourceUrl = (filePath: string) => (
   isTorrentStreamPath(filePath) ? filePath : `media://file/${encodeURIComponent(filePath)}`
 )
@@ -389,6 +391,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   const currentVideoRef = useRef<Video>(video)
   currentVideoRef.current = currentVideo
   const isTorrentStream = isTorrentStreamPath(currentVideo.file_path)
+  const isOnlineStream = isOnlineStreamPath(currentVideo.file_path)
   const [isSeeking, setIsSeeking] = useState(false)
   const isSeekingRef = useRef(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
@@ -485,10 +488,13 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   }
   const [isBuffering, setIsBuffering] = useState(false)
   const [playbackError, setPlaybackError] = useState<string | null>(null)
-  const [isTorrentLoading, setIsTorrentLoading] = useState(isTorrentStream)
+  const [isTorrentLoading, setIsTorrentLoading] = useState(isOnlineStream)
   const [torrentBuffering, setTorrentBuffering] = useState(false)
   const [torrentLoadProgress, setTorrentLoadProgress] = useState(0)
   const [torrentLoadingFading, setTorrentLoadingFading] = useState(false)
+  const [torrentProgressCycle, setTorrentProgressCycle] = useState(0)
+  const [logoLoadFailed, setLogoLoadFailed] = useState(false)
+  const [backdropLoadFailed, setBackdropLoadFailed] = useState(false)
   const torrentOverlayTimersRef = useRef<{ fade?: number; hide?: number }>({})
   const showTorrentOverlay = isTorrentLoading || torrentBuffering
 
@@ -504,17 +510,17 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   }
 
   useEffect(() => {
-    if (showTorrentOverlay && isTorrentStream) {
+    if (showTorrentOverlay && isOnlineStream) {
       setTorrentLoadProgress(0)
-      // Small delay to ensure the DOM paints 0% (with transition: none) before
-      // we apply the 95% target and the long CSS transition. This makes the
-      // fill glide smoothly without stuttering or looping abruptly.
-      const timer = setTimeout(() => {
+      // Double rAF / small delay ensures the DOM paints 0% (with transition: none)
+      // before we apply the 95% target and the long CSS transition.
+      const timer = window.setTimeout(() => {
         setTorrentLoadProgress(95)
       }, 50)
       return () => clearTimeout(timer)
     }
-  }, [showTorrentOverlay, isTorrentStream])
+    return undefined
+  }, [showTorrentOverlay, isOnlineStream, torrentProgressCycle])
 
   const [audioTracks, setAudioTracks] = useState<any[]>([])
   const [selectedAudioId, setSelectedAudioId] = useState<string>('')
@@ -2165,10 +2171,13 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     setShowAllAudioInfo(false)
 
     clearTorrentOverlayTimers()
-    setIsTorrentLoading(isTorrentStreamPath(currentVideo.file_path))
+    setIsTorrentLoading(isOnlineStreamPath(currentVideo.file_path))
     setTorrentBuffering(false)
     setTorrentLoadingFading(false)
     setTorrentLoadProgress(0)
+    setTorrentProgressCycle(c => c + 1)
+    setLogoLoadFailed(false)
+    setBackdropLoadFailed(false)
 
     fetchProgress()
     checkNextEpisode(currentVideo)
@@ -5776,6 +5785,17 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
         lastTimeUpdateRef.current = now
       }
       timeRef.current = el.currentTime
+      if (
+        isOnlineStream &&
+        (isTorrentLoading || torrentBuffering) &&
+        !torrentOverlayTimersRef.current.fade &&
+        el.currentTime > 0 &&
+        !el.paused &&
+        el.readyState >= 3 &&
+        !startupPlaybackPendingRef.current
+      ) {
+        tryDismissTorrentOverlay()
+      }
     }
   }
 
@@ -5846,17 +5866,40 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   const enterTorrentBufferingOverlay = () => {
     clearTorrentOverlayTimers()
     setTorrentLoadingFading(false)
-    if (isTorrentLoading) {
-      setTorrentLoadProgress((prev) => (prev >= 100 ? 0 : prev))
-    } else {
+    if (!isTorrentLoading) {
       setTorrentBuffering(true)
-      setTorrentLoadProgress(0)
+    }
+    setTorrentLoadProgress(0)
+    setTorrentProgressCycle(c => c + 1)
+  }
+
+  const tryDismissTorrentOverlay = () => {
+    if (!isOnlineStream || (!isTorrentLoading && !torrentBuffering)) return
+    if (torrentOverlayTimersRef.current.fade !== undefined) return
+    const activeEl = videoRef.current
+    const streamStillLoading = isMpvMode
+      ? (!mpvAdapterRef.current || mpvAdapterRef.current.paused || mpvAdapterRef.current.isPausedForCache)
+      : (startupPlaybackPendingRef.current || !activeEl || activeEl.paused || activeEl.readyState < 3)
+    if (!streamStillLoading) {
+      clearTorrentOverlayTimers()
+      setTorrentLoadingFading(false)
+      setTorrentLoadProgress(100)
+      torrentOverlayTimersRef.current.fade = window.setTimeout(() => {
+        setTorrentLoadingFading(true)
+      }, 400)
+      torrentOverlayTimersRef.current.hide = window.setTimeout(() => {
+        setIsTorrentLoading(false)
+        setTorrentBuffering(false)
+        setTorrentLoadingFading(false)
+        setTorrentLoadProgress(0)
+        torrentOverlayTimersRef.current = {}
+      }, 1100)
     }
   }
 
   const handleVideoStalled = () => {
     if (startupExternalAudioBarrierRef.current || externalAudioSeekBarrierRef.current) return
-    if (isTorrentStream) {
+    if (isOnlineStream) {
       enterTorrentBufferingOverlay()
     } else {
       showBufferingIndicatorSoon()
@@ -5866,7 +5909,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
 
   const handleVideoWaiting = () => {
     if (startupExternalAudioBarrierRef.current || externalAudioSeekBarrierRef.current) return
-    if (isTorrentStream) {
+    if (isOnlineStream) {
       enterTorrentBufferingOverlay()
     } else {
       showBufferingIndicatorSoon()
@@ -5882,26 +5925,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
     if (activeEl && !activeEl.paused) {
       setIsPlaying(true)
     }
-    if (isTorrentStream && (isTorrentLoading || torrentBuffering)) {
-      const streamStillLoading = isMpvMode
-        ? (!mpvAdapterRef.current || mpvAdapterRef.current.paused || mpvAdapterRef.current.isPausedForCache)
-        : (startupPlaybackPendingRef.current || !activeEl || activeEl.paused || activeEl.readyState < 3)
-      if (!streamStillLoading) {
-        clearTorrentOverlayTimers()
-        setTorrentLoadingFading(false)
-        setTorrentLoadProgress(100)
-        torrentOverlayTimersRef.current.fade = window.setTimeout(() => {
-          setTorrentLoadingFading(true)
-        }, 400)
-        torrentOverlayTimersRef.current.hide = window.setTimeout(() => {
-          setIsTorrentLoading(false)
-          setTorrentBuffering(false)
-          setTorrentLoadingFading(false)
-          setTorrentLoadProgress(0)
-          torrentOverlayTimersRef.current = {}
-        }, 1100)
-      }
-    }
+    tryDismissTorrentOverlay()
     hideBufferingIndicator()
     cancelDelayedAudioPause()
     if (!isMpvMode) {
@@ -5924,6 +5948,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   const handleVideoCanPlay = () => {
     hideBufferingIndicator()
     cancelDelayedAudioPause()
+    tryDismissTorrentOverlay()
     if (crossFadeRef.current) {
       setCrossFade(false)
     }
@@ -6144,36 +6169,45 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
       compact={isCompactOverlay}
     />
   )
+  const streamOverlayTitle =
+    currentVideo.title ||
+    (currentVideo as any).series_name ||
+    (currentVideo as any).name ||
+    'Loading Stream'
+  const useLogoArtwork = Boolean(currentVideo.logo_path && !logoLoadFailed)
   const torrentLoadingOverlayNode = (isTorrentLoading || torrentBuffering) ? (
     <div
       className={`absolute inset-0 z-30 overflow-hidden flex flex-col items-center justify-center transition-opacity duration-700 ease-out ${torrentLoadingFading ? 'opacity-0 pointer-events-none' : 'opacity-100'} ${isTorrentLoading ? 'bg-[#080d16]' : 'bg-black/80 backdrop-blur-md'}`}
     >
       {/* Backdrop */}
-      {isTorrentLoading && currentVideo.backdrop_path && (
+      {isTorrentLoading && currentVideo.backdrop_path && !backdropLoadFailed && (
         <img
           src={getArtworkUrl(currentVideo.backdrop_path, 'w1280') || ''}
           alt=""
+          onError={() => setBackdropLoadFailed(true)}
           className="absolute inset-0 w-full h-full object-cover opacity-[0.25] blur-[8px] scale-[1.05]"
         />
       )}
 
       {/* Logo or Title */}
       <div
-        className={`relative z-10 w-full flex items-center justify-center drop-shadow-2xl ${isCompactOverlay ? 'max-w-[78%] px-4' : 'max-w-xl px-12'}`}
+        className={`relative z-10 w-full flex flex-col items-center justify-center gap-5 drop-shadow-2xl ${isCompactOverlay ? 'max-w-[78%] px-4' : 'max-w-xl px-12'}`}
         style={{ animation: 'torrent-logo-breathe 3s ease-in-out infinite' }}
       >
-        {currentVideo.logo_path ? (
+        {useLogoArtwork ? (
           <div className="relative w-full flex items-center justify-center">
             {/* Base Logo (Grayscale, Faded) */}
             <img
               src={getArtworkUrl(currentVideo.logo_path, 'original') || ''}
               alt=""
+              onError={() => setLogoLoadFailed(true)}
               className={`w-full object-contain opacity-25 grayscale ${isCompactOverlay ? 'max-h-[84px]' : 'max-h-[160px]'}`}
             />
             {/* Reveal Logo (Full Color) */}
             <img
               src={getArtworkUrl(currentVideo.logo_path, 'original') || ''}
               alt=""
+              onError={() => setLogoLoadFailed(true)}
               className={`absolute inset-0 w-full object-contain ${isCompactOverlay ? 'max-h-[84px]' : 'max-h-[160px]'}`}
               style={{
                 clipPath: `polygon(0% 0%, ${torrentLoadProgress}% 0%, ${torrentLoadProgress}% 100%, 0% 100%)`,
@@ -6184,10 +6218,10 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
             />
           </div>
         ) : (
-          <div className={`relative text-center w-full flex justify-center ${isCompactOverlay ? 'px-2' : 'max-w-2xl px-8'}`}>
-            <h1 className={`font-black text-white/25 tracking-wider uppercase drop-shadow-xl m-0 ${isCompactOverlay ? 'text-xl leading-tight line-clamp-2' : 'text-4xl md:text-5xl'}`}>{currentVideo.title || currentVideo.series_name}</h1>
+          <div className={`relative text-center w-full flex items-center justify-center ${isCompactOverlay ? 'px-2' : 'max-w-2xl px-8'}`}>
+            <h1 className={`font-black text-white/25 tracking-wider uppercase drop-shadow-xl m-0 ${isCompactOverlay ? 'text-xl leading-tight line-clamp-2' : 'text-4xl md:text-5xl'}`}>{streamOverlayTitle}</h1>
             <h1
-              className={`absolute font-black text-white tracking-wider uppercase drop-shadow-xl m-0 ${isCompactOverlay ? 'text-xl leading-tight line-clamp-2' : 'text-4xl md:text-5xl'}`}
+              className={`absolute inset-0 flex items-center justify-center font-black text-white tracking-wider uppercase drop-shadow-xl m-0 ${isCompactOverlay ? 'text-xl leading-tight line-clamp-2 px-2' : 'text-4xl md:text-5xl px-8'}`}
               style={{
                 clipPath: `polygon(0% 0%, ${torrentLoadProgress}% 0%, ${torrentLoadProgress}% 100%, 0% 100%)`,
                 transition: torrentLoadProgress === 0
@@ -6195,14 +6229,19 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
                   : (torrentLoadProgress === 100 ? 'clip-path 0.4s ease-out' : 'clip-path 30s cubic-bezier(0.1, 0.8, 0.2, 1)')
               }}
             >
-              {currentVideo.title || currentVideo.series_name}
+              {streamOverlayTitle}
             </h1>
           </div>
+        )}
+        {!isCompactOverlay && (
+          <p className="text-[11px] font-medium tracking-[0.2em] uppercase text-white/45">
+            {isTorrentLoading ? 'Connecting to stream...' : 'Buffering...'}
+          </p>
         )}
       </div>
     </div>
   ) : null
-  const bufferingOverlayNode = (isBuffering && !isTorrentStream) ? (
+  const bufferingOverlayNode = (isBuffering && !isOnlineStream) ? (
     <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/20 pointer-events-none">
       <div className={`${isCompactOverlay ? 'w-8 h-8 border-2' : 'w-16 h-16 border-4'} border-primary border-t-transparent rounded-full animate-spin`} />
     </div>

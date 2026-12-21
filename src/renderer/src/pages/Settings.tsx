@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { FolderOpen, Trash2, Plus, HardDrive, AlertTriangle, Check, X as CloseIcon, Maximize2, Download, Upload, Image as ImageIcon, Wifi, Bell, Compass, RotateCcw, Sun, Moon, Sparkles, Palette, ChevronDown, ChevronUp, Play, Star, Film, Wind, Sliders, Waves, Search, PanelTop, Pencil, Settings as SettingsIcon } from 'lucide-react'
+import { FolderOpen, Trash2, Plus, HardDrive, AlertTriangle, Check, X as CloseIcon, Maximize2, Download, Upload, Image as ImageIcon, Wifi, Bell, Compass, RotateCcw, Sun, Moon, Sparkles, Palette, ChevronDown, ChevronUp, Play, Star, Film, Sliders, Waves, Search, PanelTop, Pencil, Settings as SettingsIcon } from 'lucide-react'
 import FocusTubeIcon from '../components/focus/FocusTubeIcon'
 import ProfilePictureModal from '../components/ProfilePictureModal'
 import PageHeader from '../components/PageHeader'
@@ -73,8 +73,6 @@ const Settings: React.FC = () => {
     activeButtonAccent,
     ftBrandLock,
     setFtBrandLock,
-    haloBreathing,
-    setHaloBreathing,
     fluidAmbient,
     setFluidAmbient,
     fluidAmbientStyle,
@@ -640,11 +638,8 @@ const Settings: React.FC = () => {
   const showFluidAmbient = matchesSearch(
     `atmospheric cinematic studio ambient lighting dynamic fluid light native webgl zero-lag real-time silk mesh wave lighting shader 30 fps virtual buffer auto-sleeps video playback style instant live preview ${fluidStylesText}`
   )
-  const showHaloBreathing = matchesSearch(
-    'atmospheric cinematic studio ambient lighting organic breathing pulse slow 12-second gentle living background halo orbs'
-  )
   const showAmbientCategory1 =
-    showAmbientPalette || showHaloIntensity || showHaloDiffusion || showHaloChroma || showFluidAmbient || showHaloBreathing
+    showAmbientPalette || showHaloIntensity || showHaloDiffusion || showHaloChroma || showFluidAmbient
 
   const showButtonPalette = matchesSearch(
     `atmospheric cinematic studio 2. ui controls interactive accents buttons palette signature crimson red custom adaptive ambient independent color ${accentNamesText}`
@@ -1389,45 +1384,6 @@ const Settings: React.FC = () => {
                     </div>
                   )}
                   </>
-                  )}
-
-                  {/* 1.5 Organic Breathing Pulse */}
-                  {showHaloBreathing && (
-                  <div className="flex items-center justify-between gap-6 p-4 rounded-2xl border border-white/5 bg-white/[0.02]">
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <div className={iconBoxClass}>
-                        <Wind size={17} style={{ color: contrastAccentHex }} />
-                      </div>
-                      <div className="min-w-0">
-                        <h5 className="text-xs font-black text-white uppercase tracking-tight">
-                          Organic Breathing Pulse
-                        </h5>
-                        <p className="mt-0.5 text-[11px] font-medium leading-4 text-white/35">
-                          {fluidAmbient
-                            ? 'Paused automatically while Dynamic Fluid Light is enabled (applies to classic ambient halo orbs).'
-                            : haloIntensity === 'stealth'
-                              ? 'Inactive while Halo Intensity is set to Stealth (orbs are hidden).'
-                              : 'Slow 12-second gentle living pulse for the classic ambient halo orbs across the application.'}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={haloBreathing}
-                      disabled={fluidAmbient || haloIntensity === 'stealth'}
-                      onClick={() => setHaloBreathing(!haloBreathing)}
-                      className={`settings-switch relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:cursor-not-allowed disabled:opacity-40 ${
-                        haloBreathing ? 'bg-primary' : 'bg-white/10'
-                      }`}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                          haloBreathing ? 'translate-x-5' : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
-                  </div>
                   )}
                 </div>
                 )}

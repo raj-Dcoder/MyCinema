@@ -4505,7 +4505,7 @@
 }
 
 /* ------------------------------------------------------------------ */
-/* 23. FOCUS TUBE BRAND LOCK & AMBIENT BREATHING ANIMATION           */
+/* 23. FOCUS TUBE BRAND LOCK                                         */
 /* ------------------------------------------------------------------ */
 
 /* Focus Tube Brand Lock (keeps authentic YouTube Red & neutral controls) */
@@ -4513,23 +4513,6 @@
   --c-accent: 229 9 20 !important;
   --c-accent-hex: #e50914 !important;
   --c-accent-secondary: 185 28 28 !important;
-}
-
-/* Organic Ambient Breathing Animation */
-@keyframes haloBreath {
-  0%, 100% {
-    transform: scale(1) translate3d(0, 0, 0);
-    opacity: 0.88;
-  }
-  50% {
-    transform: scale(1.05) translate3d(0, -6px, 0);
-    opacity: 1;
-  }
-}
-
-.animate-halo-breath {
-  animation: haloBreath 12s ease-in-out infinite;
-  will-change: transform, opacity;
 }
 
 /* ------------------------------------------------------------------ */

@@ -13,7 +13,25 @@ export interface FtSponsorSegment {
   end: number
 }
 
+export interface FtSeekbarSegment {
+  index: number
+  start: number
+  end: number
+  title: string
+  startPct: number
+  widthPct: number
+}
+
+export interface FtSeekFeedback {
+  id: number
+  originTime: number
+  targetTime: number
+  deltaSeconds: number
+  direction: 'forward' | 'backward'
+}
+
 const TIMESTAMP_RE = /(?:^|[\s(\[])(?:(\d{1,2}):)?([0-5]?\d):([0-5]\d)(?=[\s)\].,;!?:-]|$)/
+const END_RANGE_PREFIX_RE = /^\s*(?:[-–—~]|to\b)\s*(?:(\d{1,2}):)?([0-5]?\d):([0-5]\d)\s*[-–—:|.)\]]*\s*/i
 
 export function parseTimestampToSeconds(value: string): number | null {
   const match = /^\s*(?:(\d{1,2}):)?([0-5]?\d):([0-5]\d)\s*$/.exec(value)
@@ -35,8 +53,9 @@ export function formatChapterTime(seconds: number): string {
 }
 
 /**
- * Parses YouTube-style chapters from a description. Rules mirror YouTube:
- * at least 3 timestamped lines, first starts near 0:00. Returns [] otherwise.
+ * Parses timestamps/chapters from a description. Supports standard YouTube
+ * chapters (2+ lines starting near 0:00) as well as 3+ timestamped sections
+ * even when the creator omitted an explicit 0:00 line.
  */
 export function parseChapters(description: string | null | undefined, duration: number | null): FtChapter[] {
   if (!description) return []
@@ -51,7 +70,10 @@ export function parseChapters(description: string | null | undefined, duration: 
     if (typeof duration === 'number' && duration > 0 && seconds >= duration) continue
     // Title = text after the timestamp, or before it if timestamp trails.
     const tsIndex = line.indexOf(tsMatch[0].trim())
-    let title = (line.slice(tsIndex + tsMatch[0].trim().length) || '').replace(/^[\s\-–—:|.)\]]+/, '').trim()
+    let title = (line.slice(tsIndex + tsMatch[0].trim().length) || '')
+      .replace(END_RANGE_PREFIX_RE, '')
+      .replace(/^[\s\-–—:|.)\]]+/, '')
+      .trim()
     if (!title) {
       title = line.slice(0, tsIndex).replace(/[\s\-–—:|([\]]+$/, '').trim()
     }
@@ -61,9 +83,84 @@ export function parseChapters(description: string | null | undefined, duration: 
     chapters.push({ start: seconds, title: title.slice(0, 120) })
   }
   chapters.sort((a, b) => a.start - b.start)
-  if (chapters.length < 3) return []
-  if (chapters[0].start > 10) return []
+  if (chapters.length < 2) return []
+  if (chapters[0].start > 10) {
+    if (chapters.length < 3) return []
+    return [{ start: 0, title: 'Intro' }, ...chapters]
+  }
   return chapters
+}
+
+/**
+ * Converts parsed chapters into contiguous percentage segments covering [0, duration]
+ * so the seekbar can render fragmented chapter bars with gaps and hover tooltips.
+ */
+export function buildSeekbarSegments(chapters: FtChapter[], duration: number | null): FtSeekbarSegment[] {
+  if (duration === null || !Number.isFinite(duration) || duration <= 0 || chapters.length < 2) {
+    return []
+  }
+  const valid: FtChapter[] = []
+  const seenStarts = new Set<number>()
+  for (const ch of [...chapters].sort((a, b) => a.start - b.start)) {
+    if (!Number.isFinite(ch.start) || ch.start < 0 || ch.start >= duration) continue
+    if (seenStarts.has(ch.start)) continue
+    seenStarts.add(ch.start)
+    valid.push(ch)
+  }
+  if (valid.length < 2) return []
+
+  const segments: FtSeekbarSegment[] = []
+  for (let i = 0; i < valid.length; i += 1) {
+    const start = i === 0 ? 0 : valid[i].start
+    const end = i < valid.length - 1 ? valid[i + 1].start : duration
+    if (end <= start) continue
+    segments.push({
+      index: segments.length,
+      start,
+      end,
+      title: valid[i].title,
+      startPct: (start / duration) * 100,
+      widthPct: ((end - start) / duration) * 100,
+    })
+  }
+  return segments.length >= 2 ? segments : []
+}
+
+export function findSeekbarSegmentIndex(segments: FtSeekbarSegment[], seconds: number): number {
+  if (segments.length === 0) return -1
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]
+    if (seconds < seg.end || i === segments.length - 1) return i
+  }
+  return segments.length - 1
+}
+
+export function formatSeekDelta(deltaSeconds: number): string {
+  const rounded = Math.round(deltaSeconds)
+  if (rounded === 0) return '0s'
+  const sign = rounded > 0 ? '+' : '-'
+  const abs = Math.abs(rounded)
+  if (abs <= 90) return `${sign}${abs}s`
+  return `${sign}${formatChapterTime(abs)}`
+}
+
+export function computeSeekFeedbackNext(
+  prev: FtSeekFeedback | null,
+  fromTime: number,
+  toTime: number,
+  direction: 'forward' | 'backward',
+  id: number,
+): FtSeekFeedback | null {
+  const originTime = prev && prev.direction === direction ? prev.originTime : fromTime
+  const deltaSeconds = Math.round(toTime - originTime)
+  if (deltaSeconds === 0) return null
+  return {
+    id,
+    originTime,
+    targetTime: toTime,
+    deltaSeconds,
+    direction,
+  }
 }
 
 export function getActiveChapterIndex(chapters: FtChapter[], currentTime: number): number {

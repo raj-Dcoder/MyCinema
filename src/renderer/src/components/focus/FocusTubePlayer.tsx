@@ -8,6 +8,8 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   ExternalLink,
   FileText,
   FolderPlus,
@@ -30,21 +32,27 @@ import {
   SkipForward,
   Subtitles,
   ThumbsUp,
+  Trash2,
   Volume2,
   VolumeX,
   X,
   Zap,
   Sparkles,
 } from 'lucide-react'
-import type { FtCategory, FtComment, FtVideo, FtVideoChannel } from '../../types'
+import type { FtCategory, FtChannel, FtComment, FtVideo, FtVideoChannel } from '../../types'
 import { useTheme } from '../../theme/ThemeContext'
 import { categoryDot, embedUrl, formatAgo, formatDuration, formatPublishedExact, formatViews, thumbnailUrl, watchUrl, PIP_QUALITY_PREF_KEY, DEFAULT_PIP_QUALITY } from '../../utils/focusTube'
 import {
   parseChapters,
+  buildSeekbarSegments,
+  findSeekbarSegmentIndex,
+  formatSeekDelta,
+  computeSeekFeedbackNext,
   getActiveChapterIndex,
   sponsorLabel,
   splitDescription,
   formatChapterTime,
+  type FtSeekFeedback,
   type FtSponsorSegment,
 } from '../../utils/focusCinema'
 
@@ -76,10 +84,13 @@ interface FocusTubePlayerProps {
   isSearchQueue?: boolean
   isChannelSubscribed?: boolean
   subscribedChannelIds?: Set<string>
+  subscribedChannels?: FtChannel[]
   onSubscribeChannel?: (
     channel: { channelId: string; title: string; handle?: string | null; avatarUrl?: string | null; videoId?: string },
     categoryId?: number
   ) => Promise<void> | void
+  onUpdateChannelCategories?: (channelId: string, categoryIds: number[]) => Promise<void> | void
+  onUnsubscribeChannel?: (channelId: string) => Promise<void> | void
 }
 
 // YouTube player states (see IFrame Player API reference).
@@ -447,7 +458,10 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
   isSearchQueue,
   isChannelSubscribed = true,
   subscribedChannelIds,
+  subscribedChannels,
   onSubscribeChannel,
+  onUpdateChannelCategories,
+  onUnsubscribeChannel,
 }) => {
   const { ftBrandLock } = useTheme()
   const iframeRef = useRef<HTMLIFrameElement>(null)
@@ -569,6 +583,9 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
   isFullscreenRef.current = isFullscreen
   const fsActive = isFullscreen
   const [scrubTime, setScrubTime] = useState<number | null>(null)
+  const [scrubOriginTime, setScrubOriginTime] = useState<number | null>(null)
+  const [hoverTime, setHoverTime] = useState<number | null>(null)
+  const [seekFeedback, setSeekFeedback] = useState<FtSeekFeedback | null>(null)
   // In-app mini player: docks the SAME iframe to the bottom-right corner so
   // playback continues while the user browses MyCinema. Unlike OS PiP this
   // never leaves the app and never remounts the iframe (no restart).
@@ -595,7 +612,11 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
   const [subscribePopoverOpen, setSubscribePopoverOpen] = useState(false)
   const [subscribingCatId, setSubscribingCatId] = useState<number | null>(null)
   const [optimisticSubscribedIds, setOptimisticSubscribedIds] = useState<Set<string>>(() => new Set())
+  const [optimisticUnsubscribedIds, setOptimisticUnsubscribedIds] = useState<Set<string>>(() => new Set())
+  const [optimisticCategoryOverrides, setOptimisticCategoryOverrides] = useState<Record<string, number[]>>({})
   const [selectedSubscribeChannelId, setSelectedSubscribeChannelId] = useState<string>('')
+  const [confirmUnsubChannelId, setConfirmUnsubChannelId] = useState<string | null>(null)
+  const [unsubscribingChannel, setUnsubscribingChannel] = useState(false)
   const [subscribeError, setSubscribeError] = useState<string | null>(null)
   const [showNewCatInput, setShowNewCatInput] = useState(false)
   const [newCatName, setNewCatName] = useState('')
@@ -639,6 +660,9 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
   const bridgeUpRef = useRef(false)
   const lastSkipRef = useRef<string | null>(null)
   const skipToastTimerRef = useRef<number>(0)
+  const seekFeedbackRef = useRef<FtSeekFeedback | null>(null)
+  const seekFeedbackTimerRef = useRef<number>(0)
+  const scrubOriginRef = useRef<number | null>(null)
   const barRef = useRef<HTMLDivElement>(null)
   const scrubbingRef = useRef(false)
   const seekLockRef = useRef<{ target: number; until: number } | null>(null)
@@ -736,6 +760,11 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
     () => (chapters.length ? getActiveChapterIndex(chapters, currentTime) : 0),
     [chapters, currentTime],
   )
+  const seekbarSegments = useMemo(
+    () => buildSeekbarSegments(chapters, duration),
+    [chapters, duration],
+  )
+  const activeChapter = chapters.length > 0 ? chapters[activeChapterIndex] ?? null : null
 
   // ── Auto-scroll Chapters to Active Chapter (Official YouTube Behavior) ────
   useEffect(() => {
@@ -816,6 +845,40 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
   const progressRatio = duration !== null && duration > 0
     ? Math.min(1, Math.max(0, displayTime / duration))
     : 0
+  const previewTime = scrubTime ?? hoverTime
+  const previewRatio = previewTime !== null && duration !== null && duration > 0
+    ? Math.min(1, Math.max(0, previewTime / duration))
+    : null
+  const hoveredSegmentIndex = useMemo(
+    () => (previewTime !== null ? findSeekbarSegmentIndex(seekbarSegments, previewTime) : -1),
+    [seekbarSegments, previewTime],
+  )
+  const activeDeltaSpan = useMemo(() => {
+    if (scrubTime !== null && scrubOriginTime !== null) {
+      const delta = Math.round(scrubTime - scrubOriginTime)
+      if (delta !== 0) {
+        return {
+          originTime: scrubOriginTime,
+          targetTime: scrubTime,
+          start: Math.min(scrubOriginTime, scrubTime),
+          end: Math.max(scrubOriginTime, scrubTime),
+          deltaSeconds: delta,
+          direction: (delta >= 0 ? 'forward' : 'backward') as 'forward' | 'backward',
+        }
+      }
+    }
+    if (seekFeedback) {
+      return {
+        originTime: seekFeedback.originTime,
+        targetTime: seekFeedback.targetTime,
+        start: Math.min(seekFeedback.originTime, seekFeedback.targetTime),
+        end: Math.max(seekFeedback.originTime, seekFeedback.targetTime),
+        deltaSeconds: seekFeedback.deltaSeconds,
+        direction: seekFeedback.direction,
+      }
+    }
+    return null
+  }, [scrubTime, scrubOriginTime, seekFeedback])
 
   const post = useCallback((id: number, func: string, args: unknown[] = []) => {
     const target = iframeRef.current?.contentWindow
@@ -915,6 +978,7 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
 
   useEffect(() => () => window.clearTimeout(skipToastTimerRef.current), [])
   useEffect(() => () => window.clearTimeout(speedToastTimerRef.current), [])
+  useEffect(() => () => window.clearTimeout(seekFeedbackTimerRef.current), [])
 
   const flashSpeedToast = useCallback((text: string) => {
     window.clearTimeout(speedToastTimerRef.current)
@@ -1286,6 +1350,12 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
     setSettingsTab('speed')
     settingsTabRef.current = 'speed'
     setScrubTime(null)
+    setScrubOriginTime(null)
+    scrubOriginRef.current = null
+    setHoverTime(null)
+    seekFeedbackRef.current = null
+    setSeekFeedback(null)
+    window.clearTimeout(seekFeedbackTimerRef.current)
     scrubbingRef.current = false
     setActualQuality(null)
     setAvailableQualities([])
@@ -1298,7 +1368,11 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
     setThumbOk(true)
     setErrorText(null)
     setOptimisticSubscribedIds(new Set())
+    setOptimisticUnsubscribedIds(new Set())
+    setOptimisticCategoryOverrides({})
     setSelectedSubscribeChannelId('')
+    setConfirmUnsubChannelId(null)
+    setUnsubscribingChannel(false)
     setSubscribeError(null)
     setSubscribePopoverOpen(false)
     setShowNewCatInput(false)
@@ -2215,8 +2289,19 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
 
   const isSingleChannelSub = useCallback((channelId?: string | null) => {
     if (!channelId) return false
-    return Boolean(subscribedChannelIds?.has(channelId) || optimisticSubscribedIds.has(channelId))
-  }, [subscribedChannelIds, optimisticSubscribedIds])
+    if (optimisticUnsubscribedIds.has(channelId)) return false
+    if (optimisticSubscribedIds.has(channelId)) return true
+    return Boolean(subscribedChannelIds?.has(channelId) || subscribedChannels?.some((c) => c.channelId === channelId))
+  }, [subscribedChannelIds, subscribedChannels, optimisticSubscribedIds, optimisticUnsubscribedIds])
+
+  const getChannelCategoryIds = useCallback((channelId?: string | null): number[] => {
+    if (!channelId || !isSingleChannelSub(channelId)) return []
+    if (channelId in optimisticCategoryOverrides) {
+      return optimisticCategoryOverrides[channelId]
+    }
+    const found = subscribedChannels?.find((c) => c.channelId === channelId)
+    return Array.isArray(found?.categoryIds) ? found.categoryIds : []
+  }, [isSingleChannelSub, optimisticCategoryOverrides, subscribedChannels])
 
   const activeSubscribeChannel = useMemo<FtVideoChannel>(() => {
     if (selectedSubscribeChannelId) {
@@ -2227,11 +2312,23 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
     return firstUnsubscribed || resolvedChannels[0]
   }, [resolvedChannels, selectedSubscribeChannelId, isSingleChannelSub])
 
-  const allResolvedSubscribed = useMemo(() => {
-    const withId = resolvedChannels.filter((c) => Boolean(c.channelId))
-    if (withId.length === 0) return isChannelSubscribed && optimisticSubscribedIds.size > 0
-    return withId.every((c) => isSingleChannelSub(c.channelId))
-  }, [resolvedChannels, isChannelSubscribed, optimisticSubscribedIds, isSingleChannelSub])
+  const resolvedWithId = useMemo(
+    () => resolvedChannels.filter((c) => Boolean(c.channelId)),
+    [resolvedChannels],
+  )
+
+  const subscribedCollabCount = useMemo(
+    () => resolvedWithId.filter((c) => isSingleChannelSub(c.channelId)).length,
+    [resolvedWithId, isSingleChannelSub],
+  )
+
+  const anyResolvedSubscribed = useMemo(() => {
+    if (resolvedWithId.length === 0) {
+      if (video.channelId && optimisticUnsubscribedIds.has(video.channelId)) return false
+      return isChannelSubscribed || optimisticSubscribedIds.size > 0
+    }
+    return subscribedCollabCount > 0
+  }, [resolvedWithId, subscribedCollabCount, isChannelSubscribed, optimisticSubscribedIds, optimisticUnsubscribedIds, video.channelId])
 
   const primaryChannel = resolvedChannels[0]
 
@@ -2245,12 +2342,26 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
   const handleSelectSubscribeCategory = useCallback(async (catId: number) => {
     setSubscribingCatId(catId)
     setSubscribeError(null)
+    setConfirmUnsubChannelId(null)
     const target = activeSubscribeChannel
+    const targetId = target?.channelId || ''
+    const alreadySub = isSingleChannelSub(targetId)
+
     try {
+      if (alreadySub && targetId && onUpdateChannelCategories) {
+        const currentIds = getChannelCategoryIds(targetId)
+        const nextIds = currentIds.includes(catId)
+          ? currentIds.filter((id) => id !== catId)
+          : [...currentIds, catId]
+        setOptimisticCategoryOverrides((prev) => ({ ...prev, [targetId]: nextIds }))
+        await onUpdateChannelCategories(targetId, nextIds)
+        return
+      }
+
       if (onSubscribeChannel) {
         await onSubscribeChannel(
           {
-            channelId: target?.channelId || '',
+            channelId: targetId,
             title: target?.title || video.channelTitle,
             handle: target?.handle ?? null,
             avatarUrl: target?.avatarUrl ?? null,
@@ -2259,28 +2370,78 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
           catId,
         )
       }
-      if (target?.channelId) {
-        setOptimisticSubscribedIds((prev) => {
+      if (targetId) {
+        setOptimisticUnsubscribedIds((prev) => {
+          if (!prev.has(targetId)) return prev
           const next = new Set(prev)
-          next.add(target.channelId)
+          next.delete(targetId)
           return next
         })
+        setOptimisticSubscribedIds((prev) => {
+          const next = new Set(prev)
+          next.add(targetId)
+          return next
+        })
+        setOptimisticCategoryOverrides((prev) => ({ ...prev, [targetId]: [catId] }))
+        setSelectedSubscribeChannelId(targetId)
       }
-      const remainingUnsubscribed = resolvedChannels.find(
-        (c) => c.channelId && c.channelId !== target?.channelId && !isSingleChannelSub(c.channelId)
-      )
-      if (remainingUnsubscribed) {
-        setSelectedSubscribeChannelId(remainingUnsubscribed.channelId)
-      } else {
+      if (resolvedChannels.length <= 1) {
         setSubscribePopoverOpen(false)
         setShowNewCatInput(false)
       }
     } catch (err: any) {
-      setSubscribeError(err?.message || 'Could not subscribe to this channel')
+      if (alreadySub && targetId) {
+        setOptimisticCategoryOverrides((prev) => {
+          const next = { ...prev }
+          delete next[targetId]
+          return next
+        })
+      }
+      setSubscribeError(err?.message || 'Could not update subscription')
     } finally {
       setSubscribingCatId(null)
     }
-  }, [onSubscribeChannel, activeSubscribeChannel, video.channelTitle, video.videoId, resolvedChannels, isSingleChannelSub])
+  }, [onSubscribeChannel, onUpdateChannelCategories, activeSubscribeChannel, isSingleChannelSub, getChannelCategoryIds, video.channelTitle, video.videoId, resolvedChannels.length])
+
+  const handleUnsubscribeActiveChannel = useCallback(async () => {
+    const targetId = activeSubscribeChannel?.channelId || ''
+    if (!targetId || !onUnsubscribeChannel) return
+    if (confirmUnsubChannelId !== targetId) {
+      setConfirmUnsubChannelId(targetId)
+      setSubscribeError(null)
+      return
+    }
+    setUnsubscribingChannel(true)
+    setSubscribeError(null)
+    try {
+      await onUnsubscribeChannel(targetId)
+      setOptimisticSubscribedIds((prev) => {
+        if (!prev.has(targetId)) return prev
+        const next = new Set(prev)
+        next.delete(targetId)
+        return next
+      })
+      setOptimisticUnsubscribedIds((prev) => {
+        const next = new Set(prev)
+        next.add(targetId)
+        return next
+      })
+      setOptimisticCategoryOverrides((prev) => {
+        const next = { ...prev }
+        delete next[targetId]
+        return next
+      })
+      setConfirmUnsubChannelId(null)
+      if (resolvedChannels.length <= 1) {
+        setSubscribePopoverOpen(false)
+        setShowNewCatInput(false)
+      }
+    } catch (err: any) {
+      setSubscribeError(err?.message || 'Could not unsubscribe from this channel')
+    } finally {
+      setUnsubscribingChannel(false)
+    }
+  }, [activeSubscribeChannel, onUnsubscribeChannel, confirmUnsubChannelId, resolvedChannels.length])
 
   const handleCreateAndSubscribeCategory = useCallback(async (e: React.FormEvent) => {
     e.preventDefault()
@@ -2305,7 +2466,10 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
   const handleSeek = useCallback((seconds: number) => {
     pokeBottom()
     const prevTime = timeRef.current
-    const clamped = Math.max(0, seconds)
+    const maxDur = durationRef.current
+    const clamped = maxDur !== null && maxDur > 0
+      ? Math.min(maxDur, Math.max(0, seconds))
+      : Math.max(0, seconds)
     seekLockRef.current = { target: clamped, until: Date.now() + 2000 }
     timeRef.current = clamped
     setCurrentTime(clamped)
@@ -2319,7 +2483,7 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
     // and re-fetch, which is slow.  Instead we use loadVideoById with
     // startSeconds, which is exactly what happens when a card is clicked:
     // YouTube opens a fresh adaptive stream from that position immediately.
-    // For small keyboard seeks (J/L ±5s) the content is likely already buffered,
+    // For small keyboard seeks (J/L ±5-10s) the content is likely already buffered,
     // so seekTo() is fast enough and avoids the brief reload.
     const isBarSeek = barSeekRef.current
     barSeekRef.current = false
@@ -2357,9 +2521,40 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
     }
   }, [cmd, withBridge, pokeBottom])
 
+  // Relative keyboard/gesture skip: shows YouTube-style highlighted delta span
+  // and signed seconds pill directly on the seekbar, accumulating rapid taps
+  // in the same direction.
+  const handleRelativeSeek = useCallback((deltaSeconds: number) => {
+    const fromTime = timeRef.current
+    const maxDur = durationRef.current
+    const toTime = maxDur !== null && maxDur > 0
+      ? Math.min(maxDur, Math.max(0, fromTime + deltaSeconds))
+      : Math.max(0, fromTime + deltaSeconds)
+    handleSeek(toTime)
+    const nextFeedback = computeSeekFeedbackNext(
+      seekFeedbackRef.current,
+      fromTime,
+      toTime,
+      deltaSeconds >= 0 ? 'forward' : 'backward',
+      Date.now(),
+    )
+    seekFeedbackRef.current = nextFeedback
+    setSeekFeedback(nextFeedback)
+    window.clearTimeout(seekFeedbackTimerRef.current)
+    if (nextFeedback) {
+      seekFeedbackTimerRef.current = window.setTimeout(() => {
+        seekFeedbackRef.current = null
+        setSeekFeedback(null)
+      }, 1350)
+    }
+  }, [handleSeek])
+
   // Convenience: explicit large-seek (chapter/segment sidebar clicks) — always
   // uses the loadVideoById fast-path regardless of position delta.
   const handleBarSeek = useCallback((seconds: number) => {
+    window.clearTimeout(seekFeedbackTimerRef.current)
+    seekFeedbackRef.current = null
+    setSeekFeedback(null)
     barSeekRef.current = true
     handleSeek(seconds)
   }, [handleSeek])
@@ -2503,16 +2698,29 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
     try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* ignore */ }
     scrubbingRef.current = true
     barSeekRef.current = true
+    window.clearTimeout(seekFeedbackTimerRef.current)
+    seekFeedbackRef.current = null
+    setSeekFeedback(null)
+    scrubOriginRef.current = timeRef.current
+    setScrubOriginTime(timeRef.current)
     pokeBottom()
     const t = timeFromClientX(event.clientX)
-    if (t !== null) setScrubTime(t)
+    if (t !== null) {
+      setScrubTime(t)
+      setHoverTime(t)
+    }
   }, [duration, pokeBottom, timeFromClientX])
 
   const handleBarPointerMove = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (!scrubbingRef.current) return
     const t = timeFromClientX(event.clientX)
+    if (t !== null) setHoverTime(t)
+    if (!scrubbingRef.current) return
     if (t !== null) setScrubTime(t)
   }, [timeFromClientX])
+
+  const handleBarPointerLeave = useCallback(() => {
+    if (!scrubbingRef.current) setHoverTime(null)
+  }, [])
 
   const handleBarPointerUp = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (!scrubbingRef.current) return
@@ -2520,6 +2728,8 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
     barSeekRef.current = true
     try { event.currentTarget.releasePointerCapture(event.pointerId) } catch { /* ignore */ }
     const t = timeFromClientX(event.clientX)
+    scrubOriginRef.current = null
+    setScrubOriginTime(null)
     setScrubTime(null)
     if (t !== null) handleSeek(t)
     else { barSeekRef.current = false; pokeBottom() }
@@ -2689,16 +2899,26 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
           togglePlay()
           break
         case 'ArrowLeft':
+          event.preventDefault()
+          if (!isMinimizedRef.current) event.stopPropagation()
+          handleRelativeSeek(-5)
+          break
         case 'j':
         case 'J':
           event.preventDefault()
-          handleSeek(timeRef.current - 5)
+          if (!isMinimizedRef.current) event.stopPropagation()
+          handleRelativeSeek(-10)
           break
         case 'ArrowRight':
+          event.preventDefault()
+          if (!isMinimizedRef.current) event.stopPropagation()
+          handleRelativeSeek(5)
+          break
         case 'l':
         case 'L':
           event.preventDefault()
-          handleSeek(timeRef.current + 5)
+          if (!isMinimizedRef.current) event.stopPropagation()
+          handleRelativeSeek(10)
           break
         case 'ArrowUp':
           event.preventDefault()
@@ -2784,7 +3004,7 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
       document.removeEventListener('keydown', onKey, { capture: true })
       document.removeEventListener('keyup', onKeyUp, { capture: true })
     }
-  }, [togglePlay, handleSeek, handleVolume, toggleMute, toggleCaptions, toggleFullscreen, handleTogglePiP, handleClose, handleManualNext, exitVideoFullscreen, volume, showSettings, nudgeSpeed, enterHold2x, exitHold2x, isMinimized, transitionToMinimized])
+  }, [togglePlay, handleRelativeSeek, handleVolume, toggleMute, toggleCaptions, toggleFullscreen, handleTogglePiP, handleClose, handleManualNext, exitVideoFullscreen, volume, showSettings, nudgeSpeed, enterHold2x, exitHold2x, isMinimized, transitionToMinimized])
 
   // Either the flag already said so, or the embed told us mid-flight.
   if (!video.embeddable || refused) {
@@ -3469,38 +3689,184 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
                 aria-valuenow={Math.round(displayTime)}
                 tabIndex={bottomVisible ? 0 : -1}
                 onKeyDown={(e) => {
-                  if (e.key === 'ArrowLeft') { e.preventDefault(); handleSeek(displayTime - 5) }
-                  if (e.key === 'ArrowRight') { e.preventDefault(); handleSeek(displayTime + 5) }
+                  if (e.key === 'Home') { e.preventDefault(); handleBarSeek(0) }
                 }}
                 onPointerDown={handleBarPointerDown}
                 onPointerMove={handleBarPointerMove}
+                onPointerLeave={handleBarPointerLeave}
                 onPointerUp={handleBarPointerUp}
                 onPointerCancel={(e) => {
                   scrubbingRef.current = false
+                  scrubOriginRef.current = null
+                  setScrubOriginTime(null)
                   try { e.currentTarget.releasePointerCapture(e.pointerId) } catch { /* ignore */ }
                   setScrubTime(null)
+                  setHoverTime(null)
                 }}
-                className={`group relative flex h-5 cursor-pointer items-center touch-none ${bottomVisible ? 'pointer-events-auto' : 'pointer-events-none'}`}
+                className={`group relative flex h-6 cursor-pointer items-center touch-none ${bottomVisible ? 'pointer-events-auto' : 'pointer-events-none'}`}
               >
-                <div className="relative h-1.5 w-full overflow-visible rounded-full bg-white/20 transition-all group-hover:h-2">
+                {/* Hover / Scrub preview tooltip (chapter title + timestamp) */}
+                {previewTime !== null && previewRatio !== null && (
                   <div
-                    className="absolute inset-y-0 left-0 rounded-full bg-primary"
-                    style={{ width: `${progressRatio * 100}%` }}
-                  />
-                  {duration !== null && duration > 0 && sponsorSegments.map((seg, i) => (
+                    className="pointer-events-none absolute bottom-full mb-2.5 z-20 -translate-x-1/2 flex flex-col items-center"
+                    style={{ left: `clamp(48px, ${previewRatio * 100}%, calc(100% - 48px))` }}
+                  >
+                    <div className="flex flex-col items-center gap-0.5 rounded-lg border border-white/15 bg-black/90 px-2.5 py-1 shadow-2xl backdrop-blur-md">
+                      {hoveredSegmentIndex >= 0 && seekbarSegments[hoveredSegmentIndex] && (
+                        <span className="max-w-[220px] truncate text-[11px] font-bold text-white">
+                          {seekbarSegments[hoveredSegmentIndex].title}
+                        </span>
+                      )}
+                      <span className="text-[11px] font-semibold tabular-nums text-white/90">
+                        {formatChapterTime(previewTime)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Track: Fragmented by chapters when available, continuous otherwise */}
+                {seekbarSegments.length > 1 && duration !== null && duration > 0 ? (
+                  <div className="relative h-6 w-full flex items-center">
+                    {seekbarSegments.map((seg, idx) => {
+                      const isFirst = idx === 0
+                      const isLast = idx === seekbarSegments.length - 1
+                      const isSegHovered = hoveredSegmentIndex === seg.index
+                      const segDuration = seg.end - seg.start
+                      const segPlayedRatio = Math.min(1, Math.max(0, (displayTime - seg.start) / segDuration))
+                      const gapPx = isLast ? 0 : seg.widthPct >= 1.2 ? 3 : seg.widthPct >= 0.45 ? 1.5 : 0
+                      const deltaOverlapStart = activeDeltaSpan ? Math.max(seg.start, activeDeltaSpan.start) : 0
+                      const deltaOverlapEnd = activeDeltaSpan ? Math.min(seg.end, activeDeltaSpan.end) : 0
+                      const hasDeltaOverlap = Boolean(activeDeltaSpan && deltaOverlapEnd > deltaOverlapStart)
+                      return (
+                        <div
+                          key={`${seg.start}-${idx}`}
+                          className="absolute inset-y-0 flex items-center"
+                          style={{
+                            left: `${seg.startPct}%`,
+                            width: `${seg.widthPct}%`,
+                            paddingRight: gapPx > 0 ? `${gapPx}px` : undefined,
+                          }}
+                        >
+                          <div
+                            className={`relative w-full overflow-hidden bg-white/25 transition-[height] duration-150 ${
+                              isSegHovered
+                                ? 'h-2.5'
+                                : previewTime !== null || seekFeedback !== null
+                                  ? 'h-1.5'
+                                  : 'h-1 group-hover:h-1.5'
+                            } ${isFirst ? 'rounded-l-full' : 'rounded-l-[2px]'} ${isLast ? 'rounded-r-full' : 'rounded-r-[2px]'}`}
+                          >
+                            <div
+                              className="absolute inset-y-0 left-0 bg-primary"
+                              style={{ width: `${segPlayedRatio * 100}%` }}
+                            />
+                            {hasDeltaOverlap && activeDeltaSpan && (
+                              <div
+                                className={`absolute inset-y-0 ${
+                                  activeDeltaSpan.direction === 'forward'
+                                    ? 'bg-white/85 shadow-[0_0_8px_rgba(255,255,255,0.75)]'
+                                    : 'bg-white/45 ring-1 ring-inset ring-white/70'
+                                }`}
+                                style={{
+                                  left: `${((deltaOverlapStart - seg.start) / segDuration) * 100}%`,
+                                  width: `${((deltaOverlapEnd - deltaOverlapStart) / segDuration) * 100}%`,
+                                }}
+                              />
+                            )}
+                            {sponsorSegments.map((sp, spIdx) => {
+                              const spStart = Math.max(seg.start, sp.start)
+                              const spEnd = Math.min(seg.end, sp.end)
+                              if (spEnd <= spStart) return null
+                              return (
+                                <div
+                                  key={`${sp.start}-${sp.end}-${spIdx}`}
+                                  className="absolute inset-y-0 bg-amber-300/85"
+                                  style={{
+                                    left: `${((spStart - seg.start) / segDuration) * 100}%`,
+                                    width: `${Math.max(0.4, ((spEnd - spStart) / segDuration) * 100)}%`,
+                                  }}
+                                />
+                              )
+                            })}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <div
+                    className={`relative w-full overflow-visible rounded-full bg-white/20 transition-all ${
+                      scrubTime !== null || seekFeedback !== null ? 'h-2' : 'h-1.5 group-hover:h-2'
+                    }`}
+                  >
                     <div
-                      key={`${seg.start}-${seg.end}-${i}`}
-                      className="absolute inset-y-0 bg-amber-300/80"
-                      style={{
-                        left: `${(seg.start / duration) * 100}%`,
-                        width: `${Math.max(0.4, ((seg.end - seg.start) / duration) * 100)}%`,
-                      }}
+                      className="absolute inset-y-0 left-0 rounded-full bg-primary"
+                      style={{ width: `${progressRatio * 100}%` }}
                     />
-                  ))}
+                    {duration !== null && duration > 0 && activeDeltaSpan && (
+                      <div
+                        className={`absolute inset-y-0 rounded-full ${
+                          activeDeltaSpan.direction === 'forward'
+                            ? 'bg-white/85 shadow-[0_0_8px_rgba(255,255,255,0.75)]'
+                            : 'bg-white/45 ring-1 ring-inset ring-white/70'
+                        }`}
+                        style={{
+                          left: `${Math.min(100, Math.max(0, (activeDeltaSpan.start / duration) * 100))}%`,
+                          width: `${Math.max(0.4, ((activeDeltaSpan.end - activeDeltaSpan.start) / duration) * 100)}%`,
+                        }}
+                      />
+                    )}
+                    {duration !== null && duration > 0 && sponsorSegments.map((seg, i) => (
+                      <div
+                        key={`${seg.start}-${seg.end}-${i}`}
+                        className="absolute inset-y-0 bg-amber-300/80"
+                        style={{
+                          left: `${(seg.start / duration) * 100}%`,
+                          width: `${Math.max(0.4, ((seg.end - seg.start) / duration) * 100)}%`,
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {/* Origin tick showing where the skip/scrub started from */}
+                {duration !== null && duration > 0 && activeDeltaSpan && (
                   <div
-                    className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary shadow transition-transform group-hover:scale-110"
-                    style={{ left: `${progressRatio * 100}%` }}
+                    className="pointer-events-none absolute top-1/2 h-2.5 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/90 shadow"
+                    style={{ left: `${Math.min(100, Math.max(0, (activeDeltaSpan.originTime / duration) * 100))}%` }}
                   />
+                )}
+
+                {/* Scrubber pointer: clean dot normally, morphs into "+5s / -5s" pill on the seekbar itself when seeking */}
+                <div
+                  className={
+                    activeDeltaSpan
+                      ? `pointer-events-none absolute top-1/2 z-20 inline-flex h-[22px] -translate-x-1/2 -translate-y-1/2 items-center justify-center gap-0.5 rounded-full bg-primary px-2 text-[10px] font-black leading-none tracking-tight tabular-nums text-white shadow-[0_2px_12px_rgba(0,0,0,0.75)] ring-[1.5px] ring-white/95 ${
+                          scrubTime !== null ? '' : 'transition-[left] duration-100'
+                        }`
+                      : `pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary shadow ring-2 ring-white/80 transition-transform ${
+                          scrubTime !== null || hoveredSegmentIndex >= 0 ? 'scale-125' : 'scale-95 group-hover:scale-110'
+                        }`
+                  }
+                  style={{
+                    left: activeDeltaSpan
+                      ? `clamp(22px, ${progressRatio * 100}%, calc(100% - 22px))`
+                      : `${progressRatio * 100}%`,
+                  }}
+                >
+                  {activeDeltaSpan && (
+                    <>
+                      {activeDeltaSpan.direction === 'backward' && (
+                        <ChevronsLeft size={11} className="shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]" />
+                      )}
+                      <span className="drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]">
+                        {formatSeekDelta(activeDeltaSpan.deltaSeconds)}
+                      </span>
+                      {activeDeltaSpan.direction === 'forward' && (
+                        <ChevronsRight size={11} className="shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]" />
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
               {/* Buttons */}
@@ -3535,6 +3901,22 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
                 <span className="shrink-0 whitespace-nowrap px-1 text-[11px] font-semibold tabular-nums text-white/80">
                   {formatChapterTime(displayTime)} <span className="text-white/40">/ {duration !== null && duration > 0 ? formatChapterTime(duration) : '--:--'}</span>
                 </span>
+                {activeChapter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isSidepanelExpanded) handleToggleSidepanel(true)
+                      setSidebarTab('chapters')
+                    }}
+                    title={`Chapter: ${activeChapter.title} (click to open Chapters)`}
+                    tabIndex={bottomVisible ? 0 : -1}
+                    className="hidden min-w-0 max-w-[200px] items-center gap-1 truncate rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-white/75 transition-colors hover:bg-white/10 hover:text-white md:inline-flex"
+                  >
+                    <span className="text-white/35">•</span>
+                    <span className="truncate">{activeChapter.title}</span>
+                    <ChevronRight size={12} className="shrink-0 text-white/40" />
+                  </button>
+                )}
                 <div className="w-1" />
                 <button
                   type="button"
@@ -3692,193 +4074,270 @@ const FocusTubePlayer: React.FC<FocusTubePlayerProps> = ({
                       <p className="text-base font-bold text-white">
                         {video.channelTitle}
                       </p>
-                      {allResolvedSubscribed ? (
-                        <div className="flex items-center gap-1.5 text-xs mt-0.5">
-                          {displayChannelHandle && (
-                            <>
-                              <span className="font-medium text-white/50">
-                                {displayChannelHandle}
-                              </span>
-                              <span className="text-white/20">•</span>
-                            </>
-                          )}
-                          <span className="inline-flex items-center gap-1 font-semibold text-emerald-400">
-                            <Check size={12} strokeWidth={2.5} />
-                            <span>Subscribed</span>
+                      <div className={`relative inline-flex items-center gap-2 mt-0.5 ${subscribePopoverOpen ? 'z-50' : ''}`}>
+                        {displayChannelHandle && (
+                          <span className="text-xs font-medium text-white/50">
+                            {displayChannelHandle}
                           </span>
-                        </div>
-                      ) : (
-                        <div className={`relative inline-flex items-center gap-2 mt-0.5 ${subscribePopoverOpen ? 'z-50' : ''}`}>
-                          {displayChannelHandle && (
-                            <span className="text-xs font-medium text-white/50">
-                              {displayChannelHandle}
+                        )}
+                        {!onSubscribeChannel ? (
+                          anyResolvedSubscribed ? (
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400">
+                              <Check size={12} strokeWidth={2.5} />
+                              <span>Subscribed</span>
                             </span>
-                          )}
-                          {onSubscribeChannel && (
-                            <div className="relative inline-flex items-center">
-                              <button
-                                ref={subscribeBtnRef}
-                                type="button"
-                                onClick={() => {
-                                  setSubscribeError(null)
-                                  setSubscribePopoverOpen((prev) => !prev)
-                                }}
-                                aria-expanded={subscribePopoverOpen}
-                                className="inline-flex items-center gap-1 rounded-full bg-red-600 hover:bg-red-500 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-md transition-transform hover:scale-105 active:scale-95"
+                          ) : null
+                        ) : (
+                          <div className="relative inline-flex items-center">
+                            <button
+                              ref={subscribeBtnRef}
+                              type="button"
+                              onClick={() => {
+                                setSubscribeError(null)
+                                setConfirmUnsubChannelId(null)
+                                setSubscribePopoverOpen((prev) => !prev)
+                              }}
+                              aria-expanded={subscribePopoverOpen}
+                              className={anyResolvedSubscribed
+                                ? 'inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 hover:bg-emerald-500/25 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300 shadow-sm transition-all hover:scale-105 active:scale-95'
+                                : 'inline-flex items-center gap-1 rounded-full bg-red-600 hover:bg-red-500 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-md transition-transform hover:scale-105 active:scale-95'
+                              }
+                            >
+                              {anyResolvedSubscribed ? (
+                                <>
+                                  <Check size={11} strokeWidth={2.5} />
+                                  <span>
+                                    {resolvedWithId.length > 1 && subscribedCollabCount < resolvedWithId.length
+                                      ? `Subscribed (${subscribedCollabCount}/${resolvedWithId.length})`
+                                      : 'Subscribed'}
+                                  </span>
+                                  <ChevronDown size={11} className={`transition-transform duration-150 ${subscribePopoverOpen ? 'rotate-180' : ''}`} />
+                                </>
+                              ) : (
+                                <>
+                                  <Plus size={11} strokeWidth={2.5} /> Subscribe
+                                </>
+                              )}
+                            </button>
+
+                            {subscribePopoverOpen && (
+                              <div
+                                ref={subscribePopoverRef}
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute bottom-full left-0 mb-2 z-[70] w-80 overflow-hidden rounded-2xl border border-white/15 bg-[#161822] p-3 shadow-[0_16px_40px_rgba(0,0,0,0.85)] animate-in fade-in zoom-in-95 duration-150 pointer-events-auto"
                               >
-                                <Plus size={11} strokeWidth={2.5} /> Subscribe
-                              </button>
-
-                              {subscribePopoverOpen && (
-                                <div
-                                  ref={subscribePopoverRef}
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="absolute bottom-full left-0 mb-2 z-[70] w-72 overflow-hidden rounded-2xl border border-white/15 bg-[#161822] p-2.5 shadow-[0_16px_40px_rgba(0,0,0,0.85)] animate-in fade-in zoom-in-95 duration-150 pointer-events-auto"
-                                >
-                                  {resolvedChannels.length > 1 && (
-                                    <div className="mb-2 pb-2 border-b border-white/[0.08]">
-                                      <div className="px-1.5 pb-1.5 text-[10px] font-black uppercase tracking-wider text-white/45">
+                                {resolvedChannels.length > 1 && (
+                                  <div className="mb-2.5 pb-2.5 border-b border-white/[0.08]">
+                                    <div className="flex items-center justify-between px-1 pb-1.5">
+                                      <span className="text-[10px] font-black uppercase tracking-wider text-white/50">
                                         Collaborating Channels
-                                      </div>
-                                      <div className="max-h-36 overflow-y-auto space-y-1 scrollbar-hide">
-                                        {resolvedChannels.map((ch) => {
-                                          const chSubscribed = isSingleChannelSub(ch.channelId)
-                                          const isSelected = activeSubscribeChannel?.channelId === ch.channelId
-                                          return (
-                                            <button
-                                              key={ch.channelId}
-                                              type="button"
-                                              disabled={chSubscribed}
-                                              onClick={() => {
-                                                setSubscribeError(null)
-                                                setSelectedSubscribeChannelId(ch.channelId)
-                                              }}
-                                              className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-xl text-left transition-all ${
-                                                chSubscribed
-                                                  ? 'opacity-65 cursor-default bg-emerald-500/10 text-emerald-300'
-                                                  : isSelected
-                                                    ? 'bg-white/12 text-white ring-1 ring-white/20'
-                                                    : 'text-white/75 hover:bg-white/[0.07] hover:text-white'
-                                              }`}
-                                            >
-                                              <ChannelAvatar title={ch.title} avatarUrl={ch.avatarUrl} sizeClass="h-6 w-6" />
-                                              <div className="min-w-0 flex-1">
-                                                <div className="truncate text-xs font-semibold leading-tight">{ch.title}</div>
-                                                {ch.handle && (
-                                                  <div className="truncate text-[10px] text-white/45">{ch.handle}</div>
-                                                )}
-                                              </div>
-                                              {chSubscribed ? (
-                                                <Check size={12} className="text-emerald-400 shrink-0" />
-                                              ) : isSelected ? (
-                                                <span className="h-2 w-2 rounded-full bg-red-500 shrink-0" />
-                                              ) : null}
-                                            </button>
-                                          )
-                                        })}
-                                      </div>
-                                    </div>
-                                  )}
-
-                                  <div className="flex items-center justify-between px-1.5 pb-2 border-b border-white/[0.08] mb-1.5">
-                                    <span className="text-[11px] font-black uppercase tracking-wider text-white/50 truncate pr-2">
-                                      {resolvedChannels.length > 1 && activeSubscribeChannel?.title
-                                        ? `Add ${activeSubscribeChannel.title}`
-                                        : 'Add to Category'}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => setSubscribePopoverOpen(false)}
-                                      className="rounded-full p-1 text-white/40 hover:bg-white/10 hover:text-white transition-colors shrink-0"
-                                    >
-                                      <X size={12} />
-                                    </button>
-                                  </div>
-
-                                  {subscribeError && (
-                                    <div className="mb-1.5 rounded-lg border border-red-500/30 bg-red-500/15 px-2.5 py-1.5 text-[11px] font-medium text-red-200">
-                                      {subscribeError}
-                                    </div>
-                                  )}
-
-                                  <div className="max-h-52 overflow-y-auto space-y-1 pr-0.5 scrollbar-hide">
-                                    {categories && categories.length > 0 ? (
-                                      categories.map((cat) => {
-                                        const isBusy = subscribingCatId === cat.id
-                                        return (
-                                          <button
-                                            key={cat.id}
-                                            type="button"
-                                            disabled={subscribingCatId !== null || creatingCat}
-                                            onClick={() => void handleSelectSubscribeCategory(cat.id)}
-                                            className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all text-left group ${
-                                              isBusy
-                                                ? 'bg-red-600/25 text-white'
-                                                : 'text-white/85 hover:bg-white/[0.08] hover:text-white'
-                                            }`}
-                                          >
-                                            <span
-                                              className={`h-2.5 w-2.5 rounded-full shrink-0 ${categoryDot(cat.color)}`}
-                                            />
-                                            <span className="truncate flex-1 font-medium">{cat.name}</span>
-                                            {isBusy ? (
-                                              <Loader2 size={12} className="animate-spin text-red-400 shrink-0" />
-                                            ) : (
-                                              <Plus size={12} className="opacity-0 group-hover:opacity-100 text-white/60 shrink-0 transition-opacity" />
-                                            )}
-                                          </button>
-                                        )
-                                      })
-                                    ) : (
-                                      <div className="p-3 text-center text-xs text-white/40">
-                                        No categories yet
-                                      </div>
-                                    )}
-                                  </div>
-
-                                  {showNewCatInput ? (
-                                    <form onSubmit={handleCreateAndSubscribeCategory} className="mt-2 pt-2 border-t border-white/[0.08] flex items-center gap-1.5">
-                                      <input
-                                        type="text"
-                                        autoFocus
-                                        value={newCatName}
-                                        onChange={(e) => setNewCatName(e.target.value)}
-                                        placeholder="New category..."
-                                        className="min-w-0 flex-1 rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs text-white placeholder-white/30 focus:border-red-500 focus:outline-none"
-                                      />
-                                      <button
-                                        type="submit"
-                                        disabled={!newCatName.trim() || creatingCat}
-                                        className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-red-500 disabled:opacity-40"
-                                      >
-                                        {creatingCat ? <Loader2 size={11} className="animate-spin" /> : 'Add'}
-                                      </button>
+                                      </span>
                                       <button
                                         type="button"
-                                        onClick={() => { setShowNewCatInput(false); setNewCatName('') }}
-                                        className="rounded-lg p-1 text-white/40 hover:text-white"
+                                        onClick={() => setSubscribePopoverOpen(false)}
+                                        aria-label="Close"
+                                        className="rounded-full p-1 text-white/40 hover:bg-white/10 hover:text-white transition-colors shrink-0"
                                       >
                                         <X size={12} />
                                       </button>
-                                    </form>
-                                  ) : (
-                                    <div className="mt-1.5 pt-1.5 border-t border-white/[0.08]">
-                                      <button
-                                        type="button"
-                                        onClick={() => setShowNewCatInput(true)}
-                                        className="w-full flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-bold text-white/40 hover:text-white/80 hover:bg-white/5 transition-colors"
-                                      >
-                                        <FolderPlus size={12} />
-                                        <span>+ Create category</span>
-                                      </button>
                                     </div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
+                                    <div className="max-h-40 overflow-y-auto space-y-1 scrollbar-hide">
+                                      {resolvedChannels.map((ch) => {
+                                        const chSubscribed = isSingleChannelSub(ch.channelId)
+                                        const isSelected = activeSubscribeChannel?.channelId === ch.channelId
+                                        return (
+                                          <button
+                                            key={ch.channelId}
+                                            type="button"
+                                            onClick={() => {
+                                              setSubscribeError(null)
+                                              setConfirmUnsubChannelId(null)
+                                              setSelectedSubscribeChannelId(ch.channelId)
+                                            }}
+                                            className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-xl text-left transition-all ${
+                                              isSelected
+                                                ? chSubscribed
+                                                  ? 'bg-emerald-500/15 text-white ring-1 ring-emerald-400/50'
+                                                  : 'bg-white/12 text-white ring-1 ring-white/25'
+                                                : chSubscribed
+                                                  ? 'bg-emerald-500/[0.06] text-emerald-200 hover:bg-emerald-500/12'
+                                                  : 'text-white/75 hover:bg-white/[0.07] hover:text-white'
+                                            }`}
+                                          >
+                                            <ChannelAvatar title={ch.title} avatarUrl={ch.avatarUrl} sizeClass="h-6 w-6" />
+                                            <div className="min-w-0 flex-1">
+                                              <div className="truncate text-xs font-semibold leading-tight">{ch.title}</div>
+                                              {ch.handle && (
+                                                <div className="truncate text-[10px] text-white/45">{ch.handle}</div>
+                                              )}
+                                            </div>
+                                            {chSubscribed ? (
+                                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300 shrink-0">
+                                                <Check size={10} strokeWidth={2.5} /> Subscribed
+                                              </span>
+                                            ) : isSelected ? (
+                                              <span className="h-2 w-2 rounded-full bg-red-500 shrink-0" />
+                                            ) : null}
+                                          </button>
+                                        )
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
+
+                                {(() => {
+                                  const activeIsSubscribed = isSingleChannelSub(activeSubscribeChannel?.channelId)
+                                  const activeCategoryIds = getChannelCategoryIds(activeSubscribeChannel?.channelId)
+                                  const confirmingUnsub = Boolean(activeSubscribeChannel?.channelId && confirmUnsubChannelId === activeSubscribeChannel.channelId)
+                                  const isCollab = resolvedChannels.length > 1
+                                  return (
+                                    <>
+                                      <div className="flex items-start justify-between px-1 pb-2 border-b border-white/[0.08] mb-1.5 gap-2">
+                                        <div className="min-w-0">
+                                          <div className="text-xs font-bold text-white truncate">
+                                            {activeIsSubscribed
+                                              ? (isCollab && activeSubscribeChannel?.title
+                                                  ? activeSubscribeChannel.title
+                                                  : 'Categories')
+                                              : (isCollab && activeSubscribeChannel?.title
+                                                  ? `Subscribe to ${activeSubscribeChannel.title}`
+                                                  : 'Subscribe')}
+                                          </div>
+                                          <div className="text-[11px] text-white/50 mt-0.5">
+                                            {activeIsSubscribed
+                                              ? 'Toggle categories or unsubscribe'
+                                              : 'Pick a category'}
+                                          </div>
+                                        </div>
+                                        {!isCollab && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setSubscribePopoverOpen(false)}
+                                            aria-label="Close"
+                                            className="rounded-full p-1 text-white/40 hover:bg-white/10 hover:text-white transition-colors shrink-0"
+                                          >
+                                            <X size={12} />
+                                          </button>
+                                        )}
+                                      </div>
+
+                                      {subscribeError && (
+                                        <div className="mb-1.5 rounded-lg border border-red-500/30 bg-red-500/15 px-2.5 py-1.5 text-[11px] font-medium text-red-200">
+                                          {subscribeError}
+                                        </div>
+                                      )}
+
+                                      <div className="max-h-52 overflow-y-auto space-y-1 pr-0.5 scrollbar-hide">
+                                        {categories && categories.length > 0 ? (
+                                          categories.map((cat) => {
+                                            const isBusy = subscribingCatId === cat.id
+                                            const isInCat = activeIsSubscribed && activeCategoryIds.includes(cat.id)
+                                            return (
+                                              <button
+                                                key={cat.id}
+                                                type="button"
+                                                disabled={subscribingCatId !== null || creatingCat || unsubscribingChannel}
+                                                onClick={() => void handleSelectSubscribeCategory(cat.id)}
+                                                className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all text-left group ${
+                                                  isBusy
+                                                    ? 'bg-red-600/25 text-white'
+                                                    : isInCat
+                                                      ? 'bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                                                      : 'text-white/85 hover:bg-white/[0.08] hover:text-white'
+                                                }`}
+                                              >
+                                                <span
+                                                  className={`h-2.5 w-2.5 rounded-full shrink-0 ${categoryDot(cat.color)}`}
+                                                />
+                                                <span className="truncate flex-1 font-medium">{cat.name}</span>
+                                                {isBusy ? (
+                                                  <Loader2 size={12} className="animate-spin text-red-400 shrink-0" />
+                                                ) : isInCat ? (
+                                                  <Check size={12} className="text-emerald-400 shrink-0" />
+                                                ) : (
+                                                  <Plus size={12} className="opacity-0 group-hover:opacity-100 text-white/60 shrink-0 transition-opacity" />
+                                                )}
+                                              </button>
+                                            )
+                                          })
+                                        ) : (
+                                          <div className="p-3 text-center text-xs text-white/40">
+                                            No categories yet — create one below
+                                          </div>
+                                        )}
+                                      </div>
+
+                                      {showNewCatInput ? (
+                                        <form onSubmit={handleCreateAndSubscribeCategory} className="mt-2 pt-2 border-t border-white/[0.08] flex items-center gap-1.5">
+                                          <input
+                                            type="text"
+                                            autoFocus
+                                            value={newCatName}
+                                            onChange={(e) => setNewCatName(e.target.value)}
+                                            placeholder="New category..."
+                                            className="min-w-0 flex-1 rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-xs text-white placeholder-white/30 focus:border-red-500 focus:outline-none"
+                                          />
+                                          <button
+                                            type="submit"
+                                            disabled={!newCatName.trim() || creatingCat}
+                                            className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-red-500 disabled:opacity-40"
+                                          >
+                                            {creatingCat ? <Loader2 size={11} className="animate-spin" /> : 'Add'}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => { setShowNewCatInput(false); setNewCatName('') }}
+                                            className="rounded-lg p-1 text-white/40 hover:text-white"
+                                          >
+                                            <X size={12} />
+                                          </button>
+                                        </form>
+                                      ) : (
+                                        <div className="mt-1.5 pt-1.5 border-t border-white/[0.08] space-y-1">
+                                          <button
+                                            type="button"
+                                            onClick={() => setShowNewCatInput(true)}
+                                            className="w-full flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-bold text-white/45 hover:text-white/85 hover:bg-white/5 transition-colors"
+                                          >
+                                            <FolderPlus size={12} />
+                                            <span>+ Create category</span>
+                                          </button>
+
+                                          {activeIsSubscribed && activeSubscribeChannel?.channelId && onUnsubscribeChannel && (
+                                            <button
+                                              type="button"
+                                              disabled={unsubscribingChannel || subscribingCatId !== null}
+                                              onClick={() => void handleUnsubscribeActiveChannel()}
+                                              className={`w-full flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold transition-colors ${
+                                                confirmingUnsub
+                                                  ? 'bg-red-600/25 text-red-200 ring-1 ring-red-500/40 hover:bg-red-600/35'
+                                                  : 'text-red-400/85 hover:text-red-300 hover:bg-red-500/10'
+                                              }`}
+                                            >
+                                              <span className="inline-flex items-center gap-1.5">
+                                                {unsubscribingChannel ? (
+                                                  <Loader2 size={12} className="animate-spin" />
+                                                ) : (
+                                                  <Trash2 size={12} />
+                                                )}
+                                                <span>
+                                                  {confirmingUnsub
+                                                    ? `Confirm unsubscribe${resolvedChannels.length > 1 && activeSubscribeChannel?.title ? ` (${activeSubscribeChannel.title})` : ''}?`
+                                                    : `Unsubscribe${resolvedChannels.length > 1 && activeSubscribeChannel?.title ? ` ${activeSubscribeChannel.title}` : ''}`}
+                                                </span>
+                                              </span>
+                                            </button>
+                                          )}
+                                        </div>
+                                      )}
+                                    </>
+                                  )
+                                })()}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
 

@@ -1798,6 +1798,7 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
           isSearchQueue={playingFromSearch}
           isChannelSubscribed={subscribedChannelIds.has(playing.video.channelId)}
           subscribedChannelIds={subscribedChannelIds}
+          subscribedChannels={channels}
           onSubscribeChannel={async (ch, categoryId) => {
             if (typeof categoryId === 'number') {
               const res = await window.api.ftSubscribeChannel(
@@ -1815,13 +1816,23 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
               }
               const resolvedId = (res && 'channelId' in res && res.channelId) ? res.channelId : ch.channelId
               if (resolvedId) {
-                setChannels((prev) => prev.some(c => c.channelId === resolvedId) ? prev : [...prev, {
-                  channelId: resolvedId,
-                  title: (res && 'title' in res && res.title) || ch.title,
-                  handle: (res && 'handle' in res ? res.handle : ch.handle) ?? null,
-                  avatarUrl: (res && 'avatarUrl' in res ? res.avatarUrl : ch.avatarUrl) ?? null,
-                  position: 0,
-                } as any])
+                const nextCategoryIds = (res && 'categoryIds' in res && Array.isArray(res.categoryIds))
+                  ? res.categoryIds
+                  : [categoryId]
+                setChannels((prev) => {
+                  const exists = prev.some((c) => c.channelId === resolvedId)
+                  if (exists) {
+                    return prev.map((c) => (c.channelId === resolvedId ? { ...c, categoryIds: nextCategoryIds } : c))
+                  }
+                  return [...prev, {
+                    channelId: resolvedId,
+                    title: (res && 'title' in res && res.title) || ch.title,
+                    handle: (res && 'handle' in res ? res.handle : ch.handle) ?? null,
+                    avatarUrl: (res && 'avatarUrl' in res ? res.avatarUrl : ch.avatarUrl) ?? null,
+                    categoryIds: nextCategoryIds,
+                    position: 0,
+                  } as any]
+                })
               }
               void loadChannels()
               void loadCategories()
@@ -1829,6 +1840,28 @@ const FocusTube: React.FC<FocusTubeProps> = ({ activeTab = 'focustube' }) => {
             } else {
               setSubscribeModalChannel(ch)
             }
+          }}
+          onUpdateChannelCategories={async (channelId, categoryIds) => {
+            const ok = await window.api.ftSetChannelCategories(channelId, categoryIds)
+            if (!ok) {
+              throw new Error('Could not update channel categories')
+            }
+            setChannels((prev) =>
+              prev.map((c) => (c.channelId === channelId ? { ...c, categoryIds } : c)),
+            )
+            void loadChannels()
+            void loadCategories()
+            void loadFeed(activeCategoryId)
+          }}
+          onUnsubscribeChannel={async (channelId) => {
+            const ok = await window.api.ftDeleteChannel(channelId)
+            if (!ok) {
+              throw new Error('Could not unsubscribe from this channel')
+            }
+            setChannels((prev) => prev.filter((c) => c.channelId !== channelId))
+            void loadChannels()
+            void loadCategories()
+            void loadFeed(activeCategoryId)
           }}
           onSelectVideo={(item) => {
             if (playingFromSearch) {

@@ -19,7 +19,6 @@ export const AmbientAtmosphere: React.FC<AmbientAtmosphereProps> = ({
     haloDiffusion,
     haloChroma,
     theme,
-    haloBreathing,
     fluidAmbient,
   } = useTheme()
 
@@ -80,9 +79,7 @@ export const AmbientAtmosphere: React.FC<AmbientAtmosphereProps> = ({
 
   return (
     <div
-      className={`pointer-events-none fixed inset-0 z-0 overflow-hidden select-none transition-opacity duration-700 ${
-        haloBreathing ? 'animate-halo-breath' : ''
-      } ${className}`}
+      className={`pointer-events-none fixed inset-0 z-0 overflow-hidden select-none transition-opacity duration-700 ${className}`}
       aria-hidden="true"
     >
       {/* 1. Broad Horizon Ambient Wash (Floods the upper horizon with silky atmospheric light) */}

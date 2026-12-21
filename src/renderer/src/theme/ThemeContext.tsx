@@ -199,7 +199,6 @@ const BUTTON_ACCENT_MODE_KEY = 'mycinema_button_accent_mode'
 const CUSTOM_BUTTON_ACCENT_KEY = 'mycinema_custom_button_accent'
 const FT_BRAND_LOCK_KEY = 'mycinema_ft_brand_lock'
 const PLAYER_AMBILIGHT_MODE_KEY = 'mycinema_player_ambilight_mode'
-const HALO_BREATHING_KEY = 'mycinema_halo_breathing'
 const DETAIL_AMBIENT_SHADE_KEY = 'mycinema_detail_ambient_shade'
 const FLUID_AMBIENT_STORAGE_KEY = 'mycinema_fluid_ambient_enabled'
 const FLUID_AMBIENT_STYLE_STORAGE_KEY = 'mycinema_fluid_ambient_style'
@@ -245,10 +244,6 @@ export interface ThemeContextValue {
   playerAmbilightMode: PlayerAmbilightMode
   setPlayerAmbilightMode: (m: PlayerAmbilightMode) => void
 
-  // Organic Breathing Pulse
-  haloBreathing: boolean
-  setHaloBreathing: (b: boolean) => void
-
   // Movie Details Ambient Shades (Theme ambient vs Classic black)
   detailAmbientShade: boolean
   setDetailAmbientShade: (enabled: boolean) => void
@@ -287,8 +282,6 @@ const ThemeContext = createContext<ThemeContextValue>({
   setFtBrandLock: () => {},
   playerAmbilightMode: 'soft_halo',
   setPlayerAmbilightMode: () => {},
-  haloBreathing: false,
-  setHaloBreathing: () => {},
   detailAmbientShade: true,
   setDetailAmbientShade: () => {},
   fluidAmbient: true,
@@ -373,13 +366,6 @@ const getInitialPlayerAmbilightMode = (): PlayerAmbilightMode => {
     if (['blackout', 'soft_halo', 'pause_aura'].includes(saved)) return saved
   } catch {}
   return 'soft_halo'
-}
-
-const getInitialHaloBreathing = (): boolean => {
-  try {
-    return localStorage.getItem(HALO_BREATHING_KEY) === 'true'
-  } catch {}
-  return false
 }
 
 const getInitialDetailAmbientShade = (): boolean => {
@@ -522,7 +508,6 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [customButtonAccent, setCustomButtonAccentState] = useState<AccentKey>(getInitialCustomButtonAccent)
   const [ftBrandLock, setFtBrandLockState] = useState<boolean>(getInitialFtBrandLock)
   const [playerAmbilightMode, setPlayerAmbilightModeState] = useState<PlayerAmbilightMode>(getInitialPlayerAmbilightMode)
-  const [haloBreathing, setHaloBreathingState] = useState<boolean>(getInitialHaloBreathing)
   const [detailAmbientShade, setDetailAmbientShadeState] = useState<boolean>(getInitialDetailAmbientShade)
   const [fluidAmbient, setFluidAmbientState] = useState<boolean>(getInitialFluidAmbient)
   const [fluidAmbientStyle, setFluidAmbientStyleState] = useState<FluidAmbientStyle>(getInitialFluidAmbientStyle)
@@ -604,7 +589,6 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             haloChroma: 100,
             ftBrandLock: true,
             playerAmbilightMode,
-            haloBreathing: false,
             detailAmbientShade: false,
             fluidAmbient: false,
           },
@@ -649,7 +633,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       localStorage.setItem(CUSTOM_BUTTON_ACCENT_KEY, customButtonAccent)
       localStorage.setItem(FT_BRAND_LOCK_KEY, String(ftBrandLock))
       localStorage.setItem(PLAYER_AMBILIGHT_MODE_KEY, playerAmbilightMode)
-      localStorage.setItem(HALO_BREATHING_KEY, String(haloBreathing))
+      localStorage.removeItem('mycinema_halo_breathing')
       localStorage.setItem(DETAIL_AMBIENT_SHADE_KEY, String(detailAmbientShade))
       localStorage.setItem(FLUID_AMBIENT_STORAGE_KEY, String(fluidAmbient))
       localStorage.setItem(FLUID_AMBIENT_STYLE_STORAGE_KEY, fluidAmbientStyle)
@@ -667,7 +651,6 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           haloChroma,
           ftBrandLock,
           playerAmbilightMode,
-          haloBreathing,
           detailAmbientShade,
           fluidAmbient,
           fluidAmbientStyle,
@@ -688,7 +671,6 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     haloChroma,
     ftBrandLock,
     playerAmbilightMode,
-    haloBreathing,
     detailAmbientShade,
     fluidAmbient,
     fluidAmbientStyle,
@@ -714,7 +696,6 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const setCustomButtonAccent = useCallback((a: AccentKey) => setCustomButtonAccentState(a), [])
   const setFtBrandLock = useCallback((locked: boolean) => setFtBrandLockState(locked), [])
   const setPlayerAmbilightMode = useCallback((m: PlayerAmbilightMode) => setPlayerAmbilightModeState(m), [])
-  const setHaloBreathing = useCallback((b: boolean) => setHaloBreathingState(b), [])
   const setDetailAmbientShade = useCallback((enabled: boolean) => setDetailAmbientShadeState(enabled), [])
   const setFluidAmbient = useCallback((enabled: boolean) => setFluidAmbientState(enabled), [])
   const setFluidAmbientStyle = useCallback((style: FluidAmbientStyle) => setFluidAmbientStyleState(style), [])
@@ -758,7 +739,6 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setCustomButtonAccentState('voltage')
     setFtBrandLockState(true)
     setPlayerAmbilightModeState('soft_halo')
-    setHaloBreathingState(false)
     setDetailAmbientShadeState(true)
     setFluidAmbientState(true)
     setFluidAmbientStyleState('liquid-silk')
@@ -791,8 +771,6 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setFtBrandLock,
         playerAmbilightMode,
         setPlayerAmbilightMode,
-        haloBreathing,
-        setHaloBreathing,
         detailAmbientShade,
         setDetailAmbientShade,
         fluidAmbient,

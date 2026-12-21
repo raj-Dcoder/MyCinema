@@ -40,9 +40,9 @@ export function normalizeAvatarUrl(url: string | null | undefined): string | nul
 
 export function normalizeHandle(raw?: string | null): string | null {
   if (!raw || typeof raw !== 'string') return null
-  const trimmed = raw.trim()
+  const trimmed = raw.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim()
   if (!trimmed) return null
-  const match = trimmed.match(/(?:^|\/)(@[A-Za-z0-9_.-]+)/)
+  const match = trimmed.match(/(?:^|\/|\s)(@[A-Za-z0-9_.-]+)/)
   if (match && !/^@UC[\w-]{21,24}$/i.test(match[1])) {
     return match[1]
   }
@@ -143,7 +143,7 @@ export function extractWatchPageChannels(
   let primaryHandle: string | null = null
   let primaryAvatar: string | null = null
 
-  const addChannel = (item: Partial<FtVideoChannel> & { channelId?: string | null }) => {
+  const addChannel = (item: Partial<FtVideoChannel> & { channelId?: string | null; preferExactTitle?: boolean }) => {
     const cid = typeof item.channelId === 'string' ? item.channelId.trim() : ''
     if (!/^UC[\w-]{21,24}$/.test(cid)) return
     const existing = collabMap.get(cid)
@@ -158,45 +158,33 @@ export function extractWatchPageChannels(
         avatarUrl: nextAvatar,
       })
     } else {
-      if (nextTitle && (existing.title === cid || !existing.title)) existing.title = nextTitle
+      if (nextTitle && (existing.title === cid || !existing.title || (item.preferExactTitle && nextTitle !== cid))) {
+        existing.title = nextTitle
+      }
       if (!existing.handle && nextHandle) existing.handle = nextHandle
       if (!existing.avatarUrl && nextAvatar) existing.avatarUrl = nextAvatar
     }
   }
 
-  const walkOwner = (node: unknown, depth = 0): void => {
-    if (!node || typeof node !== 'object' || depth > 28) return
+  // Only extract collaborating listItemViewModel entries from inside the video
+  // owner subtree (e.g. showDialogCommand). Walking the full ytInitialData tree
+  // would pull unrelated channels from sidebar lockups, panels, or mentions.
+  const walkOwnerDialog = (node: unknown, depth = 0): void => {
+    if (!node || typeof node !== 'object' || depth > 25) return
     if (Array.isArray(node)) {
-      for (const item of node) walkOwner(item, depth + 1)
+      for (const item of node) walkOwnerDialog(item, depth + 1)
       return
     }
     const record = node as Record<string, any>
 
-    if (record.videoOwnerRenderer && typeof record.videoOwnerRenderer === 'object') {
-      const vor = record.videoOwnerRenderer
-      const browse = vor.navigationEndpoint?.browseEndpoint || findBrowseEndpointChannel(vor)
-      const ownerId = browse?.browseId || browse?.channelId || null
-      const ownerTitle = textFromTextContainer(vor.title)
-      const ownerHandle = normalizeHandle(browse?.canonicalBaseUrl) || (browse && 'handle' in browse ? browse.handle : null)
-      const ownerAvatar = normalizeAvatarUrl(pickBestThumbnail(vor.thumbnail))
-      if (ownerId && /^UC[\w-]{21,24}$/.test(ownerId)) {
-        if (!primaryId) primaryId = ownerId
-        if (!primaryTitle && ownerTitle && !/\band\s+\d+\s+more\b/i.test(ownerTitle)) primaryTitle = ownerTitle
-        if (!primaryHandle && ownerHandle) primaryHandle = ownerHandle
-        if (!primaryAvatar && ownerAvatar) primaryAvatar = ownerAvatar
-        addChannel({
-          channelId: ownerId,
-          title: ownerTitle && !/\band\s+\d+\s+more\b/i.test(ownerTitle) ? ownerTitle : (primaryTitle || ownerId),
-          handle: ownerHandle,
-          avatarUrl: ownerAvatar,
-        })
-      }
-      walkOwner(vor, depth + 1)
-    }
-
     if (record.listItemViewModel && typeof record.listItemViewModel === 'object') {
       const livm = record.listItemViewModel
-      const browse = findBrowseEndpointChannel(livm.rendererContext || livm)
+      // rendererContext may hold only accessibilityContext without browseEndpoint,
+      // so fall back to leadingAccessory (which carries /@handle) and then livm itself.
+      const browse =
+        findBrowseEndpointChannel(livm.rendererContext) ||
+        findBrowseEndpointChannel(livm.leadingAccessory) ||
+        findBrowseEndpointChannel(livm)
       if (browse?.channelId) {
         const title = typeof livm.title?.content === 'string' ? livm.title.content.trim() : ''
         const subtitle = typeof livm.subtitle?.content === 'string' ? livm.subtitle.content : ''
@@ -212,11 +200,67 @@ export function extractWatchPageChannels(
           title: title || browse.channelId,
           handle: handleFromSub,
           avatarUrl,
+          preferExactTitle: Boolean(title),
         })
       }
     }
 
     for (const key of Object.keys(record)) {
+      const val = record[key]
+      if (val && typeof val === 'object') {
+        walkOwnerDialog(val, depth + 1)
+      }
+    }
+  }
+
+  const walkOwner = (node: unknown, depth = 0): void => {
+    if (!node || typeof node !== 'object' || depth > 28) return
+    if (Array.isArray(node)) {
+      for (const item of node) walkOwner(item, depth + 1)
+      return
+    }
+    const record = node as Record<string, any>
+
+    if (record.videoOwnerRenderer && typeof record.videoOwnerRenderer === 'object') {
+      const vor = record.videoOwnerRenderer
+      const browse = vor.navigationEndpoint?.browseEndpoint || findBrowseEndpointChannel(vor)
+      const ownerId = browse?.browseId || browse?.channelId || null
+      const ownerTitle =
+        textFromTextContainer(vor.title) ||
+        (typeof vor.attributedTitle?.content === 'string' ? vor.attributedTitle.content.trim() : null)
+      const ownerHandle = normalizeHandle(browse?.canonicalBaseUrl) || (browse && 'handle' in browse ? browse.handle : null)
+      const ownerAvatar = normalizeAvatarUrl(pickBestThumbnail(vor.thumbnail))
+      if (ownerId && /^UC[\w-]{21,24}$/.test(ownerId)) {
+        if (!primaryId) primaryId = ownerId
+        if (!primaryTitle && ownerTitle && !/\band\s+\d+\s+more\b/i.test(ownerTitle)) primaryTitle = ownerTitle
+        if (!primaryHandle && ownerHandle) primaryHandle = ownerHandle
+        if (!primaryAvatar && ownerAvatar) primaryAvatar = ownerAvatar
+        addChannel({
+          channelId: ownerId,
+          title: ownerTitle && !/\band\s+\d+\s+more\b/i.test(ownerTitle) ? ownerTitle : (primaryTitle || ownerId),
+          handle: ownerHandle,
+          avatarUrl: ownerAvatar,
+        })
+      }
+      if (Array.isArray(vor.title?.runs)) {
+        for (const run of vor.title.runs) {
+          const runBrowse = run?.navigationEndpoint?.browseEndpoint
+          const runCid = typeof runBrowse?.browseId === 'string' ? runBrowse.browseId : ''
+          const runTitle = typeof run?.text === 'string' ? run.text.trim() : ''
+          if (/^UC[\w-]{21,24}$/.test(runCid) && runTitle && !/\band\s+\d+\s+more\b/i.test(runTitle)) {
+            addChannel({
+              channelId: runCid,
+              title: runTitle,
+              handle: normalizeHandle(runBrowse?.canonicalBaseUrl),
+            })
+          }
+        }
+      }
+      walkOwnerDialog(vor, 0)
+    }
+
+    for (const key of Object.keys(record)) {
+      if (key === 'videoOwnerRenderer') continue
       const val = record[key]
       if (val && typeof val === 'object') {
         walkOwner(val, depth + 1)

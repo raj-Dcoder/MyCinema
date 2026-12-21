@@ -199,7 +199,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
   if (isMpvMode && mpvAdapterRef.current) {
     ;(videoRef as React.MutableRefObject<any>).current = mpvAdapterRef.current
   }
-  const { currentAccent, haloDiffusion, haloBreathing, playerAmbilightMode, setPlayerAmbilightMode } = useTheme()
+  const { currentAccent, haloDiffusion, playerAmbilightMode, setPlayerAmbilightMode } = useTheme()
   
   const [isPlaying, setIsPlaying] = useState(false)
   const [mpvSurfaceReady, setMpvSurfaceReady] = useState(false)
@@ -6250,7 +6250,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({ video, onClose, onControlsVis
 
         return (
           <div
-            className={`pointer-events-none absolute inset-0 ${isMpvMode ? 'z-20' : 'z-0'} overflow-hidden select-none transition-opacity duration-700 ease-out ${haloBreathing ? 'animate-halo-breath' : ''}`}
+            className={`pointer-events-none absolute inset-0 ${isMpvMode ? 'z-20' : 'z-0'} overflow-hidden select-none transition-opacity duration-700 ease-out`}
             style={{
               opacity: isPlaying ? 0.58 : 0.72,
               ...(mpvClipPath ? { clipPath: mpvClipPath, WebkitClipPath: mpvClipPath } : {})

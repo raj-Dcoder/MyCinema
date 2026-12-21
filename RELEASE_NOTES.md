@@ -1,3 +1,17 @@
+# MyCinema v3.1.0
+
+FocusTube chapter seekbars and inline collaborator subscriptions, steadier in-player Ambient Mode, and lag-free Home Hero browsing for online titles.
+
+### FocusTube Player & Subscriptions
+- **Segmented Chapter Seekbar & Seek Feedback**: Videos with description timestamps (including timestamped sections without a `0:00` entry or with range formats) now split the seekbar into chapter segments with hover chapter titles and forward/backward seek delta indicators.
+- **Inline Collaborator & Channel Management**: Subscribe to collaborating creators accurately from the video owner list, assign or update channel categories directly inside the FocusTube player, and confirm unsubscribes with instant UI updates.
+
+### Playback & Home Stability
+- **Steady In-Player Ambient Mode**: Removed the Organic Breathing Pulse animation and its Settings toggle so the player's Ambient Mode glow and MPV video edge mask stay completely stable without drifting or wobbling.
+- **Lag-Free Home Hero Browsing for Online Streams**: Clicking the primary button on an online streaming title in the Home Hero Carousel now opens its Details screen (`View Details`) instead of immediately starting background torrent searches and peer connections on an accidental click, while local library titles still play in one click.
+
+***
+
 # MyCinema v3.0.0
 
 A major redesign of discovery, detail pages, watchlist, downloads, and theme controls across Dark and Light modes.

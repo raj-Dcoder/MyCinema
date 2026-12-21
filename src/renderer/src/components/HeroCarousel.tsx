@@ -1,14 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { Play, ChevronLeft, ChevronRight, Loader2, Info, ExternalLink } from 'lucide-react'
+import { Play, ChevronLeft, ChevronRight, Info, ExternalLink } from 'lucide-react'
 import { Video } from '../types'
-import { getOnlineResumeKey, safeUnfollowMovie, safeMarkFollowedMovieSeen } from '../utils/streamResume'
+import { safeUnfollowMovie, safeMarkFollowedMovieSeen } from '../utils/streamResume'
 import { NewEpisodeBadge, OnlineBadge, NextEpisodeBadge, OttReleaseBadge } from './StreamBadges'
 
 interface HeroCarouselProps {
   items: Video[]
   onPlay: (video: Video) => void
   onShowDetail: (video: Video) => void
-  resumingKey?: string | null
   isActive?: boolean
 }
 
@@ -32,7 +31,7 @@ const hasOwnLogoResolution = (logoPaths: Record<string, string | null>, key: str
   Object.prototype.hasOwnProperty.call(logoPaths, key)
 )
 
-const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail, resumingKey, isActive = true }) => {
+const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail, isActive = true }) => {
   const safeItems = React.useMemo(
     () => (items || []).filter((item): item is Video => Boolean(item && item.type)),
     [items]
@@ -198,6 +197,7 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
     ? `S${current.season} E${current.episode}`
     : null
   const isNext = Boolean(current.onlineNextEpisode || current.isNextEpisode)
+  const isOnlineStream = Boolean(current.isOnlineResume && !current.file_path && !current.streamSourceId && !current.streamUrl)
   const actionLabel = current.onlineOttRelease
     ? (current.ottPlatform ? `Watch on ${current.ottPlatform}` : 'Stream on OTT')
     : current.onlineNewEpisode && episodeTag
@@ -394,26 +394,27 @@ const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onPlay, onShowDetail
                 </button>
               )}
             </>
+          ) : isOnlineStream ? (
+            <button
+              onClick={(e) => {
+                e.stopPropagation()
+                onShowDetail(current)
+              }}
+              className="flex items-center gap-2.5 bg-red-600 hover:bg-red-700 text-white px-7 py-3.5 rounded-2xl font-black text-xs tracking-widest transition-all shadow-lg shadow-red-950/50 hover:scale-105 active:scale-95 uppercase italic"
+            >
+              <Info size={17} />
+              <span>View Details</span>
+            </button>
           ) : (
             <button
-              disabled={Boolean(resumingKey) && getOnlineResumeKey(current) === resumingKey}
               onClick={(e) => {
                 e.stopPropagation()
                 onPlay(current)
               }}
-              className="flex items-center gap-2.5 bg-red-600 hover:bg-red-700 text-white px-7 py-3.5 rounded-2xl font-black text-xs tracking-widest transition-all shadow-lg shadow-red-950/50 hover:scale-105 active:scale-95 group/btn uppercase italic disabled:cursor-wait disabled:hover:scale-100"
+              className="flex items-center gap-2.5 bg-red-600 hover:bg-red-700 text-white px-7 py-3.5 rounded-2xl font-black text-xs tracking-widest transition-all shadow-lg shadow-red-950/50 hover:scale-105 active:scale-95 group/btn uppercase italic"
             >
-              {Boolean(resumingKey) && getOnlineResumeKey(current) === resumingKey ? (
-                <>
-                  <Loader2 size={18} className="animate-spin" />
-                  Loading…
-                </>
-              ) : (
-                <>
-                  <Play fill="white" size={18} className="group-hover/btn:scale-110 transition-transform" />
-                  {actionLabel}
-                </>
-              )}
+              <Play fill="white" size={18} className="group-hover/btn:scale-110 transition-transform" />
+              {actionLabel}
             </button>
           )}
         </div>

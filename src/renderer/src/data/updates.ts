@@ -56,6 +56,32 @@ export function normalizeUpdate(item: UpdateInput, defaultCategory = 'General'):
 
 export const APP_UPDATES: AppRelease[] = [
   {
+    "version": "v3.1.0",
+    "summary": "FocusTube chapter seekbars and inline collaborator subscriptions, steadier in-player Ambient Mode, and lag-free Home Hero browsing for online titles.",
+    "updates": [
+      {
+        "title": "Segmented Chapter Seekbar & Seek Feedback",
+        "description": "Videos with description timestamps (including timestamped sections without a `0:00` entry or with range formats) now split the seekbar into chapter segments with hover chapter titles and forward/backward seek delta indicators.",
+        "category": "FocusTube Player & Subscriptions"
+      },
+      {
+        "title": "Inline Collaborator & Channel Management",
+        "description": "Subscribe to collaborating creators accurately from the video owner list, assign or update channel categories directly inside the FocusTube player, and confirm unsubscribes with instant UI updates.",
+        "category": "FocusTube Player & Subscriptions"
+      },
+      {
+        "title": "Steady In-Player Ambient Mode",
+        "description": "Removed the Organic Breathing Pulse animation and its Settings toggle so the player's Ambient Mode glow and MPV video edge mask stay completely stable without drifting or wobbling.",
+        "category": "Playback & Home Stability"
+      },
+      {
+        "title": "Lag-Free Home Hero Browsing for Online Streams",
+        "description": "Clicking the primary button on an online streaming title in the Home Hero Carousel now opens its Details screen (`View Details`) instead of immediately starting background torrent searches and peer connections on an accidental click, while local library titles still play in one click.",
+        "category": "Playback & Home Stability"
+      }
+    ]
+  },
+  {
     "version": "v3.0.0",
     "summary": "A major redesign of discovery, detail pages, watchlist, downloads, and theme controls across Dark and Light modes.",
     "updates": [

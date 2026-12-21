@@ -109,38 +109,33 @@ const UPDATE_ICONS: Record<UpdateIconKey, { icon: React.ReactNode; tile: string 
 }
 
 export const LATEST_RELEASE: ReleaseNotes = {
-  version: '3.0.0',
-  title: 'A major leap in discovery and control.',
-  highlight: 'discovery',
+  version: '3.1.0',
+  title: 'Smoother playback and sharper controls.',
+  highlight: 'controls.',
   description:
-    'Explore actor filmographies, customize title backdrops, control download speeds, and switch themes with instant keyboard shortcuts.',
+    'Browse FocusTube chapters on the seekbar, manage channel subscriptions in the player, and enjoy steady ambient lighting without accidental stream lag.',
   tourId: null,
   video: null,
   updates: [
     {
-      icon: 'sparkles',
-      title: 'Cast, crew & filmography drawer',
-      description: 'Click any actor or crew member to browse their bio and filmography.',
-    },
-    {
       icon: 'play',
-      title: 'Stills gallery & custom backdrops',
-      description: 'Preview title backdrops and posters in full screen and set your favorite.',
-    },
-    {
-      icon: 'download',
-      title: 'Speed limiter & power actions',
-      description: 'Cap download speed, reorder queued items, or schedule sleep after completion.',
+      title: 'Chapter segments on seekbar',
+      description: 'Jump between video chapters and view seek deltas in FocusTube.',
     },
     {
       icon: 'layers',
-      title: 'Unified watchlist & vibe discovery',
-      description: 'Browse one unified watchlist grid and click vibe tags to find similar titles.',
+      title: 'Manage channels in the player',
+      description: 'Subscribe to collaborators, edit categories, or unsubscribe while watching.',
+    },
+    {
+      icon: 'sparkles',
+      title: 'Steady in-player ambient glow',
+      description: 'Removed the breathing pulse so theater ambient lighting stays completely still.',
     },
     {
       icon: 'fix',
-      title: 'Quick theme & ambient shortcuts',
-      description: 'Press Ctrl+Shift+T for theme or Ctrl+Shift+A to cycle fluid shaders.',
+      title: 'Safer Hero clicks for streams',
+      description: 'Hero buttons on online titles open Details instead of starting torrents.',
     },
   ],
 }

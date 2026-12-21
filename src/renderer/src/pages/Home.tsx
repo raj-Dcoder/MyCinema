@@ -5,7 +5,7 @@ import HeroCarousel from '../components/HeroCarousel'
 import HorizontalScrollRow, { type HorizontalScrollRowHandle } from '../components/HorizontalScrollRow'
 import { groupSeriesCards } from '../utils/seriesCards'
 import { groupMovieCards } from '../utils/mediaVersions'
-import { streamRowToVideo, resumeOnlineStream, isOnlineProgressEnabled, isNewEpisodeNotifyEnabled, groupOnlineStreamRows, resolveOnlineNextEpisode, buildOnlineSeriesCard, formatSeasonEpisode, getOnlineResumeKey, safeGetStreamHistory, safeGetFollowedSeries, safeMarkFollowedSeen, safeCheckFollowedUpdates, shouldRunFollowCheck, stampFollowCheck, safeGetFollowedMovies, safeUnfollowMovie, safeMarkFollowedMovieSeen, safeCheckFollowedMovieUpdates, FOLLOW_TOAST_EVENT } from '../utils/streamResume'
+import { streamRowToVideo, isOnlineProgressEnabled, isNewEpisodeNotifyEnabled, groupOnlineStreamRows, resolveOnlineNextEpisode, buildOnlineSeriesCard, formatSeasonEpisode, safeGetStreamHistory, safeGetFollowedSeries, safeMarkFollowedSeen, safeCheckFollowedUpdates, shouldRunFollowCheck, stampFollowCheck, safeGetFollowedMovies, safeUnfollowMovie, safeMarkFollowedMovieSeen, safeCheckFollowedMovieUpdates, FOLLOW_TOAST_EVENT } from '../utils/streamResume'
 import { Search as SearchIcon, Bookmark, ChevronLeft, ChevronRight, Play, X, Loader2, Star, Film, Tv, HardDrive, Cloud, CheckCircle2, Bell, BellRing, Sparkles, RefreshCw, AlertCircle } from 'lucide-react'
 
 interface HomeProps {
@@ -1401,8 +1401,6 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
     }
   }
 
-  const [resumingOnlineKey, setResumingOnlineKey] = useState<string | null>(null)
-
   const clearNewDropFlag = useCallback((tmdbId?: number | null) => {
     if (!tmdbId) return
     void safeMarkFollowedSeen(tmdbId)
@@ -1416,39 +1414,6 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
     )))
   }, [])
 
-  const handleOnlineResume = useCallback(async (video: Video) => {
-    if (!video.tmdb_id) {
-      onShowDetail(video)
-      return
-    }
-    if (video.onlineNewEpisode) clearNewDropFlag(video.tmdb_id)
-    const key = getOnlineResumeKey(video)
-    if (resumingOnlineKey) return
-    setResumingOnlineKey(key)
-    try {
-      const played = await resumeOnlineStream({
-        tmdb_id: video.tmdb_id,
-        media_type: video.type as 'movie' | 'series',
-        season: video.season ?? null,
-        episode: video.episode ?? null,
-        title: video.type === 'series' && video.series_name ? video.series_name : video.title,
-        release_year: video.release_year ?? null,
-        position: video.last_watched_time || 0,
-        poster_path: video.poster_path ?? null,
-        backdrop_path: video.backdrop_path ?? null,
-        overview: video.overview ?? null,
-        source_magnet: video.sourceMagnet ?? null,
-        file_index: video.fileIndex ?? null
-      })
-      onPlay(played)
-    } catch (err) {
-      console.warn('[StreamResume] one-click resume failed, opening detail:', err)
-      onShowDetail(video)
-    } finally {
-      setResumingOnlineKey(null)
-    }
-  }, [clearNewDropFlag, onPlay, onShowDetail, resumingOnlineKey])
-
   const handlePlayFromHome = useCallback((video: Video) => {
     if (shouldSuppressHomeClick()) return
     if (video.onlineOttRelease && video.tmdb_id) {
@@ -1458,8 +1423,9 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
       onShowDetail(video)
       return
     }
-    if (video.isOnlineResume) {
-      void handleOnlineResume(video)
+    if (video.isOnlineResume && !video.file_path && !video.streamSourceId && !video.streamUrl) {
+      if (video.onlineNewEpisode) clearNewDropFlag(video.tmdb_id)
+      onShowDetail(video)
       return
     }
     if (!video.file_path && !video.streamSourceId && !video.streamUrl) {
@@ -1467,7 +1433,7 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
       return
     }
     onPlay(video)
-  }, [handleOnlineResume, onPlay, onShowDetail, shouldSuppressHomeClick])
+  }, [clearNewDropFlag, onPlay, onShowDetail, shouldSuppressHomeClick])
 
   const handleShowDetailFromHome = useCallback((video: Video) => {
     if (shouldSuppressHomeClick()) return
@@ -1936,7 +1902,6 @@ const Home: React.FC<HomeProps> = ({ onPlay, onShowDetail, onNavigate, refreshKe
                   items={heroItems}
                   onPlay={handlePlayFromHome}
                   onShowDetail={handleShowDetailFromHome}
-                  resumingKey={resumingOnlineKey}
                   isActive={isActive}
                 />
               ) : showLocalEmptyState ? (

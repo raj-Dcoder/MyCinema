@@ -1787,7 +1787,8 @@
 .light .keep-dark select option { background-color: #141414; color: #ffffff; }
 .light .keep-dark .group,
 .light .keep-dark .group:hover { filter: none !important; }
-.light .keep-dark div[class*="backdrop-blur"] { background-image: none !important; box-shadow: revert !important; border-color: revert !important; }
+.light .keep-dark div[class*="backdrop-blur"]:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal),
+.glass-light .keep-dark div[class*="backdrop-blur"]:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal) { background-image: none !important; box-shadow: revert !important; }
 .light .keep-dark div.aspect-video { border: revert !important; }
 .light .keep-dark .bg-primary,
 .light .keep-dark .bg-red-600 { background-image: none !important; box-shadow: revert !important; }
@@ -4259,35 +4260,35 @@
 }
 
 /* Universal Light Theme fallback for text inputs that use border-white/10 */
-.light input[type="text"].border-white\/10,
-.light input[type="text"].border-white\/15,
-.light input[type="text"].border-white\/20,
-.light input[type="search"].border-white\/10,
-.light input[type="search"].border-white\/15,
-.light input[type="search"].border-white\/20,
-.glass-light input[type="text"].border-white\/10,
-.glass-light input[type="text"].border-white\/15,
-.glass-light input[type="text"].border-white\/20 {
+.light :not(.keep-dark) input[type="text"].border-white\/10,
+.light :not(.keep-dark) input[type="text"].border-white\/15,
+.light :not(.keep-dark) input[type="text"].border-white\/20,
+.light :not(.keep-dark) input[type="search"].border-white\/10,
+.light :not(.keep-dark) input[type="search"].border-white\/15,
+.light :not(.keep-dark) input[type="search"].border-white\/20,
+.glass-light :not(.keep-dark) input[type="text"].border-white\/10,
+.glass-light :not(.keep-dark) input[type="text"].border-white\/15,
+.glass-light :not(.keep-dark) input[type="text"].border-white\/20 {
   background-color: rgba(255, 255, 255, 0.92) !important;
   border-color: rgba(15, 23, 42, 0.24) !important;
   color: #0f172a !important;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06), inset 0 1px 0 #ffffff !important;
 }
 
-.light input[type="text"].border-white\/10:focus,
-.light input[type="text"].border-white\/15:focus,
-.light input[type="text"].border-white\/20:focus,
-.glass-light input[type="text"].border-white\/10:focus,
-.glass-light input[type="text"].border-white\/15:focus {
+.light :not(.keep-dark) input[type="text"].border-white\/10:focus,
+.light :not(.keep-dark) input[type="text"].border-white\/15:focus,
+.light :not(.keep-dark) input[type="text"].border-white\/20:focus,
+.glass-light :not(.keep-dark) input[type="text"].border-white\/10:focus,
+.glass-light :not(.keep-dark) input[type="text"].border-white\/15:focus {
   border-color: rgb(var(--c-accent, 229 9 20)) !important;
   box-shadow: 0 0 0 3px rgb(var(--c-accent, 229 9 20) / 0.2) !important;
   background-color: #ffffff !important;
 }
 
-.light input[type="text"].border-white\/10::placeholder,
-.light input[type="text"].border-white\/15::placeholder,
-.light input[type="text"].border-white\/20::placeholder,
-.glass-light input[type="text"].border-white\/10::placeholder {
+.light :not(.keep-dark) input[type="text"].border-white\/10::placeholder,
+.light :not(.keep-dark) input[type="text"].border-white\/15::placeholder,
+.light :not(.keep-dark) input[type="text"].border-white\/20::placeholder,
+.glass-light :not(.keep-dark) input[type="text"].border-white\/10::placeholder {
   color: #64748b !important;
 }
 
@@ -4385,25 +4386,52 @@
 }
 
 /* Universal border & card fix for rounded containers in Light / Ambient mode */
-.light :not(.keep-dark) .rounded-3xl.border-white\/5:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.cinema-series-card),
-.light :not(.keep-dark) .rounded-3xl.border-white\/10:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.cinema-series-card),
-.light :not(.keep-dark) .rounded-2xl.border-white\/5:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.cinema-series-card),
-.light :not(.keep-dark) .rounded-2xl.border-white\/10:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.updates-release-card):not(.cinema-series-card),
-.glass-light :not(.keep-dark) .rounded-3xl.border-white\/5:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.updates-release-card):not(.cinema-series-card),
-.glass-light :not(.keep-dark) .rounded-3xl.border-white\/10:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.updates-release-card):not(.cinema-series-card),
-.glass-light :not(.keep-dark) .rounded-2xl.border-white\/5:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.updates-release-card):not(.cinema-series-card),
-.glass-light :not(.keep-dark) .rounded-2xl.border-white\/10:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.updates-release-card):not(.cinema-series-card) {
+.light :not(.keep-dark) .rounded-3xl.border-white\/5:where(:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.cinema-series-card)),
+.light :not(.keep-dark) .rounded-3xl.border-white\/10:where(:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.cinema-series-card)),
+.light :not(.keep-dark) .rounded-2xl.border-white\/5:where(:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.cinema-series-card)),
+.light :not(.keep-dark) .rounded-2xl.border-white\/10:where(:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.updates-release-card):not(.cinema-series-card)),
+.glass-light :not(.keep-dark) .rounded-3xl.border-white\/5:where(:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.updates-release-card):not(.cinema-series-card)),
+.glass-light :not(.keep-dark) .rounded-3xl.border-white\/10:where(:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.updates-release-card):not(.cinema-series-card)),
+.glass-light :not(.keep-dark) .rounded-2xl.border-white\/5:where(:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.updates-release-card):not(.cinema-series-card)),
+.glass-light :not(.keep-dark) .rounded-2xl.border-white\/10:where(:not(.player-menu-popup):not(.watch-together-modal):not(.followed-series-modal):not(.updates-release-card):not(.cinema-series-card)) {
   border: 1.5px solid rgba(15, 23, 42, 0.2) !important;
   background-color: rgba(255, 255, 255, 0.9) !important;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.06), inset 0 1px 0 #ffffff !important;
 }
 
+/* Re-immunize Watch Together inner cards & inputs against universal card/input light rules (including portalled modals) */
+.light .watch-together-modal.keep-dark .rounded-2xl.border-white\/10,
+.glass-light .watch-together-modal.keep-dark .rounded-2xl.border-white\/10 {
+  background-color: rgba(255, 255, 255, 0.03) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  box-shadow: none !important;
+}
+
+.light .watch-together-modal.keep-dark .rounded-2xl.border-white\/10:hover,
+.glass-light .watch-together-modal.keep-dark .rounded-2xl.border-white\/10:hover {
+  background-color: rgba(255, 255, 255, 0.07) !important;
+  border-color: rgba(99, 102, 241, 0.4) !important;
+}
+
+.light .watch-together-modal.keep-dark input[type="text"].border-white\/10,
+.glass-light .watch-together-modal.keep-dark input[type="text"].border-white\/10 {
+  background-color: rgba(0, 0, 0, 0.5) !important;
+  border: 1px solid rgba(255, 255, 255, 0.15) !important;
+  color: #ffffff !important;
+  box-shadow: none !important;
+}
+
+.light .watch-together-modal.keep-dark input[type="text"].border-white\/10::placeholder,
+.glass-light .watch-together-modal.keep-dark input[type="text"].border-white\/10::placeholder {
+  color: rgba(255, 255, 255, 0.35) !important;
+}
+
 /* Immunize all Player Popup Menus (Audio & Subtitles, Speed, Sleep, Aspect) in ALL themes */
-.player-menu-popup,
-.light .player-menu-popup,
-.glass-light .player-menu-popup,
-.light .keep-dark .player-menu-popup,
-.glass-light .keep-dark .player-menu-popup {
+div.player-menu-popup,
+.light div.player-menu-popup,
+.glass-light div.player-menu-popup,
+.light .keep-dark div.player-menu-popup,
+.glass-light .keep-dark div.player-menu-popup {
   background-color: rgba(18, 18, 24, 0.96) !important;
   border: 1px solid rgba(255, 255, 255, 0.12) !important;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.08) !important;

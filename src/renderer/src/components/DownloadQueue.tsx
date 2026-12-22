@@ -654,7 +654,7 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({
               <div
                 role="region"
                 aria-label="Download power controls"
-                className="download-queue-controls-popover absolute right-0 top-full z-50 mt-2 w-[300px] rounded-2xl border border-white/12 bg-[#121826] p-4 shadow-2xl space-y-4"
+                className="download-queue-controls-popover absolute right-0 top-full z-50 mt-2 w-[300px] rounded-2xl border border-white/15 bg-[#121826] p-4 shadow-2xl space-y-4"
               >
                 <div className="flex items-center justify-between border-b border-white/10 pb-2.5 download-controls-divider">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-white/55">

@@ -56,6 +56,27 @@ export function normalizeUpdate(item: UpdateInput, defaultCategory = 'General'):
 
 export const APP_UPDATES: AppRelease[] = [
   {
+    "version": "v3.1.1",
+    "summary": "Cleaner startup playback without stray player windows, consistent dark styling across player overlays and popovers, and error-free bundled font loading.",
+    "updates": [
+      {
+        "title": "Stray Startup Video Window Fix",
+        "description": "Prevented the pre-warmed playback engine window from appearing as a resizable black frame on app launch before playback starts, and stripped unintended native resize chrome.",
+        "category": "Playback & Window Stability"
+      },
+      {
+        "title": "Consistent Player Overlays & Popovers",
+        "description": "Fixed unexpected white borders and light-theme bleed inside player popups (`Sleep Timer`, `Audio & Subtitles`, `Speed`, `Aspect`), `Watch Together` cards and inputs, and the Downloads queue controls popover across Light and Dark modes.",
+        "category": "Interface & Styling Fixes"
+      },
+      {
+        "title": "Bundled Font CSP Allowance",
+        "description": "Allowed bundled inline `data:` fonts alongside local stylesheets in the Content Security Policy so typography loads cleanly without browser console errors.",
+        "category": "Security & Stability"
+      }
+    ]
+  },
+  {
     "version": "v3.1.0",
     "summary": "FocusTube chapter seekbars and inline collaborator subscriptions, steadier in-player Ambient Mode, and lag-free Home Hero browsing for online titles.",
     "updates": [

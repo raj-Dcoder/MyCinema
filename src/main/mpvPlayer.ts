@@ -477,6 +477,7 @@ export class MpvPlayerManager {
   }
 
   private ensureOverlayAboveMpv(): void {
+    if (!this.isActiveSession) return
     if (this.isPipMode) {
       if (this.overlayWindow && !this.overlayWindow.isDestroyed() && this.overlayWindow.isVisible()) {
         this.overlayWindow.setAlwaysOnTop(true, 'screen-saver')
@@ -495,7 +496,7 @@ export class MpvPlayerManager {
   }
 
   private syncWindowZOrder = (): void => {
-    if (this.isPipMode) return
+    if (!this.isActiveSession || this.isPipMode) return
     if (this.focusDebounceTimer) {
       clearTimeout(this.focusDebounceTimer)
     }
@@ -543,7 +544,7 @@ export class MpvPlayerManager {
     this.win32HelperPromise = (async () => {
       try {
         const userDataDir = app.getPath('userData')
-        const exePath = path.join(userDataDir, 'mpv-win32-bind-v23.exe')
+        const exePath = path.join(userDataDir, 'mpv-win32-bind-v24.exe')
         if (fs.existsSync(exePath)) {
           this.win32HelperExePath = exePath
           return exePath
@@ -553,7 +554,7 @@ export class MpvPlayerManager {
         if (!fs.existsSync(cscPath)) return null
 
         fs.mkdirSync(userDataDir, { recursive: true })
-        const csPath = path.join(userDataDir, 'mpv-win32-bind-v23.cs')
+        const csPath = path.join(userDataDir, 'mpv-win32-bind-v24.cs')
         const csSource = `
 using System;
 using System.IO;
@@ -584,6 +585,9 @@ class Program {
   [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int attrValue, int attrSize);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+  const long WS_THICKFRAME = 0x00040000L;
+  const long WS_MINIMIZEBOX = 0x00020000L;
+  const long WS_MAXIMIZEBOX = 0x00010000L;
   const long WS_EX_TOOLWINDOW = 0x00000080L;
   const long WS_EX_APPWINDOW = 0x00040000L;
   const long WS_EX_TRANSPARENT = 0x00000020L;
@@ -645,6 +649,14 @@ class Program {
       int val = dark ? 1 : 0;
       DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, ref val, 4);
     } catch {}
+  }
+  static void ApplyStyle(IntPtr h, long add, long remove) {
+    if (h == IntPtr.Zero) return;
+    long cur = GetWindowLongPtr(h, -16).ToInt64();
+    long next = (cur | add) & ~remove;
+    if (cur == next) return;
+    SetWindowLongPtr(h, -16, (IntPtr)next);
+    SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
   }
   static void ApplyExStyle(IntPtr h, long add, long remove) {
     if (h == IntPtr.Zero) return;
@@ -799,6 +811,7 @@ class Program {
         if (mH > 0) SetWindowLongPtr((IntPtr)oH, -8, (IntPtr)mH);
       }
       ClearRoundedRegion(mpv);
+      ApplyStyle(mpv, 0, WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
       SetCornerRounding(mpv, DWMWCP_DONOTROUND);
       SetBorderColor(mpv, DWMWA_COLOR_DEFAULT);
       if (mH > 0) SetWindowLongPtr(mpv, -8, (IntPtr)mH);
@@ -823,6 +836,7 @@ class Program {
     }
     if (mode == "pip" || mH == 0) {
       ShowWindow(mpv, 4);
+      ApplyStyle(mpv, 0, WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
       ApplyExStyle(mpv, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED);
       SetWindowLongPtr(mpv, -8, IntPtr.Zero);
       ShowWindow(mpv, 4);
@@ -850,8 +864,10 @@ class Program {
       }
     } else {
       ShowWindow(mpv, 4);
+      ApplyStyle(mpv, 0, WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
       ApplyExStyle(mpv, 0, WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED);
       ClearRoundedRegion(mpv);
+      ApplyStyle(mpv, 0, WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
       SetCornerRounding(mpv, DWMWCP_DONOTROUND);
       SetBorderColor(mpv, DWMWA_COLOR_DEFAULT);
       if (mH > 0) SetWindowLongPtr(mpv, -8, (IntPtr)mH);
@@ -1776,6 +1792,9 @@ public class MyCinemaMpvWin {
     try {
       await this.ensureWin32HelperExe()
       await this.ensureWarmSession()
+      if (!this.isActiveSession) {
+        void this.hideWarmMpvWindow()
+      }
     } catch (err: any) {
       console.warn('[MPV] Warm-up skipped:', err?.message || err)
     }
@@ -2143,6 +2162,7 @@ public class MyCinemaMpvWin {
         await Promise.race([
           Promise.all([
             this.sendMpvCommand(['stop']),
+            this.sendMpvCommand(['set_property', 'force-window', 'no']),
             this.sendMpvCommand(['set_property', 'pause', true]),
             this.sendMpvCommand(['set_property', 'speed', 1]),
             this.sendMpvCommand(['set_property', 'vf', '']),

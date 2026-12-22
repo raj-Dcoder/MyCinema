@@ -1,3 +1,18 @@
+# MyCinema v3.1.1
+
+Cleaner startup playback without stray player windows, consistent dark styling across player overlays and popovers, and error-free bundled font loading.
+
+### Playback & Window Stability
+- **Stray Startup Video Window Fix**: Prevented the pre-warmed playback engine window from appearing as a resizable black frame on app launch before playback starts, and stripped unintended native resize chrome.
+
+### Interface & Styling Fixes
+- **Consistent Player Overlays & Popovers**: Fixed unexpected white borders and light-theme bleed inside player popups (`Sleep Timer`, `Audio & Subtitles`, `Speed`, `Aspect`), `Watch Together` cards and inputs, and the Downloads queue controls popover across Light and Dark modes.
+
+### Security & Stability
+- **Bundled Font CSP Allowance**: Allowed bundled inline `data:` fonts alongside local stylesheets in the Content Security Policy so typography loads cleanly without browser console errors.
+
+***
+
 # MyCinema v3.1.0
 
 FocusTube chapter seekbars and inline collaborator subscriptions, steadier in-player Ambient Mode, and lag-free Home Hero browsing for online titles.

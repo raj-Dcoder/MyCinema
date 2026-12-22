@@ -109,33 +109,23 @@ const UPDATE_ICONS: Record<UpdateIconKey, { icon: React.ReactNode; tile: string 
 }
 
 export const LATEST_RELEASE: ReleaseNotes = {
-  version: '3.1.0',
-  title: 'Smoother playback and sharper controls.',
-  highlight: 'controls.',
+  version: '3.1.1',
+  title: 'Cleaner startup and sharper overlays.',
+  highlight: 'overlays.',
   description:
-    'Browse FocusTube chapters on the seekbar, manage channel subscriptions in the player, and enjoy steady ambient lighting without accidental stream lag.',
+    'Fixes a stray black player window on launch, unintended white borders in player overlays, and bundled font loading errors.',
   tourId: null,
   video: null,
   updates: [
     {
       icon: 'play',
-      title: 'Chapter segments on seekbar',
-      description: 'Jump between video chapters and view seek deltas in FocusTube.',
-    },
-    {
-      icon: 'layers',
-      title: 'Manage channels in the player',
-      description: 'Subscribe to collaborators, edit categories, or unsubscribe while watching.',
-    },
-    {
-      icon: 'sparkles',
-      title: 'Steady in-player ambient glow',
-      description: 'Removed the breathing pulse so theater ambient lighting stays completely still.',
+      title: 'Clean startup without player flicker',
+      description: 'Fixed a stray resizable black player frame appearing on app launch.',
     },
     {
       icon: 'fix',
-      title: 'Safer Hero clicks for streams',
-      description: 'Hero buttons on online titles open Details instead of starting torrents.',
+      title: 'Consistent dark player overlays',
+      description: 'Removed stray white borders across player popups, Watch Together, and Downloads.',
     },
   ],
 }

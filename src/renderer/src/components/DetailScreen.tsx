@@ -1753,7 +1753,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
       const settings = await window.api.getAppSettings?.()
       if (settings?.browserTabEnabled !== false && settings?.openLinksInBrowserTab !== false && window.api.browserOpenUrl) {
         await window.api.browserOpenUrl({ url, title, autoSearch, mediaContext })
-        window.dispatchEvent(new CustomEvent('focustube-request-tab', { detail: { tab: 'browser' } }))
+        window.dispatchEvent(new CustomEvent('focustube-request-tab', { detail: { tab: 'browser', saveReturn: true } }))
         return true
       }
     } catch {
@@ -1943,14 +1943,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
   const handleOpenJustWatch = async () => {
     if (!releaseInfo?.justWatchLink) return
     const url = releaseInfo.justWatchLink
-    try {
-      const opened = await window.api.openExternalUrl?.(url)
-      if (!opened) {
-        await openManagedWebPopup(url, `${displayTitle} — JustWatch`)
-      }
-    } catch {
-      await openManagedWebPopup(url, `${displayTitle} — JustWatch`)
-    }
+    await openManagedWebPopup(url, `${displayTitle} — JustWatch`)
   }
 
   const getSharePayload = () => {
@@ -4318,7 +4311,7 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() => window.open(`https://www.youtube.com/watch?v=${activeExtraVideo.key}`, '_blank')}
+                        onClick={() => void openManagedWebPopup(`https://www.youtube.com/watch?v=${activeExtraVideo.key}`, `${displayTitle} — ${activeExtraVideo.name}`)}
                         className="flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-[10px] font-black uppercase tracking-wider text-white/65 hover:bg-white/10 hover:text-white transition-all"
                       >
                         <FocusTubeIcon size={14} />

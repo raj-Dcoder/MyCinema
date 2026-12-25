@@ -109,23 +109,38 @@ const UPDATE_ICONS: Record<UpdateIconKey, { icon: React.ReactNode; tile: string 
 }
 
 export const LATEST_RELEASE: ReleaseNotes = {
-  version: '3.1.1',
-  title: 'Cleaner startup and sharper overlays.',
-  highlight: 'overlays.',
+  version: '4.0.0',
+  title: 'Meet the built-in Cinema Browser.',
+  highlight: 'Cinema Browser.',
   description:
-    'Fixes a stray black player window on launch, unintended white borders in player overlays, and bundled font loading errors.',
+    'Browse, research, and discover without leaving MyCinema — with built-in ad blocking, Title Intelligence, live download portals, and seamless Back navigation.',
   tourId: null,
   video: null,
   updates: [
     {
-      icon: 'play',
-      title: 'Clean startup without player flicker',
-      description: 'Fixed a stray resizable black player frame appearing on app launch.',
+      icon: 'layers',
+      title: 'Tabbed Cinema Browser built in',
+      description: 'Search across Google, HDHub4u, Moctale, and Letterboxd from one clean home screen.',
     },
     {
-      icon: 'fix',
-      title: 'Consistent dark player overlays',
-      description: 'Removed stray white borders across player popups, Watch Together, and Downloads.',
+      icon: 'shield',
+      title: '4-module AdBlock Shield',
+      description: 'Block pop-ups, trackers, and video ads with quick per-site pause controls.',
+    },
+    {
+      icon: 'sparkles',
+      title: 'Title Intelligence side panel',
+      description: 'See movie details, add to Watchlist, and jump to reviews while browsing.',
+    },
+    {
+      icon: 'play',
+      title: 'Smart Back and mouse navigation',
+      description: 'Use Back, Forward, Alt+Left, or mouse side buttons to return effortlessly.',
+    },
+    {
+      icon: 'download',
+      title: 'Live portals and download feedback',
+      description: 'Open verified portal mirrors with animated download-started confirmations.',
     },
   ],
 }

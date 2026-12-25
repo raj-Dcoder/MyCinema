@@ -484,7 +484,7 @@ const api = {
   browserToggleShield: (tabId: string) => ipcRenderer.invoke('browser-toggle-shield', tabId),
   browserSetAdblockConfig: (params: { config: Record<string, boolean>; reloadActive?: boolean }) =>
     ipcRenderer.invoke('browser-set-adblock-config', params),
-  browserSetHomeLayout: (layout: 'linear' | 'editorial' | 'frosted') =>
+  browserSetHomeLayout: (layout: 'linear') =>
     ipcRenderer.invoke('browser-set-home-layout', layout),
   browserSetZoom: (params: { tabId: string; zoomFactor: number }) => ipcRenderer.invoke('browser-set-zoom', params),
   browserHibernateTab: (tabId: string) => ipcRenderer.invoke('browser-hibernate-tab', tabId),

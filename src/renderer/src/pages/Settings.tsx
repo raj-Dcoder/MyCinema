@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { FolderOpen, Trash2, Plus, HardDrive, AlertTriangle, Check, X as CloseIcon, Maximize2, Download, Upload, Image as ImageIcon, Wifi, Bell, Compass, Globe, LayoutGrid, ShieldCheck, RotateCcw, Sun, Moon, Sparkles, Palette, ChevronDown, ChevronUp, Play, Star, Film, Sliders, Waves, Search, PanelTop, Pencil, Settings as SettingsIcon } from 'lucide-react'
-import { ADBLOCK_MODULES_META, AdblockModuleKey, BrowserAdblockConfig, BrowserHomeLayout, DEFAULT_ADBLOCK_CONFIG, DEFAULT_BROWSER_HOME_LAYOUT } from '../../../shared/browserTypes'
+import { FolderOpen, Trash2, Plus, HardDrive, AlertTriangle, Check, X as CloseIcon, Maximize2, Download, Upload, Image as ImageIcon, Wifi, Bell, Compass, Globe, ShieldCheck, RotateCcw, Sun, Moon, Sparkles, Palette, ChevronDown, ChevronUp, Play, Star, Film, Sliders, Waves, Search, PanelTop, Pencil, Settings as SettingsIcon } from 'lucide-react'
+import { ADBLOCK_MODULES_META, AdblockModuleKey, BrowserAdblockConfig, DEFAULT_ADBLOCK_CONFIG } from '../../../shared/browserTypes'
 import FocusTubeIcon from '../components/focus/FocusTubeIcon'
 import ProfilePictureModal from '../components/ProfilePictureModal'
 import PageHeader from '../components/PageHeader'
@@ -118,7 +118,6 @@ const Settings: React.FC = () => {
   const [browserTabEnabled, setBrowserTabEnabled] = useState(true)
   const [openLinksInBrowserTab, setOpenLinksInBrowserTab] = useState(true)
   const [adblockConfig, setAdblockConfig] = useState<BrowserAdblockConfig>(DEFAULT_ADBLOCK_CONFIG)
-  const [browserHomeLayout, setBrowserHomeLayout] = useState<BrowserHomeLayout>(DEFAULT_BROWSER_HOME_LAYOUT)
   const [moviePlayerEngine, setMoviePlayerEngine] = useState<'mpv' | 'chromium'>('mpv')
   const [mpvAvailable, setMpvAvailable] = useState<boolean | null>(null)
   const [folderMessage, setFolderMessage] = useState<{ text: string; isError?: boolean } | null>(null)
@@ -443,12 +442,10 @@ const Settings: React.FC = () => {
 
     window.api.browserGetState?.().then(state => {
       if (state?.adblockConfig) setAdblockConfig(state.adblockConfig)
-      if (state?.homeLayout) setBrowserHomeLayout(state.homeLayout)
     }).catch(() => {})
 
     const unsubBrowserState = window.api.onBrowserStateUpdated?.(state => {
       if (state?.adblockConfig) setAdblockConfig(state.adblockConfig)
-      if (state?.homeLayout) setBrowserHomeLayout(state.homeLayout)
     })
 
     return () => {
@@ -552,14 +549,6 @@ const Settings: React.FC = () => {
     } catch {
       setAdblockConfig(prev => ({ ...prev, [key]: !nextVal }))
     }
-  }
-
-  const handleBrowserHomeLayoutChange = async (layout: BrowserHomeLayout) => {
-    setBrowserHomeLayout(layout)
-    try {
-      const updated = await window.api.browserSetHomeLayout?.(layout)
-      if (updated) setBrowserHomeLayout(updated)
-    } catch {}
   }
 
   const handleAddFolder = async () => {
@@ -1860,45 +1849,6 @@ const Settings: React.FC = () => {
                   }`}
                 />
               </button>
-            </div>
-            )}
-
-            {browserTabEnabled && (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6">
-              <div className="flex items-center gap-4 min-w-0">
-                <div className={iconBoxClass}>
-                  <LayoutGrid size={17} className="text-sky-400" />
-                </div>
-                <div className="min-w-0">
-                  <h4 className="text-xs font-black text-white uppercase tracking-tight">Browser Home Screen Layout</h4>
-                  <p className="mt-0.5 text-[11px] font-medium leading-4 text-white/35">
-                    Choose between Linear Studio Minimal (default), Editorial Cinema Spotlight, or Frosted Glass Studio. You can also switch directly on the New Tab page.
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.03] p-1 shrink-0">
-                {([
-                  { id: 'linear', label: 'Linear' },
-                  { id: 'editorial', label: 'Editorial' },
-                  { id: 'frosted', label: 'Frosted' }
-                ] as const).map(opt => {
-                  const active = browserHomeLayout === opt.id
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => void handleBrowserHomeLayoutChange(opt.id)}
-                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all ${
-                        active
-                          ? 'bg-primary text-white shadow'
-                          : 'text-white/50 hover:text-white hover:bg-white/[0.06]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  )
-                })}
-              </div>
             </div>
             )}
 

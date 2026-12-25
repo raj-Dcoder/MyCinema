@@ -56,6 +56,67 @@ export function normalizeUpdate(item: UpdateInput, defaultCategory = 'General'):
 
 export const APP_UPDATES: AppRelease[] = [
   {
+    "version": "v4.0.0",
+    "summary": "Introducing the built-in Cinema Browser tab with a Linear Studio Minimal home screen, 4-module AdBlock Shield, Title Intelligence side panel, seamless Back/Forward and mouse navigation, and deep integration across MyCinema.",
+    "updates": [
+      {
+        "title": "Built-in Tabbed Browser",
+        "description": "Browse movies, reviews, and download portals inside MyCinema with Chrome-style shrinking tabs, `+` button placement, tab right-click menu, pin/mute/duplicate/sleep tab controls, zoom, find-in-page (`Ctrl+F`), and `2/5 RAM` automatic idle-tab hibernation.",
+        "category": "Cinema Browser Tab"
+      },
+      {
+        "title": "Linear Studio Minimal Home Screen",
+        "description": "Clean single-layout start page with multi-target search (`Google`, `HDHub4u`, `Moctale`, `Letterboxd`), live download portal pills with refreshable mirror links and logo badges, customizable site shortcuts with real favicons, and an unboxed `RECENT` history strip with `All` and `Clear` actions.",
+        "category": "Cinema Browser Tab"
+      },
+      {
+        "title": "Moctale Search Accuracy",
+        "description": "Updated Moctale search placeholder to prompt for release year (`e.g. King 2026`), resolving exact unambiguous matches via TMDB and falling back to auto-search when uncertain.",
+        "category": "Cinema Browser Tab"
+      },
+      {
+        "title": "Contextual Side Panel",
+        "description": "Inspect matched TMDB movie/series details while browsing with direct Watchlist, Details, Trailer, Moctale, Letterboxd, and Google actions, plus a pin toggle to keep the panel open across tabs.",
+        "category": "Title Intelligence & App Integration"
+      },
+      {
+        "title": "Seamless In-App Link Routing",
+        "description": "`DetailScreen` research links, `JustWatch`, and `Extras` YouTube links now open inside the Browser tab when enabled in Settings, with full Settings toggles for the Browser tab, link routing, and adblock modules.",
+        "category": "Title Intelligence & App Integration"
+      },
+      {
+        "title": "Quiet Stream Detection & Download Feedback",
+        "description": "Contextual detected-stream indicator (`HLS` / `DASH` / `Video` / `Magnet`) for MPV streaming or downloading, plus an animated `Download Started` pulse pill.",
+        "category": "Title Intelligence & App Integration"
+      },
+      {
+        "title": "4-Module AdBlock Shield",
+        "description": "Built-in configurable `uBlock / EasyList Core`, `YouTube AdBlocker`, `Pop-Up & Redirect Guard`, and `Strict Anti-Malvertising` shields with per-site pause/resume and per-domain blocked counters.",
+        "category": "Privacy & AdBlock Shields"
+      },
+      {
+        "title": "Verification Notice Bar",
+        "description": "Helpful DRM-style notice banner on embedded login/verification pages (`moctale.in`) offering quick `Pause/Resume Shield` and `Open in Chrome/Edge` actions.",
+        "category": "Privacy & AdBlock Shields"
+      },
+      {
+        "title": "Unified Smart Back/Forward History",
+        "description": "Fixed duplicate initial `loadURL()` history entries and added the Browser Home Screen plus previous MyCinema page / movie `DetailScreen` to Back/Forward navigation.",
+        "category": "Navigation & Stability Fixes"
+      },
+      {
+        "title": "Mouse Side-Button Support",
+        "description": "Integrated hardware mouse Back/Forward buttons (`XButton1` / `XButton2`) inside both embedded web pages and the Browser UI.",
+        "category": "Navigation & Stability Fixes"
+      },
+      {
+        "title": "Performance & Visual Polish",
+        "description": "Set dark `BrowserView` background to prevent white load flashes, cleaned up idle match/search timers, debounced title matching, and improved toolbar spacing next to window controls.",
+        "category": "Navigation & Stability Fixes"
+      }
+    ]
+  },
+  {
     "version": "v3.1.1",
     "summary": "Cleaner startup playback without stray player windows, consistent dark styling across player overlays and popovers, and error-free bundled font loading.",
     "updates": [

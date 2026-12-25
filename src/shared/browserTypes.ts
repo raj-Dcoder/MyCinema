@@ -5,7 +5,7 @@ export const MAX_BROWSER_TABS = 24
 export const MAX_LIVE_BROWSER_VIEWS = 5
 export const TAB_HIBERNATE_IDLE_MS = 12 * 60 * 1000 // 12 minutes
 
-export type BrowserHomeLayout = 'linear' | 'editorial' | 'frosted'
+export type BrowserHomeLayout = 'linear'
 export const DEFAULT_BROWSER_HOME_LAYOUT: BrowserHomeLayout = 'linear'
 
 export type DetectedMediaKind = 'hls' | 'dash' | 'video' | 'magnet'

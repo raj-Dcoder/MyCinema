@@ -1,3 +1,28 @@
+# MyCinema v4.0.0
+
+Introducing the built-in Cinema Browser tab with a Linear Studio Minimal home screen, 4-module AdBlock Shield, Title Intelligence side panel, seamless Back/Forward and mouse navigation, and deep integration across MyCinema.
+
+### Cinema Browser Tab
+- **Built-in Tabbed Browser**: Browse movies, reviews, and download portals inside MyCinema with Chrome-style shrinking tabs, `+` button placement, tab right-click menu, pin/mute/duplicate/sleep tab controls, zoom, find-in-page (`Ctrl+F`), and `2/5 RAM` automatic idle-tab hibernation.
+- **Linear Studio Minimal Home Screen**: Clean single-layout start page with multi-target search (`Google`, `HDHub4u`, `Moctale`, `Letterboxd`), live download portal pills with refreshable mirror links and logo badges, customizable site shortcuts with real favicons, and an unboxed `RECENT` history strip with `All` and `Clear` actions.
+- **Moctale Search Accuracy**: Updated Moctale search placeholder to prompt for release year (`e.g. King 2026`), resolving exact unambiguous matches via TMDB and falling back to auto-search when uncertain.
+
+### Title Intelligence & App Integration
+- **Contextual Side Panel**: Inspect matched TMDB movie/series details while browsing with direct Watchlist, Details, Trailer, Moctale, Letterboxd, and Google actions, plus a pin toggle to keep the panel open across tabs.
+- **Seamless In-App Link Routing**: `DetailScreen` research links, `JustWatch`, and `Extras` YouTube links now open inside the Browser tab when enabled in Settings, with full Settings toggles for the Browser tab, link routing, and adblock modules.
+- **Quiet Stream Detection & Download Feedback**: Contextual detected-stream indicator (`HLS` / `DASH` / `Video` / `Magnet`) for MPV streaming or downloading, plus an animated `Download Started` pulse pill.
+
+### Privacy & AdBlock Shields
+- **4-Module AdBlock Shield**: Built-in configurable `uBlock / EasyList Core`, `YouTube AdBlocker`, `Pop-Up & Redirect Guard`, and `Strict Anti-Malvertising` shields with per-site pause/resume and per-domain blocked counters.
+- **Verification Notice Bar**: Helpful DRM-style notice banner on embedded login/verification pages (`moctale.in`) offering quick `Pause/Resume Shield` and `Open in Chrome/Edge` actions.
+
+### Navigation & Stability Fixes
+- **Unified Smart Back/Forward History**: Fixed duplicate initial `loadURL()` history entries and added the Browser Home Screen plus previous MyCinema page / movie `DetailScreen` to Back/Forward navigation.
+- **Mouse Side-Button Support**: Integrated hardware mouse Back/Forward buttons (`XButton1` / `XButton2`) inside both embedded web pages and the Browser UI.
+- **Performance & Visual Polish**: Set dark `BrowserView` background to prevent white load flashes, cleaned up idle match/search timers, debounced title matching, and improved toolbar spacing next to window controls.
+
+***
+
 # MyCinema v3.1.1
 
 Cleaner startup playback without stray player windows, consistent dark styling across player overlays and popovers, and error-free bundled font loading.

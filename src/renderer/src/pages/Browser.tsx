@@ -44,14 +44,12 @@ import type {
   BrowserAdblockConfig,
   BrowserContextMatch,
   BrowserFindResult,
-  BrowserHomeLayout,
   BrowserWorkspaceState,
   DetectedMediaItem
 } from '../../../shared/browserTypes'
 import {
   ADBLOCK_MODULES_META,
   DEFAULT_ADBLOCK_CONFIG,
-  DEFAULT_BROWSER_HOME_LAYOUT,
   NEW_TAB_URL
 } from '../../../shared/browserTypes'
 import type { Video } from '../types'
@@ -85,6 +83,19 @@ function isDrmHost(url?: string | null): boolean {
   const host = getHostLabel(url).toLowerCase()
   if (!host) return false
   return KNOWN_DRM_OTT_HOSTS.some(d => host === d || host.endsWith(`.${d}`))
+}
+
+function isVerificationNoticeUrl(url?: string | null): boolean {
+  if (!url || url === NEW_TAB_URL) return false
+  try {
+    const parsed = new URL(url)
+    const host = parsed.hostname.replace(/^www\./, '').toLowerCase()
+    const path = parsed.pathname.toLowerCase()
+    const isAuthPath = /^\/(login|signin|sign-in|auth)(\/|$)/.test(path)
+    return host === 'moctale.in' && isAuthPath
+  } catch {
+    return false
+  }
 }
 
 type DrawerMode = 'media' | 'context' | 'shield' | 'history' | null
@@ -121,6 +132,9 @@ interface BrowserProps {
   onOpenDownloads: () => void
   onWatchlistChange?: () => void
   onWebsiteActiveChange?: (active: boolean) => void
+  canReturnToApp?: boolean
+  returnToAppLabel?: string
+  onReturnToApp?: () => void
 }
 
 const Browser: React.FC<BrowserProps> = ({
@@ -131,7 +145,10 @@ const Browser: React.FC<BrowserProps> = ({
   onShowDetail,
   onOpenDownloads,
   onWatchlistChange,
-  onWebsiteActiveChange
+  onWebsiteActiveChange,
+  canReturnToApp = false,
+  returnToAppLabel,
+  onReturnToApp
 }) => {
   const { theme } = useTheme()
   const isLight = theme === 'light'
@@ -157,6 +174,7 @@ const Browser: React.FC<BrowserProps> = ({
   const [watchlistSavedMap, setWatchlistSavedMap] = useState<Record<string, boolean>>({})
   const [trailerBusy, setTrailerBusy] = useState(false)
   const [dismissedDrmHosts, setDismissedDrmHosts] = useState<Record<string, boolean>>({})
+  const [dismissedVerifyHosts, setDismissedVerifyHosts] = useState<Record<string, boolean>>({})
   const [historyFilter, setHistoryFilter] = useState('')
   const [activeDownloadsCount, setActiveDownloadsCount] = useState(0)
   const [downloadPulse, setDownloadPulse] = useState<{ key: number; label: string } | null>(null)
@@ -166,6 +184,9 @@ const Browser: React.FC<BrowserProps> = ({
   const omniboxRef = useRef<HTMLInputElement | null>(null)
   const findInputRef = useRef<HTMLInputElement | null>(null)
   const activeSubTabIdRef = useRef<string | null>(null)
+  const onReturnToAppRef = useRef<(() => void) | undefined>(onReturnToApp)
+  onReturnToAppRef.current = onReturnToApp
+  const handleSmartBackRef = useRef<() => void>(() => {})
   const lastSentHostStateRef = useRef<string>('')
   const seenDownloadIdsRef = useRef<Set<string> | null>(null)
   const downloadPulseTimerRef = useRef<number | null>(null)
@@ -233,6 +254,14 @@ const Browser: React.FC<BrowserProps> = ({
     isDrmHost(activeSubTab.url) &&
     !dismissedDrmHosts[activeHost]
   )
+  const showVerifyBanner = Boolean(
+    activeSubTab &&
+    !isNewTab &&
+    !activeSubTab.error &&
+    !showDrmBanner &&
+    isVerificationNoticeUrl(activeSubTab.url) &&
+    !dismissedVerifyHosts[activeHost]
+  )
 
   // Initial state & live subscriptions
   useEffect(() => {
@@ -285,6 +314,10 @@ const Browser: React.FC<BrowserProps> = ({
         omniboxRef.current?.select()
       } else if (action === 'open-media') {
         setActiveDrawer('media')
+      } else if (action === 'return-to-app') {
+        onReturnToAppRef.current?.()
+      } else if (action === 'smart-back') {
+        handleSmartBackRef.current?.()
       } else if (action === 'toggle-find') {
         setShowFindBar(prev => {
           const next = !prev
@@ -416,7 +449,7 @@ const Browser: React.FC<BrowserProps> = ({
 
   useLayoutEffect(() => {
     syncViewportBounds()
-  }, [syncViewportBounds, activeDrawer, showFindBar, showDrmBanner, isNewTab])
+  }, [syncViewportBounds, activeDrawer, showFindBar, showDrmBanner, showVerifyBanner, isNewTab])
 
   useEffect(() => {
     syncViewportBounds()
@@ -429,7 +462,7 @@ const Browser: React.FC<BrowserProps> = ({
       observer.disconnect()
       window.removeEventListener('resize', syncViewportBounds)
     }
-  }, [syncViewportBounds, activeDrawer, showFindBar, showDrmBanner])
+  }, [syncViewportBounds, activeDrawer, showFindBar, showDrmBanner, showVerifyBanner])
 
   // Always detach BrowserView when leaving Browser page
   useEffect(() => {
@@ -470,17 +503,60 @@ const Browser: React.FC<BrowserProps> = ({
         void window.api.browserStopFind?.(activeSubTab.id)
       }
     }
+    let lastMouseNavAt = 0
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+    }
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button !== 3 && e.button !== 4) return
+      e.preventDefault()
+      e.stopPropagation()
+      const now = Date.now()
+      if (now - lastMouseNavAt < 180) return
+      lastMouseNavAt = now
+      if (e.button === 3) {
+        handleSmartBackRef.current()
+      } else if (e.button === 4 && activeSubTab) {
+        void window.api.browserGoForward?.(activeSubTab.id)
+      }
+    }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('mousedown', onMouseDown, true)
+    window.addEventListener('mouseup', onMouseUp, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('mousedown', onMouseDown, true)
+      window.removeEventListener('mouseup', onMouseUp, true)
+    }
   }, [isActive, isObscured, activeSubTab, showFindBar])
 
-  const handleNavigate = (input: string) => {
+  const handleSmartBack = useCallback(() => {
+    if (!activeSubTab) return
+    if (activeSubTab.canGoBack) {
+      void window.api.browserGoBack?.(activeSubTab.id)
+    } else if (canReturnToApp && onReturnToApp) {
+      onReturnToApp()
+    } else if (!isNewTab) {
+      void window.api.browserNavigate?.({ tabId: activeSubTab.id, input: NEW_TAB_URL })
+    }
+  }, [activeSubTab, canReturnToApp, onReturnToApp, isNewTab])
+  handleSmartBackRef.current = handleSmartBack
+
+  const handleNavigate = (input: string, opts?: { autoSearch?: string; mediaContext?: any }) => {
     if (!activeSubTab) return
     const trimmed = input.trim()
     if (!trimmed) return
     setOmniboxFocused(false)
     omniboxRef.current?.blur()
-    void window.api.browserNavigate?.({ tabId: activeSubTab.id, input: trimmed })
+    void window.api.browserNavigate?.({
+      tabId: activeSubTab.id,
+      input: trimmed,
+      autoSearch: opts?.autoSearch,
+      mediaContext: opts?.mediaContext
+    })
   }
 
   const handleOpenDownloadSite = async (site: DownloadPortalCardInfo, overrideQuery?: string) => {
@@ -521,6 +597,7 @@ const Browser: React.FC<BrowserProps> = ({
           activate: true
         })
       }
+      if (query) setNewTabQuery('')
     } finally {
       setResolvingSiteId(null)
     }
@@ -698,10 +775,6 @@ const Browser: React.FC<BrowserProps> = ({
     return Boolean(ok)
   }
 
-  const handleChangeHomeLayout = (layout: BrowserHomeLayout) => {
-    void window.api.browserSetHomeLayout?.(layout)
-  }
-
   const filteredHistory = useMemo(() => {
     const list = workspace?.history || []
     const q = historyFilter.trim().toLowerCase()
@@ -802,9 +875,9 @@ const Browser: React.FC<BrowserProps> = ({
   return (
     <div className={`flex flex-col h-full w-full overflow-hidden select-none ${surfaceBg}`}>
       {/* ─── 1. Chrome-Style Adaptive Sub-Tab Strip ─── */}
-      <div className={`flex items-center gap-1.5 px-3 pt-2 pb-1.5 border-b ${barBg} ${isFullscreen ? 'pr-28' : 'pr-12'}`}>
+      <div className={`flex items-center gap-1.5 px-3 pt-2 pb-1.5 border-b ${barBg} ${isFullscreen ? 'pr-32' : 'pr-14'}`}>
         <div className="flex items-center gap-1 flex-1 min-w-0">
-          <div className="flex items-center gap-1 flex-1 min-w-0 overflow-x-auto scrollbar-hide">
+          <div className="flex items-center gap-1 min-w-0 overflow-x-auto scrollbar-hide">
             {(workspace?.tabs || []).map(tab => {
               const isTabActive = tab.id === activeSubTab?.id
               return (
@@ -826,7 +899,7 @@ const Browser: React.FC<BrowserProps> = ({
                   className={`group relative flex items-center h-8 rounded-lg border text-xs cursor-pointer transition-all overflow-hidden ${
                     tab.isPinned
                       ? 'w-9 justify-center px-1.5 shrink-0 gap-1'
-                      : 'flex-1 basis-0 min-w-[48px] max-w-[210px] px-2.5 gap-1.5'
+                      : 'w-[210px] shrink min-w-[48px] max-w-[210px] px-2.5 gap-1.5'
                   } ${
                     isTabActive
                       ? isLight
@@ -839,10 +912,14 @@ const Browser: React.FC<BrowserProps> = ({
                 >
                   {tab.loading ? (
                     <Loader2 size={13} className="animate-spin text-primary shrink-0" />
+                  ) : tab.favicon ? (
+                    <img
+                      src={tab.favicon}
+                      alt=""
+                      className={`h-3.5 w-3.5 rounded-sm object-contain shrink-0 ${tab.hibernated ? 'opacity-60' : ''}`}
+                    />
                   ) : tab.hibernated ? (
                     <Moon size={12} className="text-sky-400 shrink-0" />
-                  ) : tab.favicon ? (
-                    <img src={tab.favicon} alt="" className="h-3.5 w-3.5 rounded-sm object-contain shrink-0" />
                   ) : (
                     <Compass size={13} className="opacity-65 shrink-0" />
                   )}
@@ -974,9 +1051,17 @@ const Browser: React.FC<BrowserProps> = ({
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            disabled={!activeSubTab?.canGoBack}
-            onClick={() => activeSubTab && void window.api.browserGoBack?.(activeSubTab.id)}
-            title="Back (Alt+Left)"
+            disabled={isNewTab && !(canReturnToApp && onReturnToApp)}
+            onClick={handleSmartBack}
+            title={
+              activeSubTab?.canGoBack
+                ? 'Back (Alt+Left)'
+                : canReturnToApp
+                  ? `Back to ${returnToAppLabel || 'previous page'} (Alt+Left)`
+                  : !isNewTab
+                    ? 'Back to Browser Home (Alt+Left)'
+                    : 'Back (Alt+Left)'
+            }
             className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-white/10 disabled:opacity-30 transition-colors"
           >
             <ArrowLeft size={15} />
@@ -1005,9 +1090,10 @@ const Browser: React.FC<BrowserProps> = ({
           </button>
           <button
             type="button"
+            disabled={isNewTab}
             onClick={() => activeSubTab && void window.api.browserNavigate?.({ tabId: activeSubTab.id, input: NEW_TAB_URL })}
             title="Cinema New Tab Home"
-            className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-white/10 transition-colors"
+            className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-white/10 disabled:opacity-35 transition-colors"
           >
             <Home size={14} />
           </button>
@@ -1044,7 +1130,11 @@ const Browser: React.FC<BrowserProps> = ({
             }}
             onBlur={() => setOmniboxFocused(false)}
             onChange={(e) => setOmniboxText(e.target.value)}
-            placeholder="Search web, enter URL, or paste a magnet/stream link (Ctrl+L)..."
+            placeholder={
+              isNewTab
+                ? 'Enter URL or paste a magnet/stream link (Ctrl+L)...'
+                : 'Search web, enter URL, or paste a magnet/stream link (Ctrl+L)...'
+            }
             className="w-full bg-transparent text-xs font-medium outline-none placeholder:opacity-50"
           />
           {omniboxText && omniboxFocused && (
@@ -1347,13 +1437,47 @@ const Browser: React.FC<BrowserProps> = ({
         </div>
       )}
 
+      {/* ─── Optional Verification Notice Bar (DRM-style safe fallback) ─── */}
+      {showVerifyBanner && activeSubTab && (
+        <div className="flex items-center justify-between gap-3 px-4 py-1.5 bg-amber-500/15 border-b border-amber-500/30 text-amber-300 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldAlert size={14} className="shrink-0" />
+            <span className="truncate">
+              Human verification on <strong>{activeHost}</strong> may fail inside the embedded browser. Pause Shield or open Chrome/Edge to log in.
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void window.api.browserToggleShield?.(activeSubTab.id)}
+              className="px-2.5 py-1 rounded-lg border border-amber-400/40 text-amber-200 font-bold text-[11px] hover:bg-amber-500/20 transition-colors"
+            >
+              {activeSubTab.shieldPaused ? 'Resume Shield' : 'Pause Shield'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void window.api.browserOpenExternalTab?.(activeSubTab.id)}
+              className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-bold text-[11px] hover:bg-amber-400 transition-colors"
+            >
+              Open in Chrome/Edge
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissedVerifyHosts(prev => ({ ...prev, [activeHost]: true }))}
+              className="p-1 rounded hover:bg-amber-500/20"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* ─── 3. Main Viewport + Side-by-Side Intelligence Drawer ─── */}
       <div className="flex-1 flex min-h-0 relative overflow-hidden">
         <div ref={viewportRef} className={`flex-1 min-w-0 relative ${isNewTab ? 'overflow-y-auto scrollbar-hide' : 'overflow-hidden'}`}>
-          {/* A. Cinema New Tab Dashboard (3 Switchable Minimalistic Templates) */}
+          {/* A. Cinema New Tab Dashboard (Linear Studio Minimal) */}
           {isNewTab && (
             <BrowserNewTabViews
-              layout={workspace?.homeLayout || DEFAULT_BROWSER_HOME_LAYOUT}
               isLight={isLight}
               query={newTabQuery}
               onQueryChange={setNewTabQuery}
@@ -1371,7 +1495,6 @@ const Browser: React.FC<BrowserProps> = ({
               history={workspace?.history || []}
               onClearHistory={() => void window.api.browserClearHistory?.()}
               onOpenHistoryDrawer={() => setActiveDrawer('history')}
-              onChangeLayout={handleChangeHomeLayout}
             />
           )}
 

@@ -209,6 +209,30 @@ function buildMainWorldShieldScript(cfg: EffectiveShieldConfig, hostname: string
 }
 
 try {
+  if (typeof window !== 'undefined' && window === window.top) {
+    let lastMouseNavAt = 0
+    const blockSideButton = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+    }
+    const handleSideButton = (e: MouseEvent) => {
+      if (e.button !== 3 && e.button !== 4) return
+      e.preventDefault()
+      e.stopPropagation()
+      const now = Date.now()
+      if (now - lastMouseNavAt < 180) return
+      lastMouseNavAt = now
+      ipcRenderer.send('browser-mouse-nav', e.button === 3 ? 'back' : 'forward')
+    }
+    window.addEventListener('mousedown', blockSideButton, true)
+    window.addEventListener('mouseup', handleSideButton, true)
+    window.addEventListener('auxclick', blockSideButton, true)
+  }
+} catch {}
+
+try {
   if (typeof window !== 'undefined' && /^https?:/i.test(window.location.href)) {
     const cfg = (ipcRenderer.sendSync('browser-get-effective-shield-config', window.location.href) ||
       DEFAULT_CFG) as EffectiveShieldConfig

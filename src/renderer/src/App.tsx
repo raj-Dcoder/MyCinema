@@ -255,6 +255,13 @@ const App: React.FC = () => {
   const moviePlayerEngineRef = useRef<'mpv' | 'chromium'>('mpv')
   const mpvAvailableRef = useRef(true)
   const [detailStack, setDetailStack] = useState<DetailEntry[]>([])
+  const detailStackRef = useRef<DetailEntry[]>([])
+  detailStackRef.current = detailStack
+  const [browserReturnTarget, setBrowserReturnTarget] = useState<{
+    tab: AppTab
+    detailStack: DetailEntry[]
+    label: string
+  } | null>(null)
   const currentDetail = detailStack.length > 0 ? detailStack[detailStack.length - 1] : null
   const [homeRefreshKey, setHomeRefreshKey] = useState(0)
   const [watchlistRefreshKey, setWatchlistRefreshKey] = useState(0)
@@ -353,7 +360,23 @@ const App: React.FC = () => {
     setDetailStack([])
   }, [])
 
-  const navigateToTab = useCallback((tab: AppTab, options?: { preserveDetail?: boolean }) => {
+  const navigateToTab = useCallback((tab: AppTab, options?: { preserveDetail?: boolean; saveReturn?: boolean }) => {
+    if (tab === 'browser' && options?.saveReturn) {
+      const currentTab = activeTabRef.current
+      const currentStack = detailStackRef.current
+      const topDetail = currentStack.length > 0 ? currentStack[currentStack.length - 1] : null
+      if (currentTab !== 'browser' || currentStack.length > 0) {
+        const label = topDetail?.video?.series_name || topDetail?.video?.title || (currentTab.charAt(0).toUpperCase() + currentTab.slice(1))
+        setBrowserReturnTarget({
+          tab: currentTab,
+          detailStack: [...currentStack],
+          label
+        })
+      }
+    } else if (tab !== 'browser') {
+      setBrowserReturnTarget(null)
+    }
+
     if (!options?.preserveDetail) {
       clearDetail()
     }
@@ -426,12 +449,25 @@ const App: React.FC = () => {
   useEffect(() => {
     const handleRequestTab = (e: any) => {
       if (e.detail?.tab) {
-        navigateToTab(e.detail.tab)
+        navigateToTab(e.detail.tab, {
+          preserveDetail: Boolean(e.detail.preserveDetail),
+          saveReturn: Boolean(e.detail.saveReturn)
+        })
       }
     }
     window.addEventListener('focustube-request-tab', handleRequestTab)
     return () => window.removeEventListener('focustube-request-tab', handleRequestTab)
   }, [navigateToTab])
+
+  const handleReturnFromBrowser = useCallback(() => {
+    if (!browserReturnTarget) return
+    const target = browserReturnTarget
+    setBrowserReturnTarget(null)
+    setActiveTab(target.tab)
+    if (target.detailStack.length > 0) {
+      setDetailStack(target.detailStack)
+    }
+  }, [browserReturnTarget])
 
   useEffect(() => {
     return window.api?.onFtPipClosed?.((state) => {
@@ -1371,6 +1407,9 @@ const App: React.FC = () => {
               onOpenDownloads={handleSelectDownloadsTab}
               onWatchlistChange={handleWatchlistChange}
               onWebsiteActiveChange={setBrowserWebsiteActive}
+              canReturnToApp={Boolean(browserReturnTarget)}
+              returnToAppLabel={browserReturnTarget?.label}
+              onReturnToApp={handleReturnFromBrowser}
             />
           </div>
         )}

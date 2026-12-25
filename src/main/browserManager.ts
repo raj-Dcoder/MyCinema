@@ -180,6 +180,8 @@ export class BrowserManager {
   private contextCache = new Map<string, BrowserContextMatch | null>()
   private contextMatchTimers = new Map<string, NodeJS.Timeout>()
   private contextMatchSeq = new Map<string, number>()
+  private tabsWithHomeBack = new Set<string>()
+  private tabsForwardFromHome = new Map<string, string>()
   private attachedMainWinIds = new WeakSet<BrowserWindow>()
 
   constructor(deps: BrowserManagerDeps) {
@@ -243,9 +245,7 @@ export class BrowserManager {
           strictCosmetic: parsed.adblockConfig.strictCosmetic !== false
         }
       }
-      if (parsed.homeLayout === 'linear' || parsed.homeLayout === 'editorial' || parsed.homeLayout === 'frosted') {
-        this.homeLayout = parsed.homeLayout
-      }
+      this.homeLayout = 'linear'
     } catch (err) {
       console.warn('[BrowserManager] Failed to load persisted state:', err)
     }
@@ -375,6 +375,20 @@ export class BrowserManager {
     mainWin.on('unmaximize', resync)
     mainWin.on('enter-full-screen', resync)
     mainWin.on('leave-full-screen', resync)
+    mainWin.on('app-command', (_e, cmd) => {
+      if (!this.hostTabActive) return
+      const activeTab = this.tabs.find(t => t.id === this.activeTabId)
+      if (!activeTab) return
+      if (cmd === 'browser-backward') {
+        if (activeTab.canGoBack || this.tabsWithHomeBack.has(activeTab.id)) {
+          this.goBack(activeTab.id)
+        } else {
+          mainWin.webContents.send('browser-shortcut', { action: 'smart-back' })
+        }
+      } else if (cmd === 'browser-forward') {
+        this.goForward(activeTab.id)
+      }
+    })
     mainWin.on('closed', () => {
       this.teardownAll()
     })
@@ -486,6 +500,9 @@ export class BrowserManager {
         partition: POPUP_PARTITION
       }
     })
+    try {
+      view.setBackgroundColor('#080A0F')
+    } catch {}
 
     const wc = view.webContents
     const wcId = wc.id
@@ -528,7 +545,7 @@ export class BrowserManager {
       if (wc.isDestroyed()) return
       const target = this.tabs.find(t => t.id === tab.id)
       if (!target) return
-      target.canGoBack = wc.canGoBack()
+      target.canGoBack = wc.canGoBack() || this.tabsWithHomeBack.has(tab.id)
       target.canGoForward = wc.canGoForward()
       const currentUrl = wc.getURL()
       if (currentUrl && /^https?:/i.test(currentUrl)) {
@@ -637,11 +654,20 @@ export class BrowserManager {
       void this.scanTabDomMedia(tab.id)
     })
 
-    wc.on('did-navigate', () => {
+    wc.on('did-navigate', (_event, navUrl) => {
       const target = this.tabs.find(t => t.id === tab.id)
       if (target) {
+        const prevHost = getHostname(target.url)
+        const nextHost = getHostname(navUrl || wc.getURL() || '')
         target.detectedMedia = []
         target.error = null
+        if (prevHost && nextHost && prevHost !== nextHost) {
+          target.blockedCount = 0
+          target.blockedBreakdown = this.createEmptyBreakdown()
+        }
+        if (target.contextMatch && target.contextMatch.sourceUrl !== (navUrl || wc.getURL())) {
+          target.contextMatch = null
+        }
       }
       injectPageEnhancements()
       syncNavFlags()
@@ -923,14 +949,18 @@ export class BrowserManager {
         mainWin?.webContents.send('browser-shortcut', { action: 'toggle-find' })
         return
       }
-      if (input.alt && input.key === 'ArrowLeft' && wc.canGoBack()) {
+      if (input.alt && input.key === 'ArrowLeft') {
         event.preventDefault()
-        wc.goBack()
+        if (wc.canGoBack() || this.tabsWithHomeBack.has(tab.id)) {
+          this.goBack(tab.id)
+        } else {
+          mainWin?.webContents.send('browser-shortcut', { action: 'return-to-app' })
+        }
         return
       }
-      if (input.alt && input.key === 'ArrowRight' && wc.canGoForward()) {
+      if (input.alt && input.key === 'ArrowRight') {
         event.preventDefault()
-        wc.goForward()
+        this.goForward(tab.id)
         return
       }
     })
@@ -958,19 +988,29 @@ export class BrowserManager {
   private scheduleAutoSearch(wc: Electron.WebContents, query: string): void {
     const script = this.deps.autoSearchScript.replace('%%QUERY%%', JSON.stringify(query))
     let settled = false
+    const timers: NodeJS.Timeout[] = []
+    const cancel = () => {
+      settled = true
+      for (const t of timers) clearTimeout(t)
+      timers.length = 0
+    }
     const attempt = () => {
-      if (settled || wc.isDestroyed()) return
+      if (settled || wc.isDestroyed()) {
+        cancel()
+        return
+      }
       wc.executeJavaScript(script, true)
         .then(result => {
           if (result === 'submitted' || result === 'form-submitted' || result === 'already') {
-            settled = true
+            cancel()
           }
         })
         .catch(() => {})
     }
+    wc.once('destroyed', cancel)
     wc.once('did-finish-load', () => {
       for (const delay of [800, 2500, 4500]) {
-        setTimeout(attempt, delay)
+        timers.push(setTimeout(attempt, delay))
       }
     })
   }
@@ -1015,7 +1055,7 @@ export class BrowserManager {
     )
   }
 
-  private scheduleContextMatch(tabId: string, url: string, pageTitle: string, delayMs = 140): void {
+  private scheduleContextMatch(tabId: string, url: string, pageTitle: string, delayMs = 320): void {
     const existing = this.contextMatchTimers.get(tabId)
     if (existing) clearTimeout(existing)
     const seq = (this.contextMatchSeq.get(tabId) || 0) + 1
@@ -1209,6 +1249,11 @@ export class BrowserManager {
   }
 
   private destroyViewForTab(tabId: string): void {
+    const pendingMatch = this.contextMatchTimers.get(tabId)
+    if (pendingMatch) {
+      clearTimeout(pendingMatch)
+      this.contextMatchTimers.delete(tabId)
+    }
     const view = this.views.get(tabId)
     if (!view) return
     this.views.delete(tabId)
@@ -1352,6 +1397,8 @@ export class BrowserManager {
     }
 
     this.destroyViewForTab(tabId)
+    this.tabsWithHomeBack.delete(tabId)
+    this.tabsForwardFromHome.delete(tabId)
 
     if (this.tabs.length === 0) {
       const fresh = this.createEmptyTabState(NEW_TAB_URL, 'New Tab')
@@ -1388,22 +1435,34 @@ export class BrowserManager {
     const resolved = normalizeOmniboxInput(rawInput)
     if (!resolved) return false
 
+    const pendingMatch = this.contextMatchTimers.get(tabId)
+    if (pendingMatch) {
+      clearTimeout(pendingMatch)
+      this.contextMatchTimers.delete(tabId)
+    }
+    const prevHost = getHostname(tab.url)
+    const nextHost = getHostname(resolved)
     tab.lastActiveAt = Date.now()
     tab.error = null
     tab.detectedMedia = []
     tab.contextMatch = null
+    if (resolved === NEW_TAB_URL || (prevHost && nextHost && prevHost !== nextHost)) {
+      tab.blockedCount = 0
+      tab.blockedBreakdown = this.createEmptyBreakdown()
+    }
     if (opts?.mediaContext) {
       tab.mediaContext = normalizeIncomingMediaContext(opts.mediaContext)
     }
 
     if (resolved === NEW_TAB_URL) {
       this.destroyViewForTab(tab.id)
+      this.tabsWithHomeBack.delete(tab.id)
       tab.url = NEW_TAB_URL
       tab.title = 'New Tab'
       tab.favicon = null
       tab.loading = false
       tab.canGoBack = false
-      tab.canGoForward = false
+      tab.canGoForward = this.tabsForwardFromHome.has(tab.id)
       tab.hibernated = false
       tab.shieldPaused = false
       this.syncAttachedView()
@@ -1411,16 +1470,25 @@ export class BrowserManager {
       return true
     }
 
+    if (tab.url === NEW_TAB_URL) {
+      this.tabsWithHomeBack.add(tab.id)
+      this.tabsForwardFromHome.delete(tab.id)
+    }
+
     tab.url = resolved
     tab.hibernated = false
     tab.loading = true
+    tab.canGoBack = this.tabsWithHomeBack.has(tab.id)
+    tab.canGoForward = false
     tab.shieldPaused = isShieldPausedForHost(resolved)
 
+    const existingView = this.views.get(tab.id)
+    const isReusingView = Boolean(existingView && !existingView.webContents.isDestroyed())
     const view = this.ensureViewForTab(tab, opts?.autoSearch)
     if (tab.mediaContext) {
       this.deps.setPopupDownloadContext(view.webContents.id, tab.mediaContext)
     }
-    if (!view.webContents.isDestroyed()) {
+    if (isReusingView && !view.webContents.isDestroyed()) {
       const current = view.webContents.getURL()
       if (current !== resolved) {
         void view.webContents.loadURL(resolved).catch(() => {})
@@ -1434,13 +1502,47 @@ export class BrowserManager {
   }
 
   public goBack(tabId: string): void {
+    const tab = this.tabs.find(t => t.id === tabId)
+    if (!tab) return
     const view = this.views.get(tabId)
     if (view && !view.webContents.isDestroyed() && view.webContents.canGoBack()) {
       view.webContents.goBack()
+      return
+    }
+    if (tab.url !== NEW_TAB_URL && this.tabsWithHomeBack.has(tabId)) {
+      this.tabsForwardFromHome.set(tabId, tab.url)
+      this.tabsWithHomeBack.delete(tabId)
+      this.destroyViewForTab(tabId)
+      tab.url = NEW_TAB_URL
+      tab.title = 'New Tab'
+      tab.favicon = null
+      tab.loading = false
+      tab.error = null
+      tab.detectedMedia = []
+      tab.contextMatch = null
+      tab.blockedCount = 0
+      tab.blockedBreakdown = this.createEmptyBreakdown()
+      tab.canGoBack = false
+      tab.canGoForward = true
+      tab.hibernated = false
+      tab.shieldPaused = false
+      this.syncAttachedView()
+      this.broadcastNow()
     }
   }
 
   public goForward(tabId: string): void {
+    const tab = this.tabs.find(t => t.id === tabId)
+    if (!tab) return
+    if (tab.url === NEW_TAB_URL) {
+      const forwardUrl = this.tabsForwardFromHome.get(tabId)
+      if (forwardUrl) {
+        this.tabsForwardFromHome.delete(tabId)
+        this.tabsWithHomeBack.add(tabId)
+        this.navigateTab(tabId, forwardUrl)
+      }
+      return
+    }
     const view = this.views.get(tabId)
     if (view && !view.webContents.isDestroyed() && view.webContents.canGoForward()) {
       view.webContents.goForward()
@@ -1765,6 +1867,14 @@ export class BrowserManager {
   }
 
   public teardownAll(): void {
+    for (const timer of this.contextMatchTimers.values()) {
+      clearTimeout(timer)
+    }
+    this.contextMatchTimers.clear()
+    if (this.stateBroadcastTimer) {
+      clearTimeout(this.stateBroadcastTimer)
+      this.stateBroadcastTimer = null
+    }
     for (const id of Array.from(this.views.keys())) {
       this.destroyViewForTab(id)
     }
@@ -1796,12 +1906,10 @@ export class BrowserManager {
     })
   }
 
-  public setHomeLayout(layout: BrowserHomeLayout): BrowserHomeLayout {
-    if (layout === 'linear' || layout === 'editorial' || layout === 'frosted') {
-      this.homeLayout = layout
-      this.schedulePersist()
-      this.broadcastNow()
-    }
+  public setHomeLayout(_layout: BrowserHomeLayout): BrowserHomeLayout {
+    this.homeLayout = 'linear'
+    this.schedulePersist()
+    this.broadcastNow()
     return this.homeLayout
   }
 
@@ -1834,6 +1942,22 @@ export class BrowserManager {
         moduleKey === 'strictCosmetic'
       ) {
         this.recordBlockedHit(event.sender.id, moduleKey)
+      }
+    })
+
+    ipcMain.on('browser-mouse-nav', (event, dir: 'back' | 'forward') => {
+      const tabId = this.wcToTabId.get(event.sender.id)
+      if (!tabId) return
+      const mainWin = this.deps.getMainWindow()
+      if (dir === 'back') {
+        const view = this.views.get(tabId)
+        if ((view && !view.webContents.isDestroyed() && view.webContents.canGoBack()) || this.tabsWithHomeBack.has(tabId)) {
+          this.goBack(tabId)
+        } else {
+          mainWin?.webContents.send('browser-shortcut', { action: 'smart-back' })
+        }
+      } else if (dir === 'forward') {
+        this.goForward(tabId)
       }
     })
 

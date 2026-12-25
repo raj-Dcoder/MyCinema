@@ -17,6 +17,7 @@ import ProductTour, { TOURS, isTourSeen, markTourSeen } from './components/Produ
 import { WindowControlsGuide } from './components/FeatureGuides'
 import Download from './pages/Download'
 import FocusTube from './pages/FocusTube'
+import Browser from './pages/Browser'
 import FocusTubeIcon from './components/focus/FocusTubeIcon'
 import Updates from './pages/Updates'
 import appLogo from './assets/mycinema-logo.png'
@@ -32,7 +33,7 @@ import { normalizeProfileImage, resolveProfileImageUrl } from './utils/profileIm
 const getWhatsNewStorageKey = (version: string) => `mycinema_whats_new_seen_${version}`
 const SIDEBAR_EXPANDED_STORAGE_KEY = 'mycinema_sidebar_expanded'
 const DOUBLE_TAP_WINDOW_MS = 300
-type AppTab = 'home' | 'videos' | 'movies' | 'series' | 'collections' | 'download' | 'settings' | 'watchlist' | 'focustube' | 'updates'
+type AppTab = 'home' | 'videos' | 'movies' | 'series' | 'collections' | 'download' | 'settings' | 'watchlist' | 'focustube' | 'browser' | 'updates'
 
 type DetailEntry = {
   video: Video
@@ -216,6 +217,8 @@ const App: React.FC = () => {
   // means its page never mounts and therefore issues no feed requests. The
   // main process has already stopped the background polling.
   const [focusTubeEnabled, setFocusTubeEnabled] = useState(true)
+  const [browserTabEnabled, setBrowserTabEnabled] = useState(true)
+  const [browserWebsiteActive, setBrowserWebsiteActive] = useState(false)
   // Once visited, FocusTube stays mounted (hidden) so its mini-player keeps
   // playing across tabs. Gated on first visit so app startup issues no feed
   // requests for users who never open the tab.
@@ -467,7 +470,10 @@ const App: React.FC = () => {
     if (!focusTubeEnabled && activeTab === 'focustube') {
       setActiveTab('home')
     }
-  }, [focusTubeEnabled, activeTab])
+    if (!browserTabEnabled && activeTab === 'browser') {
+      setActiveTab('home')
+    }
+  }, [focusTubeEnabled, browserTabEnabled, activeTab])
 
   const startTourIfPending = useCallback((tourId?: string | null) => {
     if (!tourId || !TOURS[tourId] || isTourSeen(tourId)) return
@@ -546,6 +552,7 @@ const App: React.FC = () => {
     window.api.getAppSettings().then(settings => {
       setLaunchFullscreen(settings.launchFullscreen)
       setFocusTubeEnabled(settings.focusTubeEnabled !== false)
+      setBrowserTabEnabled(settings.browserTabEnabled !== false)
       if (settings.moviePlayerEngine === 'chromium' || settings.moviePlayerEngine === 'mpv') {
         moviePlayerEngineRef.current = settings.moviePlayerEngine
       }
@@ -596,6 +603,7 @@ const App: React.FC = () => {
     const unsubSettings = window.api.onAppSettingsChanged(settings => {
       setLaunchFullscreen(settings.launchFullscreen)
       setFocusTubeEnabled(settings.focusTubeEnabled !== false)
+      setBrowserTabEnabled(settings.browserTabEnabled !== false)
       if (settings.moviePlayerEngine === 'chromium' || settings.moviePlayerEngine === 'mpv') {
         moviePlayerEngineRef.current = settings.moviePlayerEngine
       }
@@ -806,6 +814,9 @@ const App: React.FC = () => {
     // Hidden entirely while the feature is off in Settings.
     ...(focusTubeEnabled
       ? [{ id: 'focustube' as const, label: 'Focus Tube', icon: <FocusTubeIcon size={22} /> }]
+      : []),
+    ...(browserTabEnabled
+      ? [{ id: 'browser' as const, label: 'Browser', icon: <Compass size={20} /> }]
       : []),
     { id: 'collections' as const, label: 'Collections', icon: <Layers size={20} /> },
     { id: 'watchlist' as const, label: 'Watchlist',    icon: <Bookmark size={20} /> },
@@ -1307,7 +1318,7 @@ const App: React.FC = () => {
             unmounted everything — including FocusTube's keep-alive wrapper —
             and killed a minimized FocusTube dock. Every inner page keeps its
             exact conditional mount, so only visibility changed, not lifecycles. */}
-        <div ref={activePageScrollRef} className={`absolute inset-0 overflow-y-auto scrollbar-hide ${activeTab === 'home' ? 'hidden' : ''}`}>
+        <div ref={activePageScrollRef} className={`absolute inset-0 overflow-y-auto scrollbar-hide ${activeTab === 'home' || activeTab === 'browser' ? 'hidden' : ''}`}>
             <div className="px-8 pt-6 pb-14 max-w-[1600px] mx-auto">
               {activeTab === 'videos'  && <Videos onPlay={handlePlayVideo} />}
               {/* FocusTube stays mounted (hidden) when you leave its tab so its
@@ -1341,10 +1352,32 @@ const App: React.FC = () => {
             refreshKey={homeRefreshKey}
           />
         </div>
+        {browserTabEnabled && activeTab === 'browser' && (
+          <div className="absolute inset-0">
+            <Browser
+              isActive={activeTab === 'browser'}
+              isObscured={Boolean(
+                currentDetail ||
+                playingVideo ||
+                isMpvPlaying ||
+                showWhatsNew ||
+                activeTourId ||
+                pendingPowerAction ||
+                webPopupOpen
+              )}
+              isFullscreen={launchFullscreen && isFullscreen}
+              onPlay={handlePlayVideo}
+              onShowDetail={handleOpenDetailFromPage}
+              onOpenDownloads={handleSelectDownloadsTab}
+              onWatchlistChange={handleWatchlistChange}
+              onWebsiteActiveChange={setBrowserWebsiteActive}
+            />
+          </div>
+        )}
       </main>
 
       <DownloadFloatingTray
-        visible={Boolean(showDownloadTray && activeTab !== 'download' && !playingVideo)}
+        visible={Boolean(showDownloadTray && activeTab !== 'download' && !(activeTab === 'browser' && browserWebsiteActive) && !playingVideo)}
         onOpenDownloads={handleSelectDownloadsTab}
       />
 

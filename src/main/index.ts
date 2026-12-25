@@ -50,8 +50,10 @@ import {
   extractDownloadArchive
 } from './archiveExtractor'
 import { BugReportPayload, buildBugReportMailtoUrl, submitBugReport } from './bugReport'
+import { BrowserManager } from './browserManager'
 
 const popupDownloadContextMap = new Map<number, PopupMediaContext>()
+let browserManager: BrowserManager | null = null
 
 function isExpectedCloseAbort(error: unknown): boolean {
   const message = error instanceof Error
@@ -661,6 +663,9 @@ type AppSettings = {
   // watch progress and seen state all stay in the database and come straight
   // back when it is switched on again.
   focusTubeEnabled: boolean
+  // Integrated Cinema Browser Tab visibility & link routing
+  browserTabEnabled: boolean
+  openLinksInBrowserTab: boolean
   // Movie player engine: 'mpv' (dedicated GPU-accelerated mpv) or 'chromium' (built-in <video>)
   moviePlayerEngine?: 'mpv' | 'chromium'
   // Custom directory for all file downloads (magnets, torrents, web downloads)
@@ -680,6 +685,8 @@ const defaultAppSettings: AppSettings = {
   notifyNewEpisodes: true,
   maxConcurrentDownloads: 0,
   focusTubeEnabled: true,
+  browserTabEnabled: true,
+  openLinksInBrowserTab: true,
   moviePlayerEngine: 'mpv',
   downloadPath: '',
   showDownloadTray: true,
@@ -2400,6 +2407,37 @@ app.whenReady().then(() => {
   db.initDb()
   collections.initCollections()
   focusTube.initFocusTube()
+  browserManager = new BrowserManager({
+    getMainWindow,
+    routeSessionWillDownload,
+    handlePopupMagnetDownload,
+    startHttpDownload: handleStartHttpDownload,
+    openWebPopupFallback: (url, title, autoSearch, mediaContext) =>
+      Promise.resolve(openStandaloneWebPopup(getMainWindow(), url, title, autoSearch, mediaContext)),
+    setPopupDownloadContext: (wcId, ctx) => {
+      if (ctx) popupDownloadContextMap.set(wcId, ctx)
+      else popupDownloadContextMap.delete(wcId)
+    },
+    isTrustedPopupDestination,
+    antiAdScript: POPUP_ANTI_AD_SCRIPT,
+    autoSearchScript: POPUP_AUTO_SEARCH_FN,
+    getLocalVideos: () => {
+      try { return db.getVideos() } catch { return [] }
+    },
+    getWatchlist: () => {
+      try { return db.getWatchlist() } catch { return [] }
+    },
+    searchTmdb: async (query: string) => {
+      try { return await tmdb.searchTMDB(query) } catch { return [] }
+    },
+    getTmdbMetadata: async (params) => {
+      try {
+        return await tmdb.fetchTmdbMetadata(0, params.title || '', params.type, params.year ?? undefined, params.tmdbId ?? undefined)
+      } catch {
+        return null
+      }
+    }
+  })
   try {
     const { migrated } = collections.migrateWatchlistCategoriesToCollections()
     if (migrated.length > 0) console.log(`[Collections] Migrated watchlist lists to collections: ${migrated.join(', ')}`)
@@ -3233,14 +3271,14 @@ const POPUP_LOADING_BAR_SCRIPT = `(() => {
   } catch {}
 })();`
 
-ipcMain.handle('open-web-popup', (
-  event,
+function openStandaloneWebPopup(
+  parentWin: BrowserWindow | null | undefined,
   url: string,
   title?: string,
   autoSearch?: string,
   mediaContext?: { title?: string; tmdbId?: number; mediaType?: 'movie' | 'series'; year?: number | string }
-) => {
-  const parent = BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getAllWindows()[0]
+): boolean {
+  const parent = parentWin || BrowserWindow.getAllWindows()[0]
   const popup = new BrowserWindow({
     parent,
     modal: false,
@@ -3642,6 +3680,17 @@ ipcMain.handle('open-web-popup', (
     schedulePopupAutoSearch(popup, autoSearch.trim())
   }
   return true
+}
+
+ipcMain.handle('open-web-popup', (
+  event,
+  url: string,
+  title?: string,
+  autoSearch?: string,
+  mediaContext?: { title?: string; tmdbId?: number; mediaType?: 'movie' | 'series'; year?: number | string }
+) => {
+  const parent = BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getAllWindows()[0]
+  return openStandaloneWebPopup(parent, url, title, autoSearch, mediaContext)
 })
 
 ipcMain.handle('open-external-url', async (_event, url: string) => {
@@ -3697,6 +3746,36 @@ ipcMain.handle('set-focus-tube-enabled', (event, enabled: boolean) => {
 
   BrowserWindow.getAllWindows().forEach(window => {
     window.webContents.send('app-settings-changed', settings)
+  })
+
+  return settings
+})
+
+ipcMain.handle('set-browser-tab-enabled', (_event, enabled: boolean) => {
+  const settings = { ...loadAppSettings(), browserTabEnabled: enabled !== false }
+  saveAppSettings(settings)
+
+  if (!settings.browserTabEnabled) {
+    browserManager?.teardownAll()
+  }
+
+  BrowserWindow.getAllWindows().forEach(window => {
+    if (!window.isDestroyed()) {
+      window.webContents.send('app-settings-changed', settings)
+    }
+  })
+
+  return settings
+})
+
+ipcMain.handle('set-open-links-in-browser-tab', (_event, enabled: boolean) => {
+  const settings = { ...loadAppSettings(), openLinksInBrowserTab: enabled !== false }
+  saveAppSettings(settings)
+
+  BrowserWindow.getAllWindows().forEach(window => {
+    if (!window.isDestroyed()) {
+      window.webContents.send('app-settings-changed', settings)
+    }
   })
 
   return settings
@@ -4820,13 +4899,136 @@ ipcMain.handle('remove-folder', (_, folderPath: string) => {
   return true
 })
 
-ipcMain.handle('delete-video-file', async (_, video: any) => {
+type DeleteMode = 'trash' | 'permanent' | 'metadata-only'
+
+interface DeleteResult {
+  ok: boolean
+  deletedCount: number
+  failedPaths: string[]
+  errorCode?: string
+  errorMessage?: string
+  freedBytes: number
+  removedMetadataOnly?: boolean
+}
+
+function classifyDeleteError(err: any): { code: string; message: string } {
+  const code = String(err?.code || 'DELETE_FAILED')
+  const rawMessage = String(err?.message || '')
+  if (code === 'EPERM' || code === 'EACCES' || /access.*denied|permission|administrator/i.test(rawMessage)) {
+    return {
+      code,
+      message: 'Permission denied. The file may be locked by another program or require Administrator permission.'
+    }
+  }
+  if (code === 'EBUSY' || code === 'ENOTEMPTY' || /being used by another process|busy/i.test(rawMessage)) {
+    return {
+      code,
+      message: 'This file is currently in use by another program. Close any open player or process and try again.'
+    }
+  }
+  return {
+    code,
+    message: rawMessage || 'Could not delete the file from disk. It may be locked or require Administrator permission.'
+  }
+}
+
+function getPathSizeBytes(targetPath: string): number {
+  try {
+    if (!fs.existsSync(targetPath)) return 0
+    const stat = fs.statSync(targetPath)
+    if (!stat.isDirectory()) return stat.size
+    let total = 0
+    for (const entry of fs.readdirSync(targetPath, { withFileTypes: true })) {
+      const childPath = path.join(targetPath, entry.name)
+      if (entry.isDirectory()) {
+        total += getPathSizeBytes(childPath)
+      } else if (entry.isFile()) {
+        try {
+          total += fs.statSync(childPath).size
+        } catch {
+          // ignore unreadable entry
+        }
+      }
+    }
+    return total
+  } catch {
+    return 0
+  }
+}
+
+async function deletePathWithMode(
+  targetPath: string,
+  mode: 'trash' | 'permanent'
+): Promise<{ ok: boolean; freedBytes: number; errorCode?: string; errorMessage?: string }> {
+  if (!fs.existsSync(targetPath)) {
+    return { ok: true, freedBytes: 0 }
+  }
+  const sizeBytes = getPathSizeBytes(targetPath)
+  let lastErr: any = null
+
+  for (const delay of [0, 500, 1500]) {
+    if (delay > 0) {
+      await new Promise(resolve => setTimeout(resolve, delay))
+    }
+    try {
+      if (!fs.existsSync(targetPath)) {
+        return { ok: true, freedBytes: sizeBytes }
+      }
+      if (mode === 'trash') {
+        await shell.trashItem(targetPath)
+      } else {
+        fs.rmSync(targetPath, { recursive: true, force: true, maxRetries: 2, retryDelay: 250 })
+      }
+      if (!fs.existsSync(targetPath)) {
+        return { ok: true, freedBytes: sizeBytes }
+      }
+    } catch (err) {
+      lastErr = err
+    }
+  }
+
+  const classified = classifyDeleteError(lastErr)
+  console.error(`[Delete] Failed to ${mode} "${targetPath}":`, lastErr)
+  return {
+    ok: false,
+    freedBytes: 0,
+    errorCode: classified.code,
+    errorMessage: classified.message
+  }
+}
+
+ipcMain.handle('delete-video-file', async (_, video: any, options?: { mode?: DeleteMode }): Promise<DeleteResult> => {
+  const mode: DeleteMode = options?.mode || 'trash'
   try {
     const itemsToDelete = db.getVideosToDelete(video)
     
     // Add fallback if array is empty but we have file_path (e.g. external media)
     if (itemsToDelete.length === 0 && video.file_path && video.id) {
       itemsToDelete.push({ id: video.id, file_path: video.file_path })
+    }
+
+    if (mode === 'metadata-only') {
+      let removedCount = 0
+      for (const item of itemsToDelete) {
+        try {
+          db.deleteVideoAndProgress(item.id)
+          removedCount += 1
+        } catch (err) {
+          console.error('Error removing DB record:', err)
+        }
+      }
+      if (removedCount > 0) {
+        BrowserWindow.getAllWindows().forEach(w => {
+          w.webContents.send('library-updated')
+        })
+      }
+      return {
+        ok: removedCount > 0,
+        deletedCount: removedCount,
+        failedPaths: [],
+        freedBytes: 0,
+        removedMetadataOnly: true
+      }
     }
 
     // Stop any active torrents associated with these files before deleting
@@ -4850,42 +5052,63 @@ ipcMain.handle('delete-video-file', async (_, video: any) => {
       }
     }
 
-    let deletedAny = false
+    let deletedCount = 0
+    let freedBytes = 0
+    const failedPaths: string[] = []
+    let firstErrorCode: string | undefined
+    let firstErrorMessage: string | undefined
     const deletedTorrentDirs = new Set<string>()
+
     for (const item of itemsToDelete) {
       if (item.file_path && !isSafeFilePath(item.file_path)) {
         console.warn('[DeleteVideo] Blocked unsafe file_path deletion:', item.file_path)
+        failedPaths.push(item.file_path)
+        if (!firstErrorMessage) {
+          firstErrorCode = 'UNSAFE_PATH'
+          firstErrorMessage = 'Cannot delete a file outside safe media directories.'
+        }
         continue
       }
+
       let fileDeleted = false
       if (item.file_path && fs.existsSync(item.file_path)) {
-        for (const delay of [0, 500, 1500]) {
-          if (delay > 0) {
-            await new Promise(resolve => setTimeout(resolve, delay))
-          }
-          try {
-            // If file is inside the download root, delete the entire torrent directory
-            if (isPathInsideRoot(item.file_path, downloadRoot)) {
-              const relative = path.relative(downloadRoot, item.file_path)
-              const torrentRoot = path.resolve(downloadRoot, relative.split(path.sep)[0])
-              if (torrentRoot && !deletedTorrentDirs.has(torrentRoot) && fs.existsSync(torrentRoot)) {
-                deletedTorrentDirs.add(torrentRoot)
-                fs.rmSync(torrentRoot, { recursive: true, force: true, maxRetries: 2, retryDelay: 250 })
-                fileDeleted = true
-              }
-            } else {
-              // For files outside download root, delete the file and clean up empty parents
-              fs.rmSync(item.file_path, { force: true, maxRetries: 2, retryDelay: 250 })
+        if (isPathInsideRoot(item.file_path, downloadRoot)) {
+          const relative = path.relative(downloadRoot, item.file_path)
+          const torrentRoot = path.resolve(downloadRoot, relative.split(path.sep)[0])
+          if (torrentRoot && deletedTorrentDirs.has(torrentRoot)) {
+            fileDeleted = !fs.existsSync(torrentRoot)
+          } else if (torrentRoot && fs.existsSync(torrentRoot)) {
+            const res = await deletePathWithMode(torrentRoot, mode)
+            if (res.ok) {
+              deletedTorrentDirs.add(torrentRoot)
               fileDeleted = true
-              const dir = path.dirname(item.file_path)
-              if (fs.readdirSync(dir).length === 0) {
-                fs.rmdirSync(dir)
+              freedBytes += res.freedBytes
+            } else {
+              failedPaths.push(item.file_path)
+              if (!firstErrorMessage) {
+                firstErrorCode = res.errorCode
+                firstErrorMessage = res.errorMessage
               }
             }
-            break
-          } catch (err) {
-            if (delay === 1500) {
-              console.error('Error deleting file:', err)
+          }
+        } else {
+          const res = await deletePathWithMode(item.file_path, mode)
+          if (res.ok) {
+            fileDeleted = true
+            freedBytes += res.freedBytes
+            try {
+              const dir = path.dirname(item.file_path)
+              if (fs.existsSync(dir) && fs.readdirSync(dir).length === 0) {
+                fs.rmdirSync(dir)
+              }
+            } catch {
+              // ignore non-empty or locked parent cleanup
+            }
+          } else {
+            failedPaths.push(item.file_path)
+            if (!firstErrorMessage) {
+              firstErrorCode = res.errorCode
+              firstErrorMessage = res.errorMessage
             }
           }
         }
@@ -4896,7 +5119,7 @@ ipcMain.handle('delete-video-file', async (_, video: any) => {
       if (fileDeleted) {
         try {
           db.deleteVideoAndProgress(item.id)
-          deletedAny = true
+          deletedCount += 1
           // Auto-remove corresponding download row so Downloads stays 100% clean
           try {
             const allDownloads = db.getDownloads()
@@ -4929,16 +5152,32 @@ ipcMain.handle('delete-video-file', async (_, video: any) => {
       }
     }
     
-    if (deletedAny) {
+    if (deletedCount > 0) {
       BrowserWindow.getAllWindows().forEach(w => {
         w.webContents.send('library-updated')
         w.webContents.send('downloads-changed')
       })
     }
-    return deletedAny
-  } catch (error) {
+
+    return {
+      ok: failedPaths.length === 0 && deletedCount > 0,
+      deletedCount,
+      failedPaths,
+      errorCode: firstErrorCode,
+      errorMessage: firstErrorMessage,
+      freedBytes
+    }
+  } catch (error: any) {
     console.error('Failed to delete video file:', error)
-    return false
+    const classified = classifyDeleteError(error)
+    return {
+      ok: false,
+      deletedCount: 0,
+      failedPaths: video?.file_path ? [video.file_path] : [],
+      errorCode: classified.code,
+      errorMessage: classified.message,
+      freedBytes: 0
+    }
   }
 })
 
@@ -10333,7 +10572,17 @@ function destroyTorrentForDelete(torrent: any): Promise<void> {
   })
 }
 
-async function hardDeletePaths(pathsToDelete: string[]) {
+async function hardDeletePaths(
+  pathsToDelete: string[],
+  mode: 'trash' | 'permanent' = 'trash'
+): Promise<{
+  ok: boolean
+  deletedTargets: string[]
+  failedPaths: string[]
+  errorCode?: string
+  errorMessage?: string
+  freedBytes: number
+}> {
   const downloadRoot = getDownloadPath()
   const defaultDownloadRoot = path.join(app.getPath('downloads'), 'MyCinema')
   const allowedRoots = [downloadRoot, defaultDownloadRoot].filter(Boolean)
@@ -10346,33 +10595,49 @@ async function hardDeletePaths(pathsToDelete: string[]) {
     .filter(target => isSafeDelete(target))
     .sort((a, b) => b.length - a.length)
 
-  for (const target of uniquePaths) {
-    for (const delay of [0, 500, 1500]) {
-      if (delay > 0) {
-        await new Promise(resolve => setTimeout(resolve, delay))
-      }
+  const deletedTargets: string[] = []
+  const failedPaths: string[] = []
+  let freedBytes = 0
+  let firstErrorCode: string | undefined
+  let firstErrorMessage: string | undefined
 
-      try {
-        if (fs.existsSync(target)) {
-          console.log(`[Torrent] Hard deleting from disk: ${target}`)
-          fs.rmSync(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 })
-        }
-        break
-      } catch (err: any) {
-        if (delay === 1500) {
-          console.error(`[Torrent] Hard delete failed for ${target}:`, err.message)
-        }
+  for (const target of uniquePaths) {
+    if (!fs.existsSync(target)) {
+      deletedTargets.push(target)
+      continue
+    }
+    console.log(`[Torrent] Deleting (${mode}) from disk: ${target}`)
+    const res = await deletePathWithMode(target, mode)
+    if (res.ok) {
+      deletedTargets.push(target)
+      freedBytes += res.freedBytes
+    } else {
+      failedPaths.push(target)
+      if (!firstErrorMessage) {
+        firstErrorCode = res.errorCode
+        firstErrorMessage = res.errorMessage
       }
     }
   }
 
-  for (const target of uniquePaths) {
+  // Only remove library metadata for paths that were actually deleted from disk
+  for (const target of deletedTargets) {
     db.removeVideosUnderPath(target)
+  }
+
+  return {
+    ok: failedPaths.length === 0,
+    deletedTargets,
+    failedPaths,
+    errorCode: firstErrorCode,
+    errorMessage: firstErrorMessage,
+    freedBytes
   }
 }
 
 // ─── IPC: Remove Download ────────────────────────────────────────────────────
-ipcMain.handle('remove-download', async (_, id: string, deleteFile: boolean = false) => {
+ipcMain.handle('remove-download', async (_, id: string, deleteFile: boolean = false, options?: { mode?: DeleteMode }): Promise<DeleteResult> => {
+  const mode: DeleteMode = options?.mode || (deleteFile ? 'trash' : 'metadata-only')
   try {
     const activeExtractController = activeExtractionControllers.get(id)
     if (activeExtractController) {
@@ -10381,46 +10646,106 @@ ipcMain.handle('remove-download', async (_, id: string, deleteFile: boolean = fa
     pendingExtractionIds.delete(id)
 
     if (httpDownloader.isHttpDownload(id)) {
-      httpDownloader.cancelHttpDownload(id, deleteFile)
-      downloadRecordsCache.delete(id)
-      db.removeDownloadRow(id)
-      broadcastToWindows('downloads-changed')
-      void pumpDownloadQueue()
-      if (deleteFile) {
-        broadcastLibraryUpdated()
+      const httpTargets = (deleteFile && mode !== 'metadata-only')
+        ? httpDownloader.getHttpDownloadDeleteTargets(id)
+        : []
+      httpDownloader.cancelHttpDownload(id, false)
+
+      if (!deleteFile || mode === 'metadata-only') {
+        downloadRecordsCache.delete(id)
+        db.removeDownloadRow(id)
+        broadcastToWindows('downloads-changed')
+        void pumpDownloadQueue()
+        return {
+          ok: true,
+          deletedCount: 0,
+          failedPaths: [],
+          freedBytes: 0,
+          removedMetadataOnly: mode === 'metadata-only'
+        }
       }
-      return true
+
+      const deleteRes = await hardDeletePaths(httpTargets, mode === 'permanent' ? 'permanent' : 'trash')
+      if (deleteRes.ok) {
+        downloadRecordsCache.delete(id)
+        db.removeDownloadRow(id)
+        broadcastToWindows('downloads-changed')
+        void pumpDownloadQueue()
+        broadcastLibraryUpdated()
+      } else {
+        // Keep metadata intact on failure, just refresh window state
+        broadcastToWindows('downloads-changed')
+      }
+      return {
+        ok: deleteRes.ok,
+        deletedCount: deleteRes.deletedTargets.length,
+        failedPaths: deleteRes.failedPaths,
+        errorCode: deleteRes.errorCode,
+        errorMessage: deleteRes.errorMessage,
+        freedBytes: deleteRes.freedBytes
+      }
     }
 
     const torrent = activeTorrents.get(id)
     const download = db.getDownloads().find((d: any) => d.id === id)
-    const deleteTargets = deleteFile ? collectDownloadDeleteTargets(id, torrent, download) : []
+    const deleteTargets = (deleteFile && mode !== 'metadata-only')
+      ? collectDownloadDeleteTargets(id, torrent, download)
+      : []
 
-    // 1. Stop and remove from memory
+    // 1. Stop and remove active torrent handle from memory so file locks are released
     pausedTorrentIds.delete(id)
     clearTorrentProgressInterval(id)
     if (torrent) {
       await destroyTorrentForDelete(torrent)
       activeTorrents.delete(id)
     }
-    
-    // 2. Delete download row from DB
-    downloadRecordsCache.delete(id)
-    db.removeDownloadRow(id)
-    broadcastToWindows('downloads-changed')
-    // Removing a running download frees a slot.
-    void pumpDownloadQueue()
 
-    // 3. Optionally hard delete physical files and related library metadata
-    if (deleteFile) {
-      await hardDeletePaths(deleteTargets)
-      broadcastLibraryUpdated()
+    // 2. Metadata-only removal (keep files on disk)
+    if (!deleteFile || mode === 'metadata-only') {
+      downloadRecordsCache.delete(id)
+      db.removeDownloadRow(id)
+      broadcastToWindows('downloads-changed')
+      void pumpDownloadQueue()
+      return {
+        ok: true,
+        deletedCount: 0,
+        failedPaths: [],
+        freedBytes: 0,
+        removedMetadataOnly: mode === 'metadata-only'
+      }
     }
-    
-    return true
-  } catch (err) {
+
+    // 3. Delete physical files FIRST; only remove DB download row if disk deletion succeeds
+    const deleteRes = await hardDeletePaths(deleteTargets, mode === 'permanent' ? 'permanent' : 'trash')
+    if (deleteRes.ok) {
+      downloadRecordsCache.delete(id)
+      db.removeDownloadRow(id)
+      broadcastToWindows('downloads-changed')
+      void pumpDownloadQueue()
+      broadcastLibraryUpdated()
+    } else {
+      broadcastToWindows('downloads-changed')
+    }
+
+    return {
+      ok: deleteRes.ok,
+      deletedCount: deleteRes.deletedTargets.length,
+      failedPaths: deleteRes.failedPaths,
+      errorCode: deleteRes.errorCode,
+      errorMessage: deleteRes.errorMessage,
+      freedBytes: deleteRes.freedBytes
+    }
+  } catch (err: any) {
     console.error('[Torrent] Remove error:', err)
-    return false
+    const classified = classifyDeleteError(err)
+    return {
+      ok: false,
+      deletedCount: 0,
+      failedPaths: [],
+      errorCode: classified.code,
+      errorMessage: classified.message,
+      freedBytes: 0
+    }
   }
 })
 

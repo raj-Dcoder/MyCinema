@@ -40,6 +40,8 @@ export interface Video {
   is_indian?: boolean
   popularity?: number
   streamUrl?: string
+  streamReferrer?: string
+  streamUserAgent?: string
   is_released_ott?: boolean
   // Watch-later intent lane: ASAP (up next) · Weekend (cozy binge) · Someday (backlog).
   // External rows use `priority`; local rows use `watchlist_priority`. Both are

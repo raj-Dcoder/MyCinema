@@ -817,6 +817,24 @@ export async function resumeHttpDownload(
   return true
 }
 
+export function getHttpDownloadDeleteTargets(id: string): string[] {
+  const targets = new Set<string>()
+  const item = activeHttpDownloads.get(id)
+  if (item) {
+    if (item.partPath) targets.add(item.partPath)
+    if (item.savePath) targets.add(item.savePath)
+  }
+  const row = db.getDownloads().find((d: any) => d.id === id)
+  if (row) {
+    const savePath = row.download_path || getDownloadDestination(row.name || row.title).savePath
+    if (savePath) {
+      targets.add(`${savePath}.part`)
+      targets.add(savePath)
+    }
+  }
+  return Array.from(targets)
+}
+
 export function cancelHttpDownload(id: string, deleteFile = false): boolean {
   const item = activeHttpDownloads.get(id)
   if (item) {

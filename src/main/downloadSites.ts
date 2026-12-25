@@ -859,14 +859,15 @@ function refreshInBackground(siteId: string): void {
  */
 export async function resolveDownloadSiteUrl(
   siteId: string,
-  title: string,
+  title?: string | null,
   year?: string | number | null,
   options: { forceRefresh?: boolean } = {}
 ): Promise<DownloadSiteResolveResult> {
   const config = getConfig(siteId)
   if (!config) throw new Error(`Unknown download site: ${siteId}`)
   const cleanTitle = (title || '').trim()
-  if (!cleanTitle) throw new Error('Missing title for download-site search')
+  const resolveTargetUrl = (domain: string) =>
+    cleanTitle ? buildSearchUrl(domain, config.searchTemplate, cleanTitle, year) : `${domain.replace(/\/+$/, '')}/`
 
   const cache = loadCache()
   const cached = cache[siteId]
@@ -876,7 +877,7 @@ export async function resolveDownloadSiteUrl(
     return {
       siteId,
       domain: cached.domain,
-      searchUrl: buildSearchUrl(cached.domain, config.searchTemplate, cleanTitle, year),
+      searchUrl: resolveTargetUrl(cached.domain),
       source: 'manual',
       updatedAt: cached.updatedAt,
       stale: false
@@ -895,7 +896,7 @@ export async function resolveDownloadSiteUrl(
     return {
       siteId,
       domain: cached.domain,
-      searchUrl: buildSearchUrl(cached.domain, config.searchTemplate, cleanTitle, year),
+      searchUrl: resolveTargetUrl(cached.domain),
       source: 'cache',
       updatedAt: cached.updatedAt,
       stale: false
@@ -907,7 +908,7 @@ export async function resolveDownloadSiteUrl(
   return {
     siteId,
     domain: resolved.domain,
-    searchUrl: buildSearchUrl(resolved.domain, config.searchTemplate, cleanTitle, year),
+    searchUrl: resolveTargetUrl(resolved.domain),
     source: resolved.source,
     updatedAt: resolved.updatedAt,
     stale: !resolved.verified

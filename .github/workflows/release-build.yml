@@ -1,0 +1,65 @@
+name: Release Build (SignPath Ready)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  package-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Ensure MPV binary is present
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "resources/mpv/mpv.exe")) {
+            Write-Host "resources/mpv/mpv.exe not found in git; fetching latest Windows mpv build..."
+            New-Item -ItemType Directory -Force -Path "resources/mpv" | Out-Null
+            $release = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest"
+            $asset = $release.assets | Where-Object { $_.name -match "^mpv-x86_64-.*\.7z$" -and $_.name -notmatch "v3" } | Select-Object -First 1
+            if (-not $asset) {
+              throw "Could not find an mpv-x86_64 .7z asset in shinchiro/mpv-winbuild-cmake."
+            }
+            $archivePath = "$env:TEMP/$($asset.name)"
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archivePath
+            7z e $archivePath "mpv.exe" "-o$PWD\resources\mpv" -y | Out-Null
+            if (-not (Test-Path "resources/mpv/mpv.exe")) {
+              throw "Failed to extract mpv.exe from $($asset.name)"
+            }
+            Write-Host "Fetched resources/mpv/mpv.exe successfully."
+          }
+
+      - name: Build application
+        env:
+          MAIN_VITE_TMDB_API_KEY: ${{ secrets.MAIN_VITE_TMDB_API_KEY }}
+          MAIN_VITE_OPENSUBTITLES_API_KEY: ${{ secrets.MAIN_VITE_OPENSUBTITLES_API_KEY }}
+          MAIN_VITE_FOCUS_TUBE_GOOGLE_CLIENT_ID: ${{ secrets.MAIN_VITE_FOCUS_TUBE_GOOGLE_CLIENT_ID }}
+        run: npm run build
+
+      - name: Package Windows installer (unsigned artifact for SignPath)
+        run: npm run dist:local
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mycinema-windows-unsigned
+          path: |
+            dist/*.exe
+            dist/*.blockmap
+            dist/latest.yml
+          if-no-files-found: error
+          retention-days: 14

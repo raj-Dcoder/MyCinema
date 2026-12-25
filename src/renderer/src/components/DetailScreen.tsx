@@ -8,6 +8,7 @@ import { ArrowLeft, ArrowUpDown, X, Play, Info, Calendar, CalendarDays, Clock, S
 import { Video, WatchlistIntent, TmdbFranchise, TmdbFranchisePart, TmdbProvider, TmdbPersonDetails, TmdbExtraVideo, TmdbDiscoverVibeResult } from '../types'
 import { getWatchlistIntent, normalizeWatchlistIntent, WATCHLIST_INTENT_META } from '../utils/watchlistIntent'
 import { ShareHintGuide, DeleteHintGuide, FollowGuide } from './FeatureGuides'
+import { DeleteConfirmModal, DeleteActionMode, DeleteErrorState } from './DeleteConfirmModal'
 import { getTorrentSourceHealthScore, getTorrentSourceSpeedLabel, isHevcSource, pickBestStreamingSource } from '../utils/torrentSources'
 import { isOnlineProgressEnabled, isNewEpisodeNotifyEnabled, formatResumeTime, formatSeasonEpisode, formatEpisodeCode, resolveOnlineNextEpisode, getTorrentFileQueryIndex, safeGetStreamHistory, safeGetStreamProgress, safeDeleteStreamProgress, safeFollowSeries, safeUnfollowSeries, safeGetFollowedSeries, safeCheckSeriesUpdates, safeMarkFollowedSeen, safeFollowMovie, safeUnfollowMovie, safeGetFollowedMovies, safeMarkFollowedMovieSeen } from '../utils/streamResume'
 import { getMediaUnitIdentity, getVersionLabel, groupMediaVersions, pickPreferredVersion } from '../utils/mediaVersions'
@@ -1694,19 +1695,39 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
     window.api.openFolder(video.file_path)
   }
 
-  const handleDeleteFile = async () => {
-    if (window.confirm('Are you sure you want to completely delete this from disk? This cannot be undone.')) {
-      try {
-        const deleted = await window.api.deleteVideoFile(video)
-        if (deleted) {
-          onClose()
-        } else {
-          alert('Failed to delete some files. They might be in use or no longer exist.')
-        }
-      } catch (err) {
-        console.error('Delete error:', err)
-        alert('Failed to delete file.')
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false)
+  const [isDeletingFile, setIsDeletingFile] = useState(false)
+  const [deleteError, setDeleteError] = useState<DeleteErrorState | null>(null)
+
+  const handleDeleteFile = () => {
+    setDeleteError(null)
+    setDeleteModalOpen(true)
+  }
+
+  const executeDeleteFile = async (mode: DeleteActionMode) => {
+    setIsDeletingFile(true)
+    setDeleteError(null)
+    try {
+      const res = await window.api.deleteVideoFile(video, { mode })
+      if (res?.ok) {
+        setDeleteModalOpen(false)
+        onClose()
+      } else {
+        setDeleteError({
+          message: res?.errorMessage || 'Could not delete the file from disk. It may be in use or require Administrator permission.',
+          failedPath: res?.failedPaths?.[0] || video.file_path,
+          lastMode: mode
+        })
       }
+    } catch (err: any) {
+      console.error('Delete error:', err)
+      setDeleteError({
+        message: err?.message || 'Failed to delete file.',
+        failedPath: video.file_path,
+        lastMode: mode
+      })
+    } finally {
+      setIsDeletingFile(false)
     }
   }
 
@@ -1727,7 +1748,17 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
     }
   }, [])
 
-  const openManagedWebPopup = (url: string, title: string, autoSearch?: string, mediaContext?: any) => {
+  const openManagedWebPopup = async (url: string, title: string, autoSearch?: string, mediaContext?: any) => {
+    try {
+      const settings = await window.api.getAppSettings?.()
+      if (settings?.browserTabEnabled !== false && settings?.openLinksInBrowserTab !== false && window.api.browserOpenUrl) {
+        await window.api.browserOpenUrl({ url, title, autoSearch, mediaContext })
+        window.dispatchEvent(new CustomEvent('focustube-request-tab', { detail: { tab: 'browser' } }))
+        return true
+      }
+    } catch {
+      /* fallback to standalone popup */
+    }
     popupFocusCleanupRef.current?.()
     window.dispatchEvent(new CustomEvent('web-popup-opened'))
     setIsWebPopupOpen(true)
@@ -6290,6 +6321,30 @@ const DetailScreen: React.FC<DetailScreenProps> = ({ video, initialSharedSource,
         </>,
         document.body
       )}
+
+      <DeleteConfirmModal
+        open={deleteModalOpen}
+        title={
+          video.type === 'series'
+            ? (video.episode != null ? 'Remove Episode' : 'Remove Series')
+            : 'Remove Movie'
+        }
+        subtitle={video.title}
+        isLight={isLight}
+        isDeleting={isDeletingFile}
+        error={deleteError}
+        onConfirm={executeDeleteFile}
+        onRetry={() => {
+          if (deleteError) void executeDeleteFile(deleteError.lastMode)
+        }}
+        onOpenFolder={video.file_path ? handleOpenFolder : undefined}
+        onClose={() => {
+          if (!isDeletingFile) {
+            setDeleteModalOpen(false)
+            setDeleteError(null)
+          }
+        }}
+      />
 
       <style dangerouslySetInnerHTML={{ __html: `
         .glass-effect {

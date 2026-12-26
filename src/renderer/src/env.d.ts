@@ -152,19 +152,22 @@ interface Api {
   removeCollectionExternal: (externalId: number) => Promise<boolean>
   exportCollection: (collectionId: number) => Promise<{ exported: boolean; canceled?: boolean; filePath?: string; items?: number; error?: string }>
   importCollection: () => Promise<{ imported: boolean; canceled?: boolean; filePath?: string; id?: number; matched?: number; addedOnline?: number; total?: number; error?: string }>
-  onUpdateDownloaded: (callback: (info: { version?: string }) => void) => () => void
+  onUpdateDownloaded: (callback: (info: { version?: string; releaseSummary?: string }) => void) => () => void
   onUpdateStatusChanged: (callback: (status: {
     status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
     version?: string
     percent?: number
+    releaseSummary?: string
     error?: string
     checkedAt?: string
   }) => void) => () => void
+  onOpenUpdatesTab: (callback: () => void) => () => void
   getUpdateStatus: () => Promise<{
     ready: boolean
     version?: string
     status?: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
     percent?: number
+    releaseSummary?: string
     error?: string
     checkedAt?: string
   }>
@@ -172,6 +175,7 @@ interface Api {
     status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
     version?: string
     percent?: number
+    releaseSummary?: string
     error?: string
     checkedAt?: string
     devMode?: boolean

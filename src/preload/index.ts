@@ -101,8 +101,8 @@ const api = {
   exportCollection: (collectionId: number) => ipcRenderer.invoke('export-collection', collectionId),
   importCollection: () => ipcRenderer.invoke('import-collection'),
   // Auto-update
-  onUpdateDownloaded: (callback: (info: { version?: string }) => void) => {
-    const handler = (_e: Electron.IpcRendererEvent, info?: { version?: string }) => callback(info ?? {})
+  onUpdateDownloaded: (callback: (info: { version?: string; releaseSummary?: string }) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, info?: { version?: string; releaseSummary?: string }) => callback(info ?? {})
     ipcRenderer.on('update-downloaded', handler)
     return () => ipcRenderer.removeListener('update-downloaded', handler)
   },
@@ -110,12 +110,18 @@ const api = {
     status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
     version?: string
     percent?: number
+    releaseSummary?: string
     error?: string
     checkedAt?: string
   }) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, status: any) => callback(status)
     ipcRenderer.on('update-status-changed', handler)
     return () => ipcRenderer.removeListener('update-status-changed', handler)
+  },
+  onOpenUpdatesTab: (callback: () => void) => {
+    const handler = () => callback()
+    ipcRenderer.on('open-updates-tab', handler)
+    return () => ipcRenderer.removeListener('open-updates-tab', handler)
   },
   getUpdateStatus: () => ipcRenderer.invoke('get-update-status'),
   checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),

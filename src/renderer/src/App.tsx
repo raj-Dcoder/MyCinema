@@ -20,6 +20,7 @@ import FocusTube from './pages/FocusTube'
 import Browser from './pages/Browser'
 import FocusTubeIcon from './components/focus/FocusTubeIcon'
 import Updates from './pages/Updates'
+import UpdateReadyBanner from './components/UpdateReadyBanner'
 import appLogo from './assets/mycinema-logo.png'
 import AmbientAtmosphere from './components/AmbientAtmosphere'
 import {
@@ -781,21 +782,59 @@ const App: React.FC = () => {
   }, [navigateToTab])
 
   const [updateState, setUpdateState] = useState<{
-    status: 'idle' | 'ready'
+    status: 'idle' | 'available' | 'downloading' | 'ready'
     version?: string
+    percent?: number
+    releaseSummary?: string
     isRestarting?: boolean
   }>({ status: 'idle' })
+  const [dismissedUpdateBannerVersion, setDismissedUpdateBannerVersion] = useState<string | null>(null)
 
   useEffect(() => {
     let active = true
-    window.api.getUpdateStatus?.().then((status) => {
-      if (active && status?.ready) {
-        setUpdateState({ status: 'ready', version: status.version })
+    const applyUpdaterStatus = (status: any) => {
+      if (!active || !status) return
+      if (status.ready || status.status === 'downloaded') {
+        setUpdateState({
+          status: 'ready',
+          version: status.version,
+          percent: 100,
+          releaseSummary: status.releaseSummary
+        })
+      } else if (status.status === 'downloading') {
+        setUpdateState(prev => ({
+          status: 'downloading',
+          version: status.version ?? prev.version,
+          percent: typeof status.percent === 'number' ? Math.max(0, Math.min(100, Math.round(status.percent))) : prev.percent ?? 0,
+          releaseSummary: status.releaseSummary ?? prev.releaseSummary
+        }))
+      } else if (status.status === 'available') {
+        setUpdateState(prev => ({
+          status: 'available',
+          version: status.version ?? prev.version,
+          percent: 0,
+          releaseSummary: status.releaseSummary ?? prev.releaseSummary
+        }))
+      } else if (status.status === 'not-available' || status.status === 'error') {
+        setUpdateState(prev => (prev.status === 'ready' ? prev : { status: 'idle' }))
       }
-    }).catch(() => {})
+    }
 
+    window.api.getUpdateStatus?.().then(applyUpdaterStatus).catch(() => {})
+
+    const unsubscribeUpdateStatus = window.api.onUpdateStatusChanged?.(applyUpdaterStatus)
     const unsubscribeUpdateDownloaded = window.api.onUpdateDownloaded((info) => {
-      setUpdateState({ status: 'ready', version: info?.version })
+      if (!active) return
+      setUpdateState(prev => ({
+        status: 'ready',
+        version: info?.version ?? prev.version,
+        percent: 100,
+        releaseSummary: info?.releaseSummary ?? prev.releaseSummary
+      }))
+    })
+    const unsubscribeOpenUpdatesTab = window.api.onOpenUpdatesTab?.(() => {
+      if (!active) return
+      navigateToTab('updates')
     })
 
     const playExternalFile = async (filePath: string) => {
@@ -837,7 +876,9 @@ const App: React.FC = () => {
 
     return () => {
       active = false
+      unsubscribeUpdateStatus?.()
       unsubscribeUpdateDownloaded()
+      unsubscribeOpenUpdatesTab?.()
       cleanupOpenExternal()
     }
   }, [])
@@ -1223,6 +1264,22 @@ const App: React.FC = () => {
 
         </div>
 
+        {/* Collapsed Sidebar Update Indicator (Downloading / Ready) */}
+        <div className={`overflow-hidden px-4 transition-all duration-300 ${!isSidebarExpanded && (updateState.status === 'available' || updateState.status === 'downloading') ? 'max-h-16 pb-3 opacity-100' : 'max-h-0 pb-0 opacity-0'}`}>
+          <button
+            onClick={() => navigateToTab('updates')}
+            className="relative mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-400 transition-all hover:bg-sky-500/20"
+            title={
+              updateState.version
+                ? `Downloading v${updateState.version} (${updateState.percent ?? 0}%)`
+                : `Downloading update (${updateState.percent ?? 0}%)`
+            }
+          >
+            <DownloadIcon size={15} className="shrink-0 animate-pulse" />
+            <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-sky-400 animate-ping opacity-75" />
+          </button>
+        </div>
+
         <div className={`overflow-hidden px-4 transition-all duration-300 ${!isSidebarExpanded && updateState.status === 'ready' ? 'max-h-16 pb-3 opacity-100' : 'max-h-0 pb-0 opacity-0'}`}>
           <button
             className="relative mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-emerald-500/25 bg-emerald-500/10 text-emerald-400 transition-all hover:bg-emerald-500/20 disabled:opacity-60"
@@ -1235,26 +1292,71 @@ const App: React.FC = () => {
           </button>
         </div>
 
-        <div className={`overflow-hidden px-4 transition-all duration-300 ${isSidebarExpanded && updateState.status === 'ready' ? 'max-h-60 pb-3 opacity-100' : 'max-h-0 pb-0 opacity-0'}`}>
-          <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/[0.04] p-4">
-            <div className="flex items-center gap-2.5 mb-3">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10">
+        {/* Expanded Sidebar Downloading Card (live progress feedback, no click needed) */}
+        <div className={`overflow-hidden px-4 transition-all duration-300 ${isSidebarExpanded && (updateState.status === 'available' || updateState.status === 'downloading') ? 'max-h-40 pb-3 opacity-100' : 'max-h-0 pb-0 opacity-0'}`}>
+          <button
+            type="button"
+            onClick={() => navigateToTab('updates')}
+            className="w-full text-left rounded-xl border border-sky-500/25 bg-sky-500/[0.06] p-3.5 transition-colors hover:bg-sky-500/[0.10]"
+          >
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-500/15">
+                  <DownloadIcon size={13} className="text-sky-400 animate-pulse" />
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-bold text-white">
+                    {updateState.version ? `Updating · v${updateState.version}` : 'Updating...'}
+                  </p>
+                  <p className="text-[10.5px] text-white/50">Downloading in background</p>
+                </div>
+              </div>
+              <span className="text-[11px] font-bold tabular-nums text-sky-400 shrink-0">
+                {updateState.percent ?? 0}%
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full rounded-full bg-sky-400 transition-all duration-300"
+                style={{ width: `${Math.max(4, updateState.percent ?? 0)}%` }}
+              />
+            </div>
+          </button>
+        </div>
+
+        {/* Expanded Sidebar Ready Card (persistent with release context + actions) */}
+        <div className={`overflow-hidden px-4 transition-all duration-300 ${isSidebarExpanded && updateState.status === 'ready' ? 'max-h-72 pb-3 opacity-100' : 'max-h-0 pb-0 opacity-0'}`}>
+          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] p-3.5">
+            <div className="flex items-start gap-2.5 mb-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15">
                 <DownloadIcon size={15} className="text-emerald-400" />
               </div>
-              <div>
-                <p className="text-sm font-semibold text-white">Update Ready</p>
-                {updateState.version && (
-                  <p className="text-xs text-white/40">v{updateState.version} ready to install</p>
-                )}
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white">
+                  {updateState.version ? `Update Ready · v${updateState.version}` : 'Update Ready'}
+                </p>
+                <p className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-white/55">
+                  {updateState.releaseSummary || 'Ready to install on restart'}
+                </p>
               </div>
             </div>
-            <button
-              onClick={handleRestartToUpdate}
-              disabled={updateState.isRestarting}
-              className="w-full rounded-lg bg-emerald-500 py-2 text-xs font-semibold text-white hover:bg-emerald-400 transition-colors disabled:opacity-60"
-            >
-              {updateState.isRestarting ? 'Restarting...' : 'Restart & Install'}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={handleRestartToUpdate}
+                disabled={updateState.isRestarting}
+                className="flex-1 rounded-lg bg-emerald-500 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-400 transition-colors disabled:opacity-60"
+              >
+                {updateState.isRestarting ? 'Restarting...' : 'Restart & Install'}
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateToTab('updates')}
+                title="See what's new in this update"
+                className="rounded-lg border border-white/15 bg-white/[0.06] px-2.5 py-1.5 text-[11px] font-semibold text-white/80 hover:bg-white/[0.12] hover:text-white transition-colors"
+              >
+                Info
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1459,6 +1561,28 @@ const App: React.FC = () => {
           }}
         />
       )}
+
+      <UpdateReadyBanner
+        visible={Boolean(
+          updateState.status === 'ready' &&
+          !playingVideo &&
+          !isMpvPlaying &&
+          !showWhatsNew &&
+          activeTab !== 'updates' &&
+          !(activeTab === 'browser' && browserWebsiteActive) &&
+          dismissedUpdateBannerVersion !== (updateState.version || 'ready')
+        )}
+        isLight={theme === 'light'}
+        version={updateState.version}
+        releaseSummary={updateState.releaseSummary}
+        isRestarting={updateState.isRestarting}
+        onRestart={handleRestartToUpdate}
+        onWhatsNew={() => {
+          setDismissedUpdateBannerVersion(updateState.version || 'ready')
+          navigateToTab('updates')
+        }}
+        onDismiss={() => setDismissedUpdateBannerVersion(updateState.version || 'ready')}
+      />
 
       {activeTourId && TOURS[activeTourId] && (
         <ProductTour

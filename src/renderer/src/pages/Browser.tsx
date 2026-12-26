@@ -150,8 +150,9 @@ const Browser: React.FC<BrowserProps> = ({
   returnToAppLabel,
   onReturnToApp
 }) => {
-  const { theme } = useTheme()
+  const { theme, atmosphericStudioEnabled, haloIntensity } = useTheme()
   const isLight = theme === 'light'
+  const ambientActive = Boolean(atmosphericStudioEnabled && haloIntensity !== 'stealth')
 
   const [workspace, setWorkspace] = useState<BrowserWorkspaceState | null>(null)
   const [omniboxText, setOmniboxText] = useState('')
@@ -782,16 +783,28 @@ const Browser: React.FC<BrowserProps> = ({
     return list.filter(h => h.title.toLowerCase().includes(q) || h.url.toLowerCase().includes(q))
   }, [workspace?.history, historyFilter])
 
-  const surfaceBg = isLight
-    ? 'bg-background/95 text-slate-900 border-slate-200'
-    : 'bg-background/85 text-white border-white/10'
-  const barBg = isLight
-    ? 'bg-white/95 border-slate-200 text-slate-900'
-    : 'bg-[#10141f]/95 backdrop-blur-xl border-white/10 text-white'
+  const surfaceBg = ambientActive
+    ? isLight
+      ? 'bg-transparent text-slate-900 border-slate-200/70'
+      : 'bg-transparent text-white border-white/10'
+    : isLight
+      ? 'bg-background/95 text-slate-900 border-slate-200'
+      : 'bg-background/85 text-white border-white/10'
+  const barBg = ambientActive
+    ? isLight
+      ? 'bg-white/55 backdrop-blur-xl border-slate-200/70 text-slate-900'
+      : 'bg-[#0a0e18]/45 backdrop-blur-xl border-white/10 text-white'
+    : isLight
+      ? 'bg-white/95 border-slate-200 text-slate-900'
+      : 'bg-[#10141f]/95 backdrop-blur-xl border-white/10 text-white'
   const mutedText = isLight ? 'text-slate-500' : 'text-white/50'
-  const cardBg = isLight
-    ? 'bg-white border-slate-200 hover:border-slate-300 shadow-sm text-slate-900'
-    : 'bg-white/[0.04] border-white/10 hover:bg-white/[0.07] hover:border-white/20 text-white'
+  const cardBg = ambientActive
+    ? isLight
+      ? 'bg-white/65 backdrop-blur-xl border-slate-200/75 hover:bg-white/80 hover:border-slate-300 shadow-sm text-slate-900'
+      : 'bg-white/[0.05] backdrop-blur-xl border-white/[0.12] hover:bg-white/[0.09] hover:border-white/25 text-white'
+    : isLight
+      ? 'bg-white border-slate-200 hover:border-slate-300 shadow-sm text-slate-900'
+      : 'bg-white/[0.04] border-white/10 hover:bg-white/[0.07] hover:border-white/20 text-white'
 
   const contextMatch = activeSubTab?.contextMatch || null
   const displayedContextMatch = contextMatch || (isDrawerPinned ? lastContextMatch : null)
@@ -1479,6 +1492,7 @@ const Browser: React.FC<BrowserProps> = ({
           {isNewTab && (
             <BrowserNewTabViews
               isLight={isLight}
+              ambientActive={ambientActive}
               query={newTabQuery}
               onQueryChange={setNewTabQuery}
               onNavigate={handleNavigate}
@@ -1539,10 +1553,10 @@ const Browser: React.FC<BrowserProps> = ({
           )}
         </div>
 
-        {/* ─── Right Floating Inspector Card (detached, rounded, never occluded by BrowserView!) ─── */}
+        {/* ─── Right Docked Inspector Panel (flush to right edge, never occluded by BrowserView!) ─── */}
         {activeDrawer && (
-          <aside className={`w-80 shrink-0 my-2.5 mr-2.5 rounded-2xl border shadow-2xl flex flex-col overflow-hidden backdrop-blur-2xl ${barBg}`}>
-            <div className={`flex items-center justify-between px-4 py-3 border-b ${isLight ? 'border-slate-200' : 'border-white/10'}`}>
+          <aside className={`w-80 max-w-[38vw] min-w-[260px] shrink-0 h-full border-l flex flex-col overflow-hidden backdrop-blur-2xl ${barBg} ${isLight ? 'border-slate-200' : 'border-white/10'}`}>
+            <div className={`flex items-center justify-between px-3.5 py-2.5 border-b shrink-0 ${isLight ? 'border-slate-200' : 'border-white/10'}`}>
               <div className="flex items-center gap-2 min-w-0">
                 <Sparkles size={13} className="text-primary shrink-0" />
                 <span className="text-xs font-black uppercase tracking-wider truncate">
@@ -1589,7 +1603,7 @@ const Browser: React.FC<BrowserProps> = ({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-4 scrollbar-hide">
+            <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3.5 scrollbar-hide">
               {/* Drawer: Media Sniffer (shown on demand or when streams are found) */}
               {activeDrawer === 'media' && (
                 <>
@@ -1723,7 +1737,7 @@ const Browser: React.FC<BrowserProps> = ({
                           value={contextSearchQuery}
                           onChange={(e) => setContextSearchQuery(e.target.value)}
                           placeholder="Search movie or series on TMDB..."
-                          className={`flex-1 h-7 px-2.5 rounded-lg border text-[11px] outline-none ${
+                          className={`flex-1 min-w-0 h-7 px-2.5 rounded-lg border text-[11px] outline-none ${
                             isLight ? 'border-slate-300 bg-slate-50 text-slate-900' : 'border-white/15 bg-black/25 text-white'
                           }`}
                         />
@@ -1772,7 +1786,7 @@ const Browser: React.FC<BrowserProps> = ({
                     </div>
                   )}
 
-                  <div className="flex gap-3">
+                  <div className="flex items-start gap-3">
                     {displayedContextMatch.posterPath ? (
                       <img
                         src={displayedContextMatch.posterPath}
@@ -1786,9 +1800,9 @@ const Browser: React.FC<BrowserProps> = ({
                         <Film size={20} className={mutedText} />
                       </div>
                     )}
-                    <div className="min-w-0 space-y-1">
-                      <h4 className="text-sm font-black leading-tight">{displayedContextMatch.title}</h4>
-                      <div className={`flex items-center gap-2 text-[11px] ${mutedText}`}>
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <h4 className="text-sm font-black leading-tight break-words">{displayedContextMatch.title}</h4>
+                      <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] ${mutedText}`}>
                         {displayedContextMatch.year && <span>{displayedContextMatch.year}</span>}
                         {displayedContextMatch.mediaType && (
                           <span className="uppercase font-bold">{displayedContextMatch.mediaType}</span>
@@ -1851,10 +1865,10 @@ const Browser: React.FC<BrowserProps> = ({
                           key={p}
                           type="button"
                           onClick={() => void handleAddMatchToWatchlist(displayedContextMatch, p)}
-                          className={`flex items-center justify-center gap-1 h-8 rounded-lg border text-[11px] font-bold uppercase ${cardBg}`}
+                          className={`flex items-center justify-center gap-1 min-w-0 h-8 px-1.5 rounded-lg border text-[10.5px] font-bold uppercase ${cardBg}`}
                         >
-                          <Bookmark size={11} />
-                          <span>{p}</span>
+                          <Bookmark size={11} className="shrink-0" />
+                          <span className="truncate">{p}</span>
                         </button>
                       ))}
                     </div>
@@ -1865,66 +1879,67 @@ const Browser: React.FC<BrowserProps> = ({
                     <span className="block text-[11px] font-bold uppercase tracking-wider opacity-60">
                       Research & Reviews
                     </span>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
                         disabled={trailerBusy}
                         onClick={() => void handleOpenMatchTrailer(displayedContextMatch)}
                         title="Watch trailer in new Browser tab"
-                        className={`flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-all hover:-translate-y-0.5 active:scale-95 disabled:opacity-60 ${
+                        className={`flex items-center justify-center gap-1.5 min-w-0 h-9 px-2.5 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-all hover:-translate-y-0.5 active:scale-95 disabled:opacity-60 ${
                           isLight
                             ? 'bg-white border-slate-200 text-slate-700 hover:border-red-500/40 hover:bg-red-50'
                             : 'bg-white/5 border-white/10 text-white/75 hover:text-white hover:border-red-500/35 hover:bg-red-600/15'
                         }`}
                       >
-                        {trailerBusy ? <Loader2 size={15} className="animate-spin" /> : <Clapperboard size={15} />}
-                        <span>Trailer</span>
+                        {trailerBusy ? <Loader2 size={14} className="animate-spin shrink-0" /> : <Clapperboard size={14} className="shrink-0" />}
+                        <span className="truncate">Trailer</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => handleOpenMatchMoctale(displayedContextMatch)}
                         title="Open reviews on Moctale in new Browser tab"
-                        className={`flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-all hover:-translate-y-0.5 active:scale-95 ${
+                        className={`flex items-center justify-center gap-1.5 min-w-0 h-9 px-2.5 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-all hover:-translate-y-0.5 active:scale-95 ${
                           isLight
                             ? 'bg-white border-slate-200 text-slate-700 hover:border-red-500/40 hover:bg-red-50'
                             : 'bg-white/5 border-white/10 text-white/75 hover:text-white hover:border-red-500/35 hover:bg-red-600/15'
                         }`}
                       >
-                        <ExternalLink size={14} />
-                        <span>Moctale</span>
+                        <ExternalLink size={13} className="shrink-0" />
+                        <span className="truncate">Moctale</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => handleOpenMatchGoogle(displayedContextMatch)}
                         title="Search on Google in new Browser tab"
-                        className={`flex items-center justify-center h-10 w-10 rounded-xl border transition-all hover:-translate-y-0.5 active:scale-95 ${
+                        className={`flex items-center justify-center gap-1.5 min-w-0 h-9 px-2.5 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-all hover:-translate-y-0.5 active:scale-95 ${
                           isLight
-                            ? 'bg-white border-slate-200 hover:border-blue-500/40 hover:bg-blue-50'
-                            : 'bg-white/5 border-white/10 hover:border-blue-500/35 hover:bg-blue-600/15'
+                            ? 'bg-white border-slate-200 text-slate-700 hover:border-blue-500/40 hover:bg-blue-50'
+                            : 'bg-white/5 border-white/10 text-white/75 hover:text-white hover:border-blue-500/35 hover:bg-blue-600/15'
                         }`}
                       >
-                        <svg viewBox="0 0 24 24" width="16" height="16" xmlns="http://www.w3.org/2000/svg">
+                        <svg viewBox="0 0 24 24" width="14" height="14" className="shrink-0" xmlns="http://www.w3.org/2000/svg">
                           <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
                           <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
                           <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/>
                           <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
                         </svg>
+                        <span className="truncate">Google</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => handleOpenMatchLetterboxd(displayedContextMatch)}
                         title="Open reviews on Letterboxd in new Browser tab"
-                        className={`flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-all hover:-translate-y-0.5 active:scale-95 ${
+                        className={`flex items-center justify-center gap-1.5 min-w-0 h-9 px-2.5 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-all hover:-translate-y-0.5 active:scale-95 ${
                           isLight
                             ? 'bg-white border-slate-200 text-slate-700 hover:border-green-500/40 hover:bg-green-50'
                             : 'bg-white/5 border-white/10 text-white/75 hover:text-white hover:border-green-500/35 hover:bg-green-600/15'
                         }`}
                       >
-                        <Star size={14} />
-                        <span>Letterboxd</span>
+                        <Star size={13} className="shrink-0" />
+                        <span className="truncate">Letterboxd</span>
                       </button>
                     </div>
                   </div>

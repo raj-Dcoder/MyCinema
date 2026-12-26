@@ -30,6 +30,12 @@ const PORTALS = {
     url: 'https://movies4u.ws/',
     domainHints: ['movies4u', 'movies4'],
     portalButtonMatch: 'movies4u'
+  },
+  hdplay4u: {
+    url: 'https://hdhub4u.bi/',
+    domainHints: ['hdplay4u', 'hdplay', 'play4u'],
+    portalButtonMatch: 'hdplay4u|hdplay|nav-play',
+    derivedFromSiteId: 'hdmovies'
   }
 }
 
@@ -303,7 +309,75 @@ async function fetchHdhubLiveMirror(html, timeoutMs) {
   return null
 }
 
-async function resolveSite(siteId, site) {
+function extractDerivedMirrorCandidates(html, sourceHost, site) {
+  const both = []
+  const hintOnly = []
+  const buttonOnly = []
+  const seen = new Set()
+  const buttonRe = site.portalButtonMatch ? new RegExp(site.portalButtonMatch, 'i') : null
+  const isIgnored = host => {
+    const lower = host.toLowerCase().replace(/^www\./, '')
+    for (const ignored of IGNORED_HOSTS) {
+      if (lower === ignored || lower.endsWith(`.${ignored}`)) return true
+    }
+    return false
+  }
+  const anchorRe = /<a\b([^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*)>([\s\S]*?)<\/a>/gi
+  let match
+  while ((match = anchorRe.exec(html)) !== null) {
+    const attrs = match[1] || ''
+    const rawHref = match[2] || ''
+    const innerText = (match[3] || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+    const domain = normalizeDomain(rawHref)
+    if (!domain || seen.has(domain)) continue
+    let host = ''
+    try {
+      host = new URL(domain).host.toLowerCase()
+    } catch {
+      continue
+    }
+    if (host === sourceHost || host.endsWith(`.${sourceHost}`)) continue
+    if (isIgnored(host) || matchesAnyHint(host, DOMAIN_ANTI_HINTS)) continue
+
+    const isHintMatch = matchesAnyHint(host, site.domainHints)
+    const isButtonMatch = buttonRe ? buttonRe.test(`${attrs} ${innerText}`) : false
+    if (!isHintMatch && !isButtonMatch) continue
+
+    seen.add(domain)
+    if (isHintMatch && isButtonMatch) both.push(domain)
+    else if (isHintMatch) hintOnly.push(domain)
+    else buttonOnly.push(domain)
+  }
+  return [...both, ...hintOnly, ...buttonOnly]
+}
+
+async function resolveSite(siteId, site, resolvedDomains = {}) {
+  if (site.derivedFromSiteId) {
+    const parentDomain =
+      resolvedDomains[site.derivedFromSiteId] ||
+      (PORTALS[site.derivedFromSiteId]
+        ? await resolveSite(site.derivedFromSiteId, PORTALS[site.derivedFromSiteId], resolvedDomains)
+        : null)
+    if (!parentDomain) throw new Error(`parent site ${site.derivedFromSiteId} could not be resolved`)
+    const parentHost = new URL(parentDomain).host.toLowerCase()
+    const html = await fetchText(`${parentDomain.replace(/\/+$/, '')}/`)
+    const candidates = extractDerivedMirrorCandidates(html, parentHost, site)
+    if (candidates.length === 0) {
+      throw new Error(`no ${siteId} link found on ${parentDomain}`)
+    }
+    let firstUnknown = null
+    for (const candidate of candidates) {
+      const status = await verifyMirrorAlive(candidate, 5000)
+      if (status === 'alive') return candidate
+      if (status === 'unknown') {
+        if (!firstUnknown) firstUnknown = candidate
+        const host = new URL(candidate).host.toLowerCase()
+        if (matchesAnyHint(host, site.domainHints)) return candidate
+      }
+    }
+    if (firstUnknown) return firstUnknown
+    throw new Error(`candidates found on ${parentDomain} but none are alive`)
+  }
   if (siteId === 'hdmovies') {
     const live = await fetchHdhubLiveMirror('', FETCH_TIMEOUT_MS)
     if (live) return live
@@ -399,14 +473,17 @@ async function main() {
   }
 
   let failures = 0
+  const resolvedDomains = {}
   for (const [siteId, site] of Object.entries(PORTALS)) {
     try {
-      const domain = await resolveSite(siteId, site)
+      const domain = await resolveSite(siteId, site, resolvedDomains)
+      resolvedDomains[siteId] = domain
       const prev = next.sites[siteId]?.domain
       next.sites[siteId] = { domain, checkedAt: now }
       console.log(`[ok] ${siteId}: ${prev || '(none)'} -> ${domain}`)
     } catch (err) {
       failures += 1
+      if (next.sites[siteId]?.domain) resolvedDomains[siteId] = next.sites[siteId].domain
       console.error(`[fail] ${siteId}: ${err.message} (keeping ${next.sites[siteId]?.domain || 'nothing'})`)
     }
   }

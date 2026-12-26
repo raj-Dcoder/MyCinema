@@ -1,3 +1,25 @@
+# MyCinema v4.1.0
+
+Clearer auto-update awareness from download to restart, HDPlay4u inside the Browser tab with live ambient glass styling, persistent pinned tabs, fullscreen web video, and stronger push-ad blocking.
+
+### Auto-Update Awareness
+- **Live Download Progress**: When a new version is found, MyCinema continues downloading it automatically while showing a live progress bar and percentage in the sidebar (and a pulsing indicator when collapsed).
+- **Persistent Ready Card & Floating Banner**: Once downloaded, the sidebar card shows the version, a short release summary, `Restart & Install`, and `Info`, alongside a dismissible bottom-right `Update Ready` banner that stays out of the way during video playback and active browsing.
+- **Native Windows Notification**: Shows one desktop notification per downloaded version; clicking it brings MyCinema to the front and opens the Updates tab.
+- **Install on Quit**: Downloaded updates now install automatically when you close MyCinema, and the `What's New` summary appears on the next launch.
+
+### Cinema Browser
+- **HDPlay4u Dynamic Portal**: Added the `HDPlay4u` portal pill to the Browser New Tab with automatic live mirror lookup extracted from the updated HDHub4u site, matching the existing portal refresh workflow.
+- **Ambient Glass Background**: Enabled the app's global ambient glow and frosted-glass styling across the Browser tab chrome and New Tab home screen when Ambient mode is active.
+- **Persistent Pinned Tabs**: Pinned browser tabs are now saved across restarts and restored lazily to keep memory usage low.
+- **HTML5 Fullscreen Video**: Fullscreen video buttons inside embedded browser tabs now expand cleanly to fill the window.
+
+### Security & Privacy
+- **Stronger Push & Pop-Up Ad Blocking**: Expanded the browser blocklist for rotating in-page push, social-bar, and malvertising networks (including Adsterra, Monetag, Propeller, and ExoClick domains).
+- **Notification Spam & Corner Ad Protection**: Blocked intrusive browser notification permission requests inside embedded pages and added a floating corner push-ad sweeper that leaves video players and MyCinema controls untouched.
+
+***
+
 # MyCinema v4.0.0
 
 Introducing the built-in Cinema Browser tab with a Linear Studio Minimal home screen, 4-module AdBlock Shield, Title Intelligence side panel, seamless Back/Forward and mouse navigation, and deep integration across MyCinema.

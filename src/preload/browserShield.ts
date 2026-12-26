@@ -68,6 +68,125 @@ function buildMainWorldShieldScript(cfg: EffectiveShieldConfig, hostname: string
         } catch {}
       }
 
+      // 1b. Block browser notification spam & sweep floating In-Page Push / corner popup ads
+      if (flags.popupGuard || flags.strictCosmetic) {
+        try {
+          if (typeof Notification !== 'undefined') {
+            Notification.requestPermission = () => Promise.resolve('denied');
+          }
+        } catch {}
+
+        const PUSH_AD_SELECTORS = [
+          '[id*="inpage-push"]', '[class*="inpage-push"]',
+          '[id*="social-bar"]', '[class*="social-bar"]',
+          '[id*="ipush"]', '[class*="ipush"]',
+          '[data-zone]', '[data-ad-zone]',
+          '[id*="push-notif"]', '[class*="push-notif"]',
+          'iframe[src*="highperformanceformat"]', 'iframe[src*="effectivegatecpm"]',
+          'iframe[src*="profitablecpmrate"]', 'iframe[src*="topcreativeformat"]',
+          'iframe[src*="magsrv"]', 'iframe[src*="realsrv"]', 'iframe[src*="exdynsrv"]',
+          'iframe[src*="tsyndicate"]', 'iframe[src*="acscdn"]'
+        ].join(',');
+
+        const AD_TEXT_RE = /operagx|opera\\s*gx|free\\s*download|download\\s*now|डाउनलोड\\s*करें|install\\s*now|update\\s*required|allow\\s*notifications|click\\s*allow|sponsored|in-?page\\s*push/i;
+        const AD_HOST_RE = /bonuscaf|adsboosters|agl002|moraeirrupt|onclickalgo|onclickmega|deloplen|propeller|propush|notix|adsterra|monetag|highperformanceformat|profitablegatecpm|profitablecpmrate|effectivegatecpm|topcreativeformat|magsrv|realsrv|exdynsrv|tsyndicate|acscdn|zoneid=|clickid=/i;
+        const MYCINEMA_IDS = new Set(['mycinema-back-btn', 'mycinema-popup-toolbar', 'mycinema-download-hud', 'mycinema-added-banner']);
+
+        const isFloatingPushPopup = (el) => {
+          if (!el || el.nodeType !== 1) return false;
+          if (el.id && MYCINEMA_IDS.has(el.id)) return false;
+          if (el.id === 'movie_player' || (el.querySelector && el.querySelector('video'))) return false;
+          const style = window.getComputedStyle(el);
+          if (style.position !== 'fixed') return false;
+          const z = parseInt(style.zIndex, 10) || 0;
+          if (z < 99999) return false;
+
+          const rect = el.getBoundingClientRect();
+          const winW = window.innerWidth || document.documentElement.clientWidth || 1280;
+          const winH = window.innerHeight || document.documentElement.clientHeight || 720;
+          // Corner / floating card dimensions (not full-screen modal, not thin navbar)
+          if (rect.width < 120 || rect.width > 560 || rect.height < 50 || rect.height > 480) return false;
+          const nearRight = winW - rect.right <= 80;
+          const nearLeft = rect.left <= 80;
+          const nearTop = rect.top <= 120;
+          const nearBottom = winH - rect.bottom <= 120;
+          if (!((nearRight || nearLeft) && (nearTop || nearBottom))) return false;
+
+          // Strong signals of an in-page push ad widget
+          if (z >= 2147483000) return true;
+          if (el.shadowRoot) return true;
+          if (el.tagName === 'IFRAME') return true;
+          if (el.querySelector && el.querySelector('iframe')) return true;
+
+          const attrBlob = (
+            (el.id || '') + ' ' +
+            (typeof el.className === 'string' ? el.className : '') + ' ' +
+            (el.getAttribute && (el.getAttribute('data-zone') || el.getAttribute('data-ad') || '') || '')
+          ).toLowerCase();
+          if (/inpage|ipush|ipp|social-?bar|push-?ad|popunder|adsterra|monetag|propeller|smartlink/.test(attrBlob)) return true;
+
+          const text = (el.textContent || '').trim();
+          if (text && AD_TEXT_RE.test(text)) return true;
+
+          if (el.querySelectorAll) {
+            const links = el.querySelectorAll('a[href]');
+            for (const a of links) {
+              const href = a.getAttribute('href') || '';
+              if (AD_HOST_RE.test(href)) return true;
+            }
+          }
+          return false;
+        };
+
+        const sweepFloatingAds = () => {
+          try {
+            let removedAny = false;
+            document.querySelectorAll(PUSH_AD_SELECTORS).forEach(el => {
+              try {
+                if (el.id && MYCINEMA_IDS.has(el.id)) return;
+                el.remove();
+                removedAny = true;
+              } catch {}
+            });
+
+            const candidates = document.querySelectorAll('body > div, body > aside, body > section, body > iframe, body > a, [style*="position: fixed"], [style*="position:fixed"], [style*="z-index"]');
+            for (const el of candidates) {
+              if (isFloatingPushPopup(el)) {
+                try {
+                  el.remove();
+                  removedAny = true;
+                } catch {}
+              }
+            }
+            if (removedAny) reportHit('popupGuard');
+          } catch {}
+        };
+
+        const startPushWatcher = () => {
+          sweepFloatingAds();
+          setInterval(sweepFloatingAds, 1200);
+          if (document.body) {
+            const mo = new MutationObserver((mutations) => {
+              let shouldSweep = false;
+              for (const m of mutations) {
+                if (m.addedNodes && m.addedNodes.length > 0) {
+                  shouldSweep = true;
+                  break;
+                }
+              }
+              if (shouldSweep) sweepFloatingAds();
+            });
+            mo.observe(document.body, { childList: true, subtree: true });
+          }
+        };
+
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', startPushWatcher, { once: true });
+        } else {
+          startPushWatcher();
+        }
+      }
+
       // 2. YouTube Video, Player JSON & Enforcement Blocker
       if (flags.youtubeAdblock) {
         const stripAdKeys = (obj) => {

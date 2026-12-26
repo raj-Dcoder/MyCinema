@@ -19,7 +19,7 @@ import https from 'https'
 //   5. GitHub-hosted links — `download-sites/sites.json`
 //   6. Stale cache / verified fallback mirror (click never dead-ends)
 export interface DownloadSiteConfig {
-  id: 'hdmovies' | 'catmovies' | 'movies4u'
+  id: 'hdmovies' | 'catmovies' | 'movies4u' | 'hdplay4u'
   name: string
   shortLabel: string
   portalUrl: string
@@ -30,6 +30,8 @@ export interface DownloadSiteConfig {
   domainHints: string[]
   /** Matches the portal's main button (e.g. `?type=KatmovieHD`) for redirect follow. */
   portalButtonMatch?: string
+  /** If set, extract this site's live domain from the resolved homepage of another site. */
+  derivedFromSiteId?: 'hdmovies' | 'catmovies' | 'movies4u'
 }
 
 export const DOWNLOAD_SITES: DownloadSiteConfig[] = [
@@ -64,13 +66,25 @@ export const DOWNLOAD_SITES: DownloadSiteConfig[] = [
     accent: '#10b981',
     domainHints: ['movies4u', 'movies4'],
     portalButtonMatch: 'movies4u'
+  },
+  {
+    id: 'hdplay4u',
+    name: 'HDPlay4u',
+    shortLabel: 'HDP',
+    portalUrl: 'https://hdhub4u.bi/',
+    searchTemplate: '/?q={query}',
+    accent: '#a855f7',
+    domainHints: ['hdplay4u', 'hdplay', 'play4u'],
+    portalButtonMatch: 'hdplay4u|hdplay|nav-play',
+    derivedFromSiteId: 'hdmovies'
   }
 ]
 
 export const DEFAULT_FALLBACK_MIRRORS: Record<string, string> = {
   hdmovies: 'https://new8.hdhub4u.cl',
   catmovies: 'https://new.katmoviehd.top',
-  movies4u: 'https://new8.movies4u.garden'
+  movies4u: 'https://new8.movies4u.garden',
+  hdplay4u: 'https://hdplay4u.net'
 }
 
 // Promo/app links some portals carry (e.g. an APK download button) — never a
@@ -642,7 +656,132 @@ function isFresh(entry: DownloadSiteCacheEntry | undefined): boolean {
   return Number.isFinite(age) && age >= 0 && age < DOWNLOAD_SITE_CACHE_TTL_MS
 }
 
-async function scrapePortal(config: DownloadSiteConfig): Promise<{ domain: string; verified: boolean }> {
+/**
+ * Extract mirror candidates for a derived site (e.g. HDPlay4u) from a parent
+ * site's live homepage HTML (e.g. HDHub4u). Matches either brand domain hints
+ * on the href host or the configured button/label regex on the anchor markup.
+ */
+function extractDerivedMirrorCandidates(
+  html: string,
+  sourceHost: string,
+  config: DownloadSiteConfig
+): string[] {
+  const both: string[] = []
+  const hintOnly: string[] = []
+  const buttonOnly: string[] = []
+  const seen = new Set<string>()
+  const buttonRe = config.portalButtonMatch ? new RegExp(config.portalButtonMatch, 'i') : null
+  const anchorRe = /<a\b([^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*)>([\s\S]*?)<\/a>/gi
+  let match: RegExpExecArray | null
+  while ((match = anchorRe.exec(html)) !== null) {
+    const attrs = match[1] || ''
+    const rawHref = match[2] || ''
+    const innerText = (match[3] || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+    const domain = normalizeDomain(rawHref)
+    if (!domain || seen.has(domain)) continue
+    let host = ''
+    try {
+      host = new URL(domain).host.toLowerCase()
+    } catch {
+      continue
+    }
+    if (host === sourceHost || host.endsWith(`.${sourceHost}`)) continue
+    if (isIgnoredHost(host) || matchesAnyHint(host, DOMAIN_ANTI_HINTS)) continue
+
+    const isHintMatch = matchesAnyHint(host, config.domainHints)
+    const isButtonMatch = buttonRe ? buttonRe.test(`${attrs} ${innerText}`) : false
+    if (!isHintMatch && !isButtonMatch) continue
+
+    seen.add(domain)
+    if (isHintMatch && isButtonMatch) both.push(domain)
+    else if (isHintMatch) hintOnly.push(domain)
+    else buttonOnly.push(domain)
+  }
+  return [...both, ...hintOnly, ...buttonOnly]
+}
+
+async function scrapeDerivedPortal(
+  config: DownloadSiteConfig,
+  options: { forceRefresh?: boolean } = {}
+): Promise<{ domain: string; verified: boolean }> {
+  const parentId = config.derivedFromSiteId!
+  const parentCandidates: string[] = []
+  const addParent = (d: string | null | undefined) => {
+    const norm = normalizeDomain(d)
+    if (norm && !parentCandidates.includes(norm)) parentCandidates.push(norm)
+  }
+
+  const cachedParent = loadCache()[parentId]
+  const parentAge = cachedParent?.updatedAt ? Date.now() - new Date(cachedParent.updatedAt).getTime() : Infinity
+  const parentIsRecent = Boolean(cachedParent?.domain) && parentAge < 60 * 60 * 1000
+
+  if (!options.forceRefresh && parentIsRecent) {
+    addParent(cachedParent?.domain)
+  }
+  if (parentId === 'hdmovies') {
+    const liveParent = await fetchHdhubLiveMirror('', 3000)
+    addParent(liveParent)
+  }
+  addParent(cachedParent?.domain)
+  addParent(DEFAULT_FALLBACK_MIRRORS[parentId])
+
+  let candidates: string[] = []
+  for (const parentDomain of parentCandidates) {
+    try {
+      const parentHost = new URL(parentDomain).host.toLowerCase()
+      const html = await fetchText(`${parentDomain.replace(/\/+$/, '')}/`, FETCH_TIMEOUT_MS)
+      const found = extractDerivedMirrorCandidates(html, parentHost, config)
+      if (found.length > 0) {
+        candidates = found
+        break
+      }
+    } catch {
+      /* try next parent mirror */
+    }
+  }
+
+  if (candidates.length === 0) {
+    const fallback = DEFAULT_FALLBACK_MIRRORS[config.id]
+    if (fallback) {
+      const status = await verifyMirrorAlive(fallback, 2500)
+      if (status !== 'dead') {
+        return { domain: fallback, verified: status === 'alive' }
+      }
+    }
+    throw new Error(`No ${config.name} link found on ${parentId} homepage`)
+  }
+
+  let firstUnknown: string | null = null
+  for (const candidate of candidates) {
+    const status = await verifyMirrorAlive(candidate, 2500)
+    if (status === 'alive') return { domain: candidate, verified: true }
+    if (status === 'unknown') {
+      if (!firstUnknown) firstUnknown = candidate
+      const host = new URL(candidate).host.toLowerCase()
+      if (matchesAnyHint(host, config.domainHints)) {
+        return { domain: candidate, verified: true }
+      }
+    }
+  }
+
+  if (firstUnknown) return { domain: firstUnknown, verified: false }
+  const fallback = DEFAULT_FALLBACK_MIRRORS[config.id]
+  if (fallback) {
+    const status = await verifyMirrorAlive(fallback, 2500)
+    return { domain: fallback, verified: status === 'alive' }
+  }
+  throw new Error('NO_LIVE_MIRROR')
+}
+
+async function scrapePortal(
+  config: DownloadSiteConfig,
+  options: { forceRefresh?: boolean } = {}
+): Promise<{ domain: string; verified: boolean }> {
+  // Derived sites (e.g. HDPlay4u) read their current link from another site's live mirror.
+  if (config.derivedFromSiteId) {
+    return scrapeDerivedPortal(config, options)
+  }
+
   // Phase 0: For HDHub4u, try fast live host endpoints directly (takes ~300ms)
   if (config.id === 'hdmovies') {
     const live = await fetchHdhubLiveMirror('', 3000)
@@ -786,7 +925,7 @@ async function doResolveDomain(
 
   // 2. Live scrape
   try {
-    const { domain: live, verified } = await scrapePortal(config)
+    const { domain: live, verified } = await scrapePortal(config, options)
     return rememberResolvedDomain(siteId, live, 'portal', verified)
   } catch (err) {
     console.error(`[DownloadSites] Portal resolve failed for ${siteId}:`, err)

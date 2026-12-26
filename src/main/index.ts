@@ -2976,7 +2976,15 @@ const POPUP_ANTI_AD_SCRIPT = `(() => {
           '#banner-container', '.banner-container',
           '.popunder', '#popunder', '[id*="popunder"]',
           '.ad-banner', '.ads-banner', '.advertisement',
+          '[id*="inpage-push"]', '[class*="inpage-push"]',
+          '[id*="social-bar"]', '[class*="social-bar"]',
+          '[id*="ipush"]', '[class*="ipush"]',
+          '[data-zone]', '[data-ad-zone]',
           'iframe[src*="agl002"]', 'iframe[src*="ads"]',
+          'iframe[src*="highperformanceformat"]', 'iframe[src*="effectivegatecpm"]',
+          'iframe[src*="profitablecpmrate"]', 'iframe[src*="topcreativeformat"]',
+          'iframe[src*="magsrv"]', 'iframe[src*="realsrv"]', 'iframe[src*="exdynsrv"]',
+          'iframe[src*="tsyndicate"]', 'iframe[src*="acscdn"]',
           'a[href*="bonuscaf"]', 'a[href*="adsboosters"]',
           '[class*="code-block"]', '[class*="ai-viewport"]'
         ];
@@ -2999,22 +3007,46 @@ const POPUP_ANTI_AD_SCRIPT = `(() => {
           } catch (e) {}
         });
 
-        // Scan for invisible full-page click interceptor layers (top-level elements only)
-        const elements = document.querySelectorAll('body > div, body > a, body > span, [style*="z-index"], [style*="position: fixed"]');
+        // Scan for invisible full-page clickjack overlays AND floating corner in-page push popup ads
+        const adTextRe = /operagx|opera\\s*gx|free\\s*download|download\\s*now|डाउनलोड\\s*करें|install\\s*now|update\\s*required|allow\\s*notifications|click\\s*allow|sponsored|in-?page\\s*push/i;
+        const adHostRe = /bonuscaf|adsboosters|agl002|moraeirrupt|onclickalgo|onclickmega|deloplen|propeller|propush|notix|adsterra|monetag|highperformanceformat|profitablegatecpm|profitablecpmrate|effectivegatecpm|topcreativeformat|magsrv|realsrv|exdynsrv|tsyndicate|acscdn|zoneid=|clickid=/i;
+        const elements = document.querySelectorAll('body > div, body > aside, body > section, body > iframe, body > a, body > span, [style*="z-index"], [style*="position: fixed"], [style*="position:fixed"]');
         for (const el of elements) {
           if (el.id === 'mycinema-back-btn' || el.id === 'mycinema-popup-toolbar' || el.id === 'mycinema-download-hud' || el.id === 'mycinema-added-banner') continue;
+          if (el.id === 'movie_player' || (el.querySelector && el.querySelector('video'))) continue;
           const style = window.getComputedStyle(el);
           if (style.position === 'fixed' || style.position === 'absolute') {
-            const z = parseInt(style.zIndex, 10);
+            const z = parseInt(style.zIndex, 10) || 0;
             if (z >= 500) {
-              const w = el.offsetWidth;
-              const h = el.offsetHeight;
+              const rect = el.getBoundingClientRect();
+              const w = rect.width || el.offsetWidth;
+              const h = rect.height || el.offsetHeight;
               if (w > winW * 0.7 && h > winH * 0.7) {
                 const op = parseFloat(style.opacity);
                 const bg = style.backgroundColor;
                 if (op < 0.1 || bg === 'transparent' || bg.includes('rgba(0, 0, 0, 0)')) {
                   console.warn('[MyCinema AdBlock] Removed invisible clickjack overlay');
                   el.remove();
+                  continue;
+                }
+              }
+              if (style.position === 'fixed' && z >= 99999 && w >= 120 && w <= 560 && h >= 50 && h <= 480) {
+                const nearCorner =
+                  (winW - rect.right <= 80 || rect.left <= 80) &&
+                  (rect.top <= 120 || winH - rect.bottom <= 120);
+                if (nearCorner) {
+                  const hasAdIframe = el.tagName === 'IFRAME' || Boolean(el.querySelector && el.querySelector('iframe'));
+                  const text = (el.textContent || '').trim();
+                  let hasAdLink = false;
+                  if (el.querySelectorAll) {
+                    for (const a of el.querySelectorAll('a[href]')) {
+                      if (adHostRe.test(a.getAttribute('href') || '')) { hasAdLink = true; break; }
+                    }
+                  }
+                  if (z >= 2147483000 || el.shadowRoot || hasAdIframe || hasAdLink || (text && adTextRe.test(text))) {
+                    console.warn('[MyCinema AdBlock] Removed floating in-page push popup ad');
+                    el.remove();
+                  }
                 }
               }
             }
@@ -5878,13 +5910,40 @@ export interface UpdaterStatusPayload {
   status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
   version?: string
   percent?: number
+  releaseSummary?: string
   error?: string
   checkedAt?: string
+}
+
+function extractReleaseSummary(rawNotes: unknown): string | undefined {
+  let text = ''
+  if (typeof rawNotes === 'string') {
+    text = rawNotes
+  } else if (Array.isArray(rawNotes)) {
+    text = rawNotes
+      .map((entry: any) => (typeof entry === 'string' ? entry : entry?.note || ''))
+      .filter(Boolean)
+      .join(' ')
+  }
+  if (!text) return undefined
+  const cleaned = text
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/[#*_`>\[\]]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return undefined
+  return cleaned.length > 130 ? `${cleaned.slice(0, 127).trimEnd()}...` : cleaned
 }
 
 let isInstallingUpdate = false
 let autoUpdaterInitialized = false
 let readyUpdateVersion: string | null = null
+let notifiedUpdateVersion: string | null = null
 let updateStartupTimer: NodeJS.Timeout | null = null
 let updatePollInterval: NodeJS.Timeout | null = null
 let currentUpdaterState: UpdaterStatusPayload = { status: 'idle' }
@@ -5961,10 +6020,10 @@ function setupAutoUpdater(_win: BrowserWindow): void {
   if (!app.isPackaged || autoUpdaterInitialized) return
   autoUpdaterInitialized = true
 
-  // Silent background staging, single-click explicit restart:
-  // updates download quietly in the background without forcing quit-install.
+  // Automatic background download + live sidebar progress + optional install on quit:
+  // updates download quietly with visual feedback, notify once ready, and apply smoothly.
   autoUpdater.autoDownload = true
-  autoUpdater.autoInstallOnAppQuit = false
+  autoUpdater.autoInstallOnAppQuit = true
   autoUpdater.autoRunAppAfterInstall = true
 
   autoUpdater.on('checking-for-update', () => {
@@ -5972,7 +6031,13 @@ function setupAutoUpdater(_win: BrowserWindow): void {
   })
 
   autoUpdater.on('update-available', (info) => {
-    setUpdaterState({ status: 'available', version: info?.version ?? undefined, checkedAt: new Date().toISOString() })
+    const releaseSummary = extractReleaseSummary((info as any)?.releaseNotes)
+    setUpdaterState({
+      status: 'available',
+      version: info?.version ?? undefined,
+      releaseSummary,
+      checkedAt: new Date().toISOString()
+    })
   })
 
   autoUpdater.on('update-not-available', (info) => {
@@ -5983,14 +6048,53 @@ function setupAutoUpdater(_win: BrowserWindow): void {
     setUpdaterState({
       status: 'downloading',
       version: currentUpdaterState.version,
+      releaseSummary: currentUpdaterState.releaseSummary,
       percent: Math.round(Number(progress?.percent || 0))
     })
   })
 
   autoUpdater.on('update-downloaded', (info) => {
     readyUpdateVersion = info?.version ?? null
-    setUpdaterState({ status: 'downloaded', version: readyUpdateVersion ?? undefined, percent: 100 })
-    broadcastToWindows('update-downloaded', { version: readyUpdateVersion ?? undefined })
+    const releaseSummary =
+      extractReleaseSummary((info as any)?.releaseNotes) ?? currentUpdaterState.releaseSummary
+    setUpdaterState({
+      status: 'downloaded',
+      version: readyUpdateVersion ?? undefined,
+      releaseSummary,
+      percent: 100
+    })
+    broadcastToWindows('update-downloaded', {
+      version: readyUpdateVersion ?? undefined,
+      releaseSummary
+    })
+
+    // Show a single native Windows notification per downloaded version
+    if (readyUpdateVersion && notifiedUpdateVersion !== readyUpdateVersion) {
+      notifiedUpdateVersion = readyUpdateVersion
+      try {
+        if (Notification.isSupported()) {
+          const notif = new Notification({
+            title: `MyCinema v${readyUpdateVersion} is ready`,
+            body: releaseSummary
+              ? `${releaseSummary} — Click to view and restart.`
+              : 'A new update has finished downloading. Click to restart and install.',
+            silent: false
+          })
+          notif.on('click', () => {
+            const win = _win && !_win.isDestroyed() ? _win : BrowserWindow.getAllWindows()[0]
+            if (win && !win.isDestroyed()) {
+              if (win.isMinimized()) win.restore()
+              win.show()
+              win.focus()
+              win.webContents.send('open-updates-tab')
+            }
+          })
+          notif.show()
+        }
+      } catch (err) {
+        console.warn('[AutoUpdater] Desktop notification failed:', err)
+      }
+    }
   })
 
   autoUpdater.on('error', (err) => {

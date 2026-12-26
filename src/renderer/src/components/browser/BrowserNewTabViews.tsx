@@ -13,6 +13,7 @@ import type {
 import hdHub4uLogo from '../../assets/site-logos/hdhub4u.webp'
 import katMovieHdLogo from '../../assets/site-logos/katmoviehd.jpg'
 import movies4uLogo from '../../assets/site-logos/movies4u.webp'
+import hdPlay4uLogo from '../../assets/site-logos/hdplay4u.png'
 
 export interface DownloadPortalCardInfo {
   id: string
@@ -29,13 +30,15 @@ export interface DownloadPortalCardInfo {
 const SITE_LOGOS: Record<string, string> = {
   hdmovies: hdHub4uLogo,
   catmovies: katMovieHdLogo,
-  movies4u: movies4uLogo
+  movies4u: movies4uLogo,
+  hdplay4u: hdPlay4uLogo
 }
 
 type LinearTarget = 'google' | 'hdmovies' | 'moctale' | 'letterboxd'
 
 interface BrowserNewTabViewsProps {
   isLight: boolean
+  ambientActive?: boolean
   query: string
   onQueryChange: (q: string) => void
   onNavigate: (input: string, opts?: { autoSearch?: string; mediaContext?: any }) => void
@@ -198,6 +201,7 @@ const PortalGlyph: React.FC<{ shortcut: BrowserShortcut; compact?: boolean; isLi
 
 export const BrowserNewTabViews: React.FC<BrowserNewTabViewsProps> = ({
   isLight,
+  ambientActive = false,
   query,
   onQueryChange,
   onNavigate,
@@ -219,10 +223,14 @@ export const BrowserNewTabViews: React.FC<BrowserNewTabViewsProps> = ({
   const [shortcutTitle, setShortcutTitle] = useState('')
   const [shortcutUrl, setShortcutUrl] = useState('')
 
-  const muted = isLight ? 'text-slate-500' : 'text-white/50'
-  const glassCard = isLight
-    ? 'bg-white/85 border-slate-200/90 hover:border-slate-300 shadow-[0_6px_24px_rgba(15,23,42,0.05)]'
-    : 'bg-white/[0.035] border-white/[0.08] hover:bg-white/[0.06] hover:border-white/20'
+  const muted = isLight ? 'text-slate-500' : 'text-white/55'
+  const glassCard = ambientActive
+    ? isLight
+      ? 'bg-white/60 backdrop-blur-xl border-slate-200/75 hover:bg-white/80 hover:border-slate-300/90 shadow-[0_6px_24px_rgba(15,23,42,0.06)]'
+      : 'bg-white/[0.055] backdrop-blur-xl border-white/[0.12] hover:bg-white/[0.10] hover:border-white/25 shadow-[0_8px_28px_rgba(0,0,0,0.22)]'
+    : isLight
+      ? 'bg-white/85 border-slate-200/90 hover:border-slate-300 shadow-[0_6px_24px_rgba(15,23,42,0.05)]'
+      : 'bg-white/[0.035] border-white/[0.08] hover:bg-white/[0.06] hover:border-white/20'
 
   const submitWithTarget = async (rawQuery: string, target: LinearTarget) => {
     const trimmed = rawQuery.trim()
@@ -327,8 +335,14 @@ export const BrowserNewTabViews: React.FC<BrowserNewTabViewsProps> = ({
 
   return (
       <div
-        className={`relative min-h-full flex flex-col justify-between px-8 py-6 select-text ${
-          isLight ? 'bg-[#F8FAFC] text-slate-900' : 'bg-[#080A0F] text-white'
+        className={`relative min-h-full flex flex-col justify-between px-8 py-6 select-text transition-colors duration-500 ${
+          ambientActive
+            ? isLight
+              ? 'bg-transparent text-slate-900'
+              : 'bg-transparent text-white'
+            : isLight
+              ? 'bg-[#F8FAFC] text-slate-900'
+              : 'bg-[#080A0F] text-white'
         }`}
       >
         {/* Subtle architectural hairline grid */}
@@ -337,8 +351,12 @@ export const BrowserNewTabViews: React.FC<BrowserNewTabViewsProps> = ({
           className="pointer-events-none absolute inset-0"
           style={{
             backgroundImage: isLight
-              ? 'linear-gradient(to right, rgba(15,23,42,0.04) 1px, transparent 1px), linear-gradient(to bottom, rgba(15,23,42,0.04) 1px, transparent 1px)'
-              : 'linear-gradient(to right, rgba(255,255,255,0.035) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.035) 1px, transparent 1px)',
+              ? ambientActive
+                ? 'linear-gradient(to right, rgba(15,23,42,0.028) 1px, transparent 1px), linear-gradient(to bottom, rgba(15,23,42,0.028) 1px, transparent 1px)'
+                : 'linear-gradient(to right, rgba(15,23,42,0.04) 1px, transparent 1px), linear-gradient(to bottom, rgba(15,23,42,0.04) 1px, transparent 1px)'
+              : ambientActive
+                ? 'linear-gradient(to right, rgba(255,255,255,0.028) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.028) 1px, transparent 1px)'
+                : 'linear-gradient(to right, rgba(255,255,255,0.035) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.035) 1px, transparent 1px)',
             backgroundSize: '42px 42px',
             maskImage: 'radial-gradient(ellipse 75% 65% at 50% 42%, black 20%, transparent 100%)',
             WebkitMaskImage: 'radial-gradient(ellipse 75% 65% at 50% 42%, black 20%, transparent 100%)'
@@ -351,8 +369,12 @@ export const BrowserNewTabViews: React.FC<BrowserNewTabViewsProps> = ({
             <span
               className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[10px] font-black uppercase tracking-[0.2em] ${
                 isLight
-                  ? 'bg-white border-slate-200 text-slate-500 shadow-sm'
-                  : 'bg-white/[0.04] border-white/10 text-white/55'
+                  ? ambientActive
+                    ? 'bg-white/60 backdrop-blur-md border-slate-200/80 text-slate-600 shadow-sm'
+                    : 'bg-white border-slate-200 text-slate-500 shadow-sm'
+                  : ambientActive
+                    ? 'bg-white/[0.06] backdrop-blur-md border-white/15 text-white/70'
+                    : 'bg-white/[0.04] border-white/10 text-white/55'
               }`}
             >
               <Compass size={11} className="text-primary" />
@@ -371,8 +393,12 @@ export const BrowserNewTabViews: React.FC<BrowserNewTabViewsProps> = ({
             }}
             className={`flex flex-wrap sm:flex-nowrap items-center gap-2 p-1.5 pl-4 rounded-2xl border transition-all focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-primary/15 ${
               isLight
-                ? 'bg-white border-slate-200 shadow-[0_12px_32px_rgba(15,23,42,0.06)]'
-                : 'bg-[#0F131C]/95 border-white/12 shadow-[0_18px_40px_rgba(0,0,0,0.45)]'
+                ? ambientActive
+                  ? 'bg-white/65 backdrop-blur-2xl border-white/80 shadow-[0_12px_36px_rgba(15,23,42,0.08)]'
+                  : 'bg-white border-slate-200 shadow-[0_12px_32px_rgba(15,23,42,0.06)]'
+                : ambientActive
+                  ? 'bg-[#0b0f1a]/55 backdrop-blur-2xl border-white/15 shadow-[0_18px_44px_rgba(0,0,0,0.38)]'
+                  : 'bg-[#0F131C]/95 border-white/12 shadow-[0_18px_40px_rgba(0,0,0,0.45)]'
             }`}
           >
             <Search size={16} className={`${muted} shrink-0`} />

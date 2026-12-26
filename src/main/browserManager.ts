@@ -82,11 +82,19 @@ export interface BrowserManagerDeps {
   }) => Promise<any>
 }
 
+interface PersistedPinnedTab {
+  url: string
+  title: string
+  favicon?: string | null
+  mediaContext?: PopupMediaContext
+}
+
 interface PersistedBrowserState {
   history: BrowserHistoryEntry[]
   shortcuts: BrowserShortcut[]
   adblockConfig?: Partial<BrowserAdblockConfig>
   homeLayout?: BrowserHomeLayout
+  pinnedTabs?: PersistedPinnedTab[]
 }
 
 const DEFAULT_SHORTCUTS: BrowserShortcut[] = [
@@ -183,14 +191,25 @@ export class BrowserManager {
   private tabsWithHomeBack = new Set<string>()
   private tabsForwardFromHome = new Map<string, string>()
   private attachedMainWinIds = new WeakSet<BrowserWindow>()
+  private persistedPinnedTabs: PersistedPinnedTab[] = []
+  private htmlFullscreenTabId: string | null = null
+  private wasMainWindowFullscreenBeforeHtmlFs = false
 
   constructor(deps: BrowserManagerDeps) {
     this.deps = deps
     this.loadPersistedState()
     applyPopupAdblockConfig(this.adblockConfig)
     this.installPopupShieldPreload()
+    const restoredPinned = this.persistedPinnedTabs.map(p => {
+      const tab = this.createEmptyTabState(p.url, p.title, p.mediaContext)
+      tab.isPinned = true
+      tab.favicon = p.favicon || null
+      tab.loading = false
+      tab.hibernated = p.url !== NEW_TAB_URL
+      return tab
+    })
     const initialTab = this.createEmptyTabState(NEW_TAB_URL, 'New Tab')
-    this.tabs = [initialTab]
+    this.tabs = [...restoredPinned, initialTab]
     this.activeTabId = initialTab.id
 
     setAdblockObserver((wcId, _blockedUrl, moduleKey) => {
@@ -246,8 +265,49 @@ export class BrowserManager {
         }
       }
       this.homeLayout = 'linear'
+      if (Array.isArray(parsed.pinnedTabs)) {
+        this.persistedPinnedTabs = parsed.pinnedTabs
+          .filter(
+            (p): p is PersistedPinnedTab =>
+              Boolean(p) &&
+              typeof p.url === 'string' &&
+              (p.url === NEW_TAB_URL || /^https?:/i.test(p.url))
+          )
+          .slice(0, MAX_BROWSER_TABS)
+          .map(p => ({
+            url: p.url,
+            title: typeof p.title === 'string' && p.title.trim() ? p.title : p.url === NEW_TAB_URL ? 'New Tab' : p.url,
+            favicon: typeof p.favicon === 'string' ? p.favicon : null,
+            ...(p.mediaContext ? { mediaContext: p.mediaContext } : {})
+          }))
+      }
     } catch (err) {
       console.warn('[BrowserManager] Failed to load persisted state:', err)
+    }
+  }
+
+  private persistNow(): void {
+    try {
+      const file = this.getStateFilePath()
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      const pinnedTabs: PersistedPinnedTab[] = this.tabs
+        .filter(t => t.isPinned && (t.url === NEW_TAB_URL || /^https?:/i.test(t.url)))
+        .map(t => ({
+          url: t.url,
+          title: t.title,
+          favicon: t.favicon,
+          ...(t.mediaContext ? { mediaContext: t.mediaContext } : {})
+        }))
+      const payload: PersistedBrowserState = {
+        history: this.history.slice(0, 200),
+        shortcuts: this.shortcuts,
+        adblockConfig: this.adblockConfig,
+        homeLayout: this.homeLayout,
+        pinnedTabs
+      }
+      fs.writeFileSync(file, JSON.stringify(payload, null, 2))
+    } catch (err) {
+      console.warn('[BrowserManager] Failed to persist state:', err)
     }
   }
 
@@ -255,19 +315,7 @@ export class BrowserManager {
     if (this.persistTimer) clearTimeout(this.persistTimer)
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null
-      try {
-        const file = this.getStateFilePath()
-        fs.mkdirSync(path.dirname(file), { recursive: true })
-        const payload: PersistedBrowserState = {
-          history: this.history.slice(0, 200),
-          shortcuts: this.shortcuts,
-          adblockConfig: this.adblockConfig,
-          homeLayout: this.homeLayout
-        }
-        fs.writeFileSync(file, JSON.stringify(payload, null, 2))
-      } catch (err) {
-        console.warn('[BrowserManager] Failed to persist state:', err)
-      }
+      this.persistNow()
     }, 400)
   }
 
@@ -433,14 +481,14 @@ export class BrowserManager {
     this.wireMainWindowSync(mainWin)
 
     const activeTab = this.tabs.find(t => t.id === this.activeTabId)
+    const isHtmlFullscreen = Boolean(activeTab && this.htmlFullscreenTabId === activeTab.id)
     const shouldShow =
       this.hostTabActive &&
       this.hostOverlayVisible &&
       Boolean(activeTab) &&
       activeTab!.url !== NEW_TAB_URL &&
       !activeTab!.error &&
-      this.viewportBounds.width > 40 &&
-      this.viewportBounds.height > 40
+      (isHtmlFullscreen || (this.viewportBounds.width > 40 && this.viewportBounds.height > 40))
 
     if (!shouldShow || !activeTab) {
       this.detachAllManagedViews(mainWin)
@@ -471,18 +519,42 @@ export class BrowserManager {
     }
 
     try {
+      const targetBounds: BrowserViewportBounds = isHtmlFullscreen
+        ? (() => {
+            const [cw, ch] = mainWin.getContentSize()
+            return { x: 0, y: 0, width: Math.max(0, cw), height: Math.max(0, ch) }
+          })()
+        : this.viewportBounds
+
       const sameBounds =
         this.lastAppliedBounds &&
         this.lastAppliedBounds.tabId === activeTab.id &&
-        this.lastAppliedBounds.x === this.viewportBounds.x &&
-        this.lastAppliedBounds.y === this.viewportBounds.y &&
-        this.lastAppliedBounds.width === this.viewportBounds.width &&
-        this.lastAppliedBounds.height === this.viewportBounds.height
+        this.lastAppliedBounds.x === targetBounds.x &&
+        this.lastAppliedBounds.y === targetBounds.y &&
+        this.lastAppliedBounds.width === targetBounds.width &&
+        this.lastAppliedBounds.height === targetBounds.height
       if (!sameBounds) {
-        view.setBounds(this.viewportBounds)
-        this.lastAppliedBounds = { tabId: activeTab.id, ...this.viewportBounds }
+        view.setBounds(targetBounds)
+        this.lastAppliedBounds = { tabId: activeTab.id, ...targetBounds }
       }
     } catch {}
+  }
+
+  private exitHtmlFullscreenIfActive(tabId?: string): void {
+    if (!this.htmlFullscreenTabId) return
+    if (tabId && this.htmlFullscreenTabId !== tabId) return
+    this.htmlFullscreenTabId = null
+    this.lastAppliedBounds = null
+    const mainWin = this.deps.getMainWindow()
+    const shouldRestoreWindow = !this.wasMainWindowFullscreenBeforeHtmlFs
+    this.wasMainWindowFullscreenBeforeHtmlFs = false
+    if (shouldRestoreWindow && mainWin && !mainWin.isDestroyed() && mainWin.isFullScreen()) {
+      try {
+        mainWin.setFullScreen(false)
+      } catch {}
+    }
+    this.syncAttachedView()
+    setTimeout(() => this.syncAttachedView(), 80)
   }
 
   private ensureViewForTab(tab: BrowserSubTabState, autoSearch?: string): BrowserView {
@@ -673,12 +745,15 @@ export class BrowserManager {
       syncNavFlags()
       recordHistoryAndContext()
       this.syncAttachedView()
+      if (target?.isPinned) this.schedulePersist()
     })
 
     wc.on('did-navigate-in-page', () => {
       injectPageEnhancements()
       syncNavFlags()
       recordHistoryAndContext()
+      const target = this.tabs.find(t => t.id === tab.id)
+      if (target?.isPinned) this.schedulePersist()
     })
 
     wc.on('page-title-updated', (_event, title) => {
@@ -690,6 +765,7 @@ export class BrowserManager {
         this.recordHistory(currentUrl, target.title, target.favicon)
         this.scheduleContextMatch(target.id, currentUrl, target.title)
       }
+      if (target.isPinned) this.schedulePersist()
       this.scheduleBroadcast()
     })
 
@@ -697,6 +773,7 @@ export class BrowserManager {
       const target = this.tabs.find(t => t.id === tab.id)
       if (!target || !favicons?.length) return
       target.favicon = favicons[0]
+      if (target.isPinned) this.schedulePersist()
       const host = getHostname(target.url)
       if (host) {
         let shortcutUpdated = false
@@ -723,6 +800,32 @@ export class BrowserManager {
       if (!target) return
       target.isAudioPlaying = false
       this.scheduleBroadcast()
+    })
+
+    wc.on('enter-html-full-screen', () => {
+      const mainWin = this.deps.getMainWindow()
+      if (!mainWin || mainWin.isDestroyed()) return
+      if (tab.id !== this.activeTabId) return
+      if (this.htmlFullscreenTabId !== tab.id) {
+        this.wasMainWindowFullscreenBeforeHtmlFs = mainWin.isFullScreen()
+      }
+      this.htmlFullscreenTabId = tab.id
+      this.lastAppliedBounds = null
+      try {
+        if (!mainWin.isFullScreen()) {
+          mainWin.setFullScreen(true)
+        }
+      } catch {}
+      this.syncAttachedView()
+      try {
+        if (!wc.isDestroyed()) wc.focus()
+      } catch {}
+      setTimeout(() => this.syncAttachedView(), 80)
+      setTimeout(() => this.syncAttachedView(), 220)
+    })
+
+    wc.on('leave-html-full-screen', () => {
+      this.exitHtmlFullscreenIfActive(tab.id)
     })
 
     wc.on('found-in-page', (_event, result) => {
@@ -1249,6 +1352,9 @@ export class BrowserManager {
   }
 
   private destroyViewForTab(tabId: string): void {
+    if (this.htmlFullscreenTabId === tabId) {
+      this.exitHtmlFullscreenIfActive(tabId)
+    }
     const pendingMatch = this.contextMatchTimers.get(tabId)
     if (pendingMatch) {
       clearTimeout(pendingMatch)
@@ -1345,6 +1451,9 @@ export class BrowserManager {
   public switchTab(tabId: string): void {
     const tab = this.tabs.find(t => t.id === tabId)
     if (!tab) return
+    if (this.htmlFullscreenTabId && this.htmlFullscreenTabId !== tabId) {
+      this.exitHtmlFullscreenIfActive(this.htmlFullscreenTabId)
+    }
     this.activeTabId = tab.id
     tab.lastActiveAt = Date.now()
     if (tab.hibernated && tab.url !== NEW_TAB_URL) {
@@ -1414,6 +1523,7 @@ export class BrowserManager {
     }
 
     this.syncAttachedView()
+    if (removed.isPinned) this.schedulePersist()
     this.broadcastNow()
   }
 
@@ -1585,6 +1695,7 @@ export class BrowserManager {
     if (!tab) return
     tab.isPinned = !tab.isPinned
     this.tabs.sort((a, b) => Number(b.isPinned) - Number(a.isPinned))
+    this.schedulePersist()
     this.broadcastNow()
   }
 
@@ -1867,6 +1978,7 @@ export class BrowserManager {
   }
 
   public teardownAll(): void {
+    this.exitHtmlFullscreenIfActive()
     for (const timer of this.contextMatchTimers.values()) {
       clearTimeout(timer)
     }
@@ -1875,6 +1987,11 @@ export class BrowserManager {
       clearTimeout(this.stateBroadcastTimer)
       this.stateBroadcastTimer = null
     }
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer)
+      this.persistTimer = null
+    }
+    this.persistNow()
     for (const id of Array.from(this.views.keys())) {
       this.destroyViewForTab(id)
     }

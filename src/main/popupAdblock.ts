@@ -132,10 +132,62 @@ const BLOCKED_HOST_SUFFIXES = [
   'videoadex.com',
   'voluum.com',
   'zedo.com',
-  'zemanta.com'
+  'zemanta.com',
+  // In-page push / social-bar / rotating ad networks (Adsterra, Monetag, Propeller, ExoClick)
+  'highperformanceformat.com',
+  'profitabledisplaynetwork.com',
+  'profitablecpmrate.com',
+  'profitablegatecpm.com',
+  'topcreativeformat.com',
+  'effectivegatecpm.com',
+  'effectiveratecpm.com',
+  'highcpmgate.com',
+  'highrevenuegate.com',
+  'pl2.profitablegatecpm.com',
+  'magsrv.com',
+  'realsrv.com',
+  'exdynsrv.com',
+  'pemsrv.com',
+  'tzegilo.com',
+  'pertawee.net',
+  'dolohen.com',
+  'nap5k.com',
+  'groleegni.net',
+  'vemtoutcheeg.com',
+  'gizokraijaw.net',
+  '3nbf4.com',
+  'al5sm.com',
+  'madurird.com',
+  'otieu.com',
+  'izcle.com',
+  'coupha.com',
+  'oackor.com',
+  'bvtpk.com',
+  'tsyndicate.com',
+  'acscdn.com',
+  'a-ads.com',
+  'galaksion.com',
+  'pushub.net',
+  'pushwelcome.com',
+  'pushwhy.com'
 ]
 
-const BLOCKED_PATH_SNIPPETS = ['/popunder', '/pop-up', 'popads', '/banner-ads/']
+const BLOCKED_PATH_SNIPPETS = [
+  '/popunder',
+  '/pop-up',
+  'popads',
+  '/banner-ads/',
+  '/inpage',
+  '/in-page-push',
+  '/ipush',
+  '/socialbar',
+  '/social-bar',
+  '/afu.php',
+  '/ntfc.php',
+  '/vignette',
+  '/push-sdk',
+  'invoke.js'
+]
 
 function hostnameOf(url: string): string {
   try {
@@ -215,7 +267,23 @@ const CUSTOM_NETWORK_FILTERS = [
   '||adsboosters.xyz^',
   '||bonuscaf.com^',
   '||onclickalgo.com^',
-  '||deloplen.com^'
+  '||deloplen.com^',
+  '||highperformanceformat.com^',
+  '||profitablegatecpm.com^',
+  '||profitablecpmrate.com^',
+  '||topcreativeformat.com^',
+  '||effectivegatecpm.com^',
+  '||effectiveratecpm.com^',
+  '||magsrv.com^',
+  '||realsrv.com^',
+  '||exdynsrv.com^',
+  '||pemsrv.com^',
+  '||acscdn.com^',
+  '||tsyndicate.com^',
+  '||tzegilo.com^',
+  '||nap5k.com^',
+  '||otieu.com^',
+  '||al5sm.com^'
 ]
 
 function applyCustomEngineFilters(engine: ElectronBlocker): void {
@@ -249,7 +317,18 @@ export function isBlockedAdUrl(url: string): boolean {
     host.includes('deloplen') ||
     host.includes('bidgear') ||
     host.includes('propush') ||
-    host.includes('notix')
+    host.includes('notix') ||
+    host.includes('highperformanceformat') ||
+    host.includes('profitablegatecpm') ||
+    host.includes('profitablecpmrate') ||
+    host.includes('effectivegatecpm') ||
+    host.includes('effectiveratecpm') ||
+    host.includes('topcreativeformat') ||
+    host.includes('magsrv') ||
+    host.includes('realsrv') ||
+    host.includes('exdynsrv') ||
+    host.includes('tsyndicate') ||
+    (lower.includes('zoneid=') && (lower.includes('clickid=') || lower.includes('subid=') || lower.includes('pub=')))
   ) {
     return true
   }
@@ -266,10 +345,18 @@ export const POPUP_COSMETIC_CSS = `
   [id*="taboola"], .tbl-feed-container,
   [id*="outbrain"], .ob-widget,
   [class*="sponsored-post"],
+  [id*="inpage-push"], [class*="inpage-push"],
+  [id*="social-bar"], [class*="social-bar"],
+  [id*="ipush"], [class*="ipush"],
+  [id*="ipp-"], [class*="ipp-"],
+  [data-zone], [data-ad-zone],
   #bb-overlay-x7m4q2, .bb-overlay-x7m4q2,
   #banner-container, .banner-container,
   [class*="code-block"], [class*="ai-viewport"],
   iframe[src*="agl002"], iframe[src*="ads"], iframe[src*="doubleclick"], iframe[src*="popads"],
+  iframe[src*="highperformanceformat"], iframe[src*="effectivegatecpm"], iframe[src*="profitablecpmrate"],
+  iframe[src*="topcreativeformat"], iframe[src*="magsrv"], iframe[src*="realsrv"], iframe[src*="exdynsrv"],
+  iframe[src*="tsyndicate"], iframe[src*="acscdn"],
   a[href*="bonuscaf"], a[href*="adsboosters"],
   .warn-box, .warn-box-inner, .open-chrome { display: none !important; pointer-events: none !important; }
   .warn-box ~ .download-links-div, .download-links-div, .watch-links-div { display: block !important; visibility: visible !important; opacity: 1 !important; }

@@ -1,17 +1,21 @@
 {
-  "updatedAt": "2026-11-22T09:28:14.872Z",
+  "updatedAt": "2026-12-26T03:23:10.501Z",
   "sites": {
     "hdmovies": {
-      "domain": "https://new15.hdhub4u.cl",
-      "checkedAt": "2026-11-22T09:28:14.872Z"
+      "domain": "https://new19.hdhub4u.cl",
+      "checkedAt": "2026-12-26T03:23:10.501Z"
     },
     "catmovies": {
       "domain": "https://new3.katmoviehd.top",
-      "checkedAt": "2026-11-22T09:28:14.872Z"
+      "checkedAt": "2026-12-26T03:23:10.501Z"
     },
     "movies4u": {
-      "domain": "https://new8.movies4u.garden",
-      "checkedAt": "2026-11-22T09:28:14.872Z"
+      "domain": "https://new12.movies4u.garden",
+      "checkedAt": "2026-12-26T03:23:10.501Z"
+    },
+    "hdplay4u": {
+      "domain": "https://hdplay4u.net",
+      "checkedAt": "2026-12-26T03:23:10.501Z"
     }
   }
 }

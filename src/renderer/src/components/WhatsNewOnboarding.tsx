@@ -109,38 +109,38 @@ const UPDATE_ICONS: Record<UpdateIconKey, { icon: React.ReactNode; tile: string 
 }
 
 export const LATEST_RELEASE: ReleaseNotes = {
-  version: '4.0.0',
-  title: 'Meet the built-in Cinema Browser.',
-  highlight: 'Cinema Browser.',
+  version: '4.1.0',
+  title: 'Smarter updates and a richer browser.',
+  highlight: 'richer browser.',
   description:
-    'Browse, research, and discover without leaving MyCinema — with built-in ad blocking, Title Intelligence, live download portals, and seamless Back navigation.',
+    'Stay informed whenever a new version arrives, browse with HDPlay4u and live ambient lighting, keep pinned tabs, and block push ads.',
   tourId: null,
   video: null,
   updates: [
     {
-      icon: 'layers',
-      title: 'Tabbed Cinema Browser built in',
-      description: 'Search across Google, HDHub4u, Moctale, and Letterboxd from one clean home screen.',
-    },
-    {
-      icon: 'shield',
-      title: '4-module AdBlock Shield',
-      description: 'Block pop-ups, trackers, and video ads with quick per-site pause controls.',
-    },
-    {
-      icon: 'sparkles',
-      title: 'Title Intelligence side panel',
-      description: 'See movie details, add to Watchlist, and jump to reviews while browsing.',
-    },
-    {
-      icon: 'play',
-      title: 'Smart Back and mouse navigation',
-      description: 'Use Back, Forward, Alt+Left, or mouse side buttons to return effortlessly.',
+      icon: 'bell',
+      title: 'Live update progress and alerts',
+      description: 'Track downloads in the sidebar with a ready banner and Windows notification.',
     },
     {
       icon: 'download',
-      title: 'Live portals and download feedback',
-      description: 'Open verified portal mirrors with animated download-started confirmations.',
+      title: 'Install on quit with context',
+      description: 'Updates apply when you close the app and show notes next launch.',
+    },
+    {
+      icon: 'sparkles',
+      title: 'Ambient glass inside Browser',
+      description: 'Your app ambient glow now shines through the Browser New Tab.',
+    },
+    {
+      icon: 'layers',
+      title: 'HDPlay4u and saved pinned tabs',
+      description: 'Open auto-updating HDPlay4u links and keep pinned tabs across restarts.',
+    },
+    {
+      icon: 'shield',
+      title: 'Stronger push-ad blocking',
+      description: 'Blocks notification prompts and floating corner ad cards on web pages.',
     },
   ],
 }

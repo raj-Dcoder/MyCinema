@@ -1,3 +1,13 @@
+# MyCinema v4.1.1
+
+Fixes the Windows taskbar staying visible over fullscreen playback when opening a video file directly from a folder.
+
+### Playback & Fullscreen Fix
+- **Hidden Taskbar on Direct File Launch**: Opening a movie by double-clicking it in File Explorer now lets the main window finish entering fullscreen before the player and overlay appear, preventing Windows from keeping the taskbar above the video.
+- **Fullscreen Window Marking on Windows**: Updated the Windows player helper to mark the playback window stack as fullscreen via `ITaskbarList2::MarkFullscreenWindow` so the taskbar stays hidden during fullscreen playback and behaves normally in Picture-in-Picture or hidden states.
+
+***
+
 # MyCinema v4.1.0
 
 Clearer auto-update awareness from download to restart, HDPlay4u inside the Browser tab with live ambient glass styling, persistent pinned tabs, fullscreen web video, and stronger push-ad blocking.

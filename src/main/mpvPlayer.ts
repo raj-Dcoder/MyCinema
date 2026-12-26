@@ -149,6 +149,7 @@ export class MpvPlayerManager {
   private wakeRecoveryTimers: Array<ReturnType<typeof setTimeout>> = []
   private lastOverlayFocusAttemptAt = 0
   private systemListenersAttached = false
+  private suppressOverlayAutoShow = false
 
   constructor(deps: MpvPlayerDeps) {
     this.deps = deps
@@ -544,7 +545,7 @@ export class MpvPlayerManager {
     this.win32HelperPromise = (async () => {
       try {
         const userDataDir = app.getPath('userData')
-        const exePath = path.join(userDataDir, 'mpv-win32-bind-v24.exe')
+        const exePath = path.join(userDataDir, 'mpv-win32-bind-v25.exe')
         if (fs.existsSync(exePath)) {
           this.win32HelperExePath = exePath
           return exePath
@@ -554,7 +555,7 @@ export class MpvPlayerManager {
         if (!fs.existsSync(cscPath)) return null
 
         fs.mkdirSync(userDataDir, { recursive: true })
-        const csPath = path.join(userDataDir, 'mpv-win32-bind-v24.cs')
+        const csPath = path.join(userDataDir, 'mpv-win32-bind-v25.cs')
         const csSource = `
 using System;
 using System.IO;
@@ -614,6 +615,15 @@ class Program {
     void ActivateTab(IntPtr hwnd);
     void SetActiveAlt(IntPtr hwnd);
   }
+  [ComImport, Guid("602D4995-B13A-429b-A66E-1935E44F4317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface ITaskbarList2 {
+    void HrInit();
+    void AddTab(IntPtr hwnd);
+    void DeleteTab(IntPtr hwnd);
+    void ActivateTab(IntPtr hwnd);
+    void SetActiveAlt(IntPtr hwnd);
+    void MarkFullscreenWindow(IntPtr hwnd, [MarshalAs(UnmanagedType.Bool)] bool fFullscreen);
+  }
   static void EnablePerMonitorDpi() {
     try { SetProcessDpiAwarenessContext((IntPtr)(-4)); return; } catch {}
     try { SetProcessDpiAwareness(2); } catch {}
@@ -627,6 +637,16 @@ class Program {
       tb.HrInit();
       if (show) tb.AddTab(hwnd);
       else tb.DeleteTab(hwnd);
+    } catch {}
+  }
+  static void MarkFullscreen(IntPtr hwnd, bool isFullscreen) {
+    if (hwnd == IntPtr.Zero) return;
+    try {
+      Type t = Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11d0-958A-006097C9A090"));
+      if (t == null) return;
+      ITaskbarList2 tb = (ITaskbarList2)Activator.CreateInstance(t);
+      tb.HrInit();
+      tb.MarkFullscreenWindow(hwnd, isFullscreen);
     } catch {}
   }
   static int SetCornerRounding(IntPtr h, int pref) {
@@ -806,10 +826,12 @@ class Program {
     if (mpv == IntPtr.Zero) { Console.WriteLine("NOT_FOUND"); return 1; }
     if (mode == "hide") {
       if (oH > 0) {
+        MarkFullscreen((IntPtr)oH, false);
         SetCornerRounding((IntPtr)oH, DWMWCP_DONOTROUND);
         ApplyExStyle((IntPtr)oH, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW);
         if (mH > 0) SetWindowLongPtr((IntPtr)oH, -8, (IntPtr)mH);
       }
+      MarkFullscreen(mpv, false);
       ClearRoundedRegion(mpv);
       ApplyStyle(mpv, 0, WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
       SetCornerRounding(mpv, DWMWCP_DONOTROUND);
@@ -820,10 +842,12 @@ class Program {
       return 0;
     }
     if (mode == "detach") {
+      MarkFullscreen(mpv, false);
       ApplyExStyle(mpv, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW);
       SetWindowLongPtr(mpv, -8, IntPtr.Zero);
       UpdateTaskbar(mpv, false);
       if (oH > 0) {
+        MarkFullscreen((IntPtr)oH, false);
         ApplyExStyle((IntPtr)oH, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW);
         SetCornerRounding((IntPtr)oH, DWMWCP_DONOTROUND);
         SetBorderColor((IntPtr)oH, DWMWA_COLOR_NONE);
@@ -835,6 +859,9 @@ class Program {
       return 0;
     }
     if (mode == "pip" || mH == 0) {
+      MarkFullscreen(mpv, false);
+      if (oH > 0) MarkFullscreen((IntPtr)oH, false);
+      if (mH > 0) MarkFullscreen((IntPtr)mH, false);
       ShowWindow(mpv, 4);
       ApplyStyle(mpv, 0, WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
       ApplyExStyle(mpv, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED);
@@ -878,8 +905,13 @@ class Program {
         ApplyExStyle((IntPtr)oH, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW);
         SyncRectToOverlay(mpv, (IntPtr)oH, false, mH > 0 ? (IntPtr)mH : IntPtr.Zero);
         SetForegroundWindow((IntPtr)oH);
+        MarkFullscreen((IntPtr)mH, true);
+        MarkFullscreen(mpv, true);
+        MarkFullscreen((IntPtr)oH, true);
       } else {
         SetWindowPos(mpv, (IntPtr)0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+        MarkFullscreen((IntPtr)mH, true);
+        MarkFullscreen(mpv, true);
       }
       Console.WriteLine("BOUND_OWNER:" + GetWindow(mpv, 4).ToInt64());
     }
@@ -1900,7 +1932,7 @@ public class MyCinemaMpvWin {
       })
 
       overlayWin.once('ready-to-show', () => {
-        if (!overlayWin.isDestroyed() && this.isActiveSession) {
+        if (!overlayWin.isDestroyed() && this.isActiveSession && !this.suppressOverlayAutoShow) {
           const latestBounds = this.computeTargetBounds() || bounds
           overlayWin.setBounds(latestBounds)
           if (!overlayWin.isVisible()) overlayWin.show()
@@ -1955,16 +1987,17 @@ public class MyCinemaMpvWin {
       return { ok: false, error: 'mpv binary unavailable' }
     }
 
-    const isHotSwap = Boolean(
-      this.isActiveSession &&
+    const hasWarmSession = Boolean(
       this.overlayWindow &&
       !this.overlayWindow.isDestroyed() &&
       this.mpvProcess
     )
+    const isHotSwap = Boolean(this.isActiveSession && hasWarmSession)
 
     this.openEpoch += 1
     this.isClosing = false
     this.isActiveSession = true
+    this.suppressOverlayAutoShow = !hasWarmSession
     this.currentVideo = video
     this.activeStreamId = video?.streamSourceId || null
     this.isMinimizedDock = false
@@ -1975,7 +2008,47 @@ public class MyCinemaMpvWin {
     this.cachedProps.clear()
     this.cachedFileLoaded = false
 
-    const ready = await this.ensureWarmSession()
+    // Ensure mainWindow is visible, focused, and settled in fullscreen BEFORE
+    // spawning a visible mpv.exe window or showing overlayWindow on a cold launch
+    // (e.g. double-clicking a movie file in Windows Explorer). Otherwise Windows
+    // Shell locks Shell_TrayWnd (the taskbar) on top of the video.
+    let neededFullscreenSettle = !hasWarmSession || !mainWin.isVisible() || mainWin.isMinimized()
+    if (mainWin.isMinimized()) {
+      mainWin.restore()
+    }
+    if (!mainWin.isVisible()) {
+      mainWin.show()
+    }
+    if (!mainWin.isFullScreen()) {
+      neededFullscreenSettle = true
+      const fsPromise = new Promise<void>((resolve) => {
+        let done = false
+        const finish = () => {
+          if (done) return
+          done = true
+          clearTimeout(timer)
+          mainWin.removeListener('enter-full-screen', finish)
+          resolve()
+        }
+        const timer = setTimeout(finish, 350)
+        mainWin.once('enter-full-screen', finish)
+      })
+      mainWin.setFullScreen(true)
+      mainWin.focus()
+      await fsPromise
+    } else {
+      mainWin.focus()
+    }
+    if (neededFullscreenSettle) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 180))
+    }
+
+    let ready = false
+    try {
+      ready = await this.ensureWarmSession()
+    } finally {
+      this.suppressOverlayAutoShow = false
+    }
     if (!ready || !this.overlayWindow || this.overlayWindow.isDestroyed()) {
       this.isActiveSession = false
       this.currentVideo = null

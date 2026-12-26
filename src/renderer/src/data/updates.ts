@@ -56,6 +56,22 @@ export function normalizeUpdate(item: UpdateInput, defaultCategory = 'General'):
 
 export const APP_UPDATES: AppRelease[] = [
   {
+    "version": "v4.1.1",
+    "summary": "Fixes the Windows taskbar staying visible over fullscreen playback when opening a video file directly from a folder.",
+    "updates": [
+      {
+        "title": "Hidden Taskbar on Direct File Launch",
+        "description": "Opening a movie by double-clicking it in File Explorer now lets the main window finish entering fullscreen before the player and overlay appear, preventing Windows from keeping the taskbar above the video.",
+        "category": "Playback & Fullscreen Fix"
+      },
+      {
+        "title": "Fullscreen Window Marking on Windows",
+        "description": "Updated the Windows player helper to mark the playback window stack as fullscreen via `ITaskbarList2::MarkFullscreenWindow` so the taskbar stays hidden during fullscreen playback and behaves normally in Picture-in-Picture or hidden states.",
+        "category": "Playback & Fullscreen Fix"
+      }
+    ]
+  },
+  {
     "version": "v4.1.0",
     "summary": "Clearer auto-update awareness from download to restart, HDPlay4u inside the Browser tab with live ambient glass styling, persistent pinned tabs, fullscreen web video, and stronger push-ad blocking.",
     "updates": [

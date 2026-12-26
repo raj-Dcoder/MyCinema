@@ -109,38 +109,23 @@ const UPDATE_ICONS: Record<UpdateIconKey, { icon: React.ReactNode; tile: string 
 }
 
 export const LATEST_RELEASE: ReleaseNotes = {
-  version: '4.1.0',
-  title: 'Smarter updates and a richer browser.',
-  highlight: 'richer browser.',
+  version: '4.1.1',
+  title: 'Cleaner fullscreen playback.',
+  highlight: 'fullscreen',
   description:
-    'Stay informed whenever a new version arrives, browse with HDPlay4u and live ambient lighting, keep pinned tabs, and block push ads.',
+    'Double-clicking a video file from a folder now opens cleanly in fullscreen without the Windows taskbar showing over the movie.',
   tourId: null,
   video: null,
   updates: [
     {
-      icon: 'bell',
-      title: 'Live update progress and alerts',
-      description: 'Track downloads in the sidebar with a ready banner and Windows notification.',
+      icon: 'fix',
+      title: 'Taskbar hidden on direct launch',
+      description: 'Videos opened from File Explorer now enter true fullscreen cleanly.',
     },
     {
-      icon: 'download',
-      title: 'Install on quit with context',
-      description: 'Updates apply when you close the app and show notes next launch.',
-    },
-    {
-      icon: 'sparkles',
-      title: 'Ambient glass inside Browser',
-      description: 'Your app ambient glow now shines through the Browser New Tab.',
-    },
-    {
-      icon: 'layers',
-      title: 'HDPlay4u and saved pinned tabs',
-      description: 'Open auto-updating HDPlay4u links and keep pinned tabs across restarts.',
-    },
-    {
-      icon: 'shield',
-      title: 'Stronger push-ad blocking',
-      description: 'Blocks notification prompts and floating corner ad cards on web pages.',
+      icon: 'play',
+      title: 'Reliable fullscreen window handling',
+      description: 'Keeps the taskbar hidden in fullscreen and normal in Picture-in-Picture.',
     },
   ],
 }
